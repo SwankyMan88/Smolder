@@ -4826,6 +4826,22 @@ struct Asm {
 
     void ucomisd(int x, int y) { c.bytes({0x66, 0x0F, 0x2E}); modrm(x, y); }
 
+    // F2 0F op with a memory operand: movsd load 0x10 / store 0x11,
+    // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E.
+    void sd_mem(u8 op, int x, int base, int disp) {
+        c.b(0xF2);
+        if (base >= 8 && base != GLOBAL) c.b(0x41);
+        c.bytes({0x0F, op});
+        mem(x, base, disp);
+    }
+
+    // The same with a constant in the data section.
+    void sd_data(u8 op, int x, size_t off) {
+        c.bytes({0xF2, 0x0F, op});
+        rip_data(x, off);
+    }
+
+
     // movsd xmm, [base + disp]
     void movsd_load(int x, int base, int disp) {
         c.b(0xF2);
@@ -7176,6 +7192,11 @@ struct Gen {
     void assign_reg(int reg, Type t, Expr* e) {
         int32_t x;
         int r2;
+        if (!no_fexpr && is_float(t) && farith(e) && !has_call(e->rhs)) {
+            fexpr(e, 2);
+            a.movq_r(reg, 2);
+            return;
+        }
         if (is_imm(e, &x)) {
             a.mov_imm(reg, x);
             return;
@@ -7587,6 +7608,11 @@ struct Gen {
             a.store_imm(l.base, l.d, x);
             return;
         }
+        if (is_float(t) && !no_fexpr) {
+            fexpr(e, 2);
+            a.sd_mem(0x11, 2, l.base, l.d);  // movsd [place], xmm2
+            return;
+        }
         // x = x + 1 and x = x - 1 change the value in place.
         Loc l2;
         if (t == TY_INT && e->kind == E_BINARY && (e->op == T_PLUS || e->op == T_MINUS) &&
@@ -7686,6 +7712,85 @@ struct Gen {
 
     // rax = rax <op> operand, or set flags for a comparison.
     // t: the type of both sides.
+    // ---- decimals in xmm registers ----
+    //
+    // fexpr works out a decimal straight into xmm2..xmm7, taking numbers
+    // and variables from memory or constants, so a + b * c does not go
+    // through rax at each step. The rest of the code generator only uses
+    // xmm0 and xmm1, so values in xmm2 and up stay safe, except across a
+    // call: a value is only kept in a register while what follows calls
+    // nothing.
+
+    std::map<int64_t, size_t> fconsts;
+
+    size_t fconst(int64_t bits) {
+        auto it = fconsts.find(bits);
+        if (it != fconsts.end()) return it->second;
+        size_t at = p.add_data(std::string((const char*)&bits, 8));
+        fconsts[bits] = at;
+        return at;
+    }
+
+    static u8 sd_op(Tok op) {
+        switch (op) {
+        case T_PLUS: return 0x58;
+        case T_STAR: return 0x59;
+        case T_MINUS: return 0x5C;
+        default: return 0x5E;  // T_SLASH
+        }
+    }
+
+    static bool farith(Expr* e) {
+        return e->kind == E_BINARY && is_float(e->type) &&
+               (e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR || e->op == T_SLASH);
+    }
+
+    void fexpr(Expr* e, int x) {
+        Loc l;
+        int r;
+        if (e->kind == E_FLOAT) {
+            a.sd_data(0x10, x, fconst(e->num));
+        } else if (reg_of(e, &r)) {
+            a.movq_x(x, r);
+        } else if (is_mem(e, &l)) {
+            a.sd_mem(0x10, x, l.base, l.d);
+        } else if (farith(e) && x < 7 && !has_call(e->rhs)) {
+            fexpr(e->lhs, x);
+            Expr* y = e->rhs;
+            u8 op = sd_op(e->op);
+            if (y->kind == E_FLOAT) a.sd_data(op, x, fconst(y->num));
+            else if (is_mem(y, &l)) a.sd_mem(op, x, l.base, l.d);
+            else {
+                fexpr(y, x + 1);
+                a.sd(op, x, x + 1);
+            }
+            if (e->type == TY_F32) a.round_f32(x);
+        } else if (e->kind == E_UNARY && e->op == T_MINUS && is_float(e->type)) {
+            fexpr(e->lhs, x);
+            a.movq_r(RAX, x);
+            a.bit_op(7, RAX, 63);  // flip the sign bit
+            a.movq_x(x, RAX);
+        } else {
+            // While xmm2..xmm(x-1) hold values, the rest is worked out the
+            // plain way (xmm0 and xmm1 only).
+            bool old = no_fexpr;
+            if (x > 2) no_fexpr = true;
+            expr(e);
+            no_fexpr = old;
+            a.movq_x(x, RAX);
+        }
+    }
+    bool no_fexpr = false;
+
+    // Compare two decimals for a jump or setcc, as apply() does: a < b is
+    // tested as b > a, so a NaN makes it false.
+    void fcompare(Expr* e) {
+        fexpr(e->lhs, 2);
+        fexpr(e->rhs, 3);
+        if (e->op == T_LT || e->op == T_LE) a.ucomisd(3, 2);
+        else a.ucomisd(2, 3);
+    }
+
     // Cut rax to the size of a small int type (nothing for int).
     void cut(Type t) {
         if (is_small(t)) a.extend(t->bits, t->unsig);
@@ -7856,7 +7961,8 @@ struct Gen {
                 a.jcc(when ? cc : cc ^ 1, to);
                 return;
             }
-            apply(e->op, operands(e->lhs, e->rhs), e->pos, t);
+            if (!no_fexpr && is_float(t) && !has_call(e->rhs)) fcompare(e);
+            else apply(e->op, operands(e->lhs, e->rhs), e->pos, t);
             if (!is_float(t)) {
                 int cc = cond_code(e->op);
                 a.jcc(when ? cc : cc ^ 1, to);
@@ -8395,7 +8501,13 @@ struct Gen {
         }
 
         Type t = e->lhs->type;
-        apply(op, operands(e->lhs, e->rhs), e->pos, t);
+        if (!no_fexpr && farith(e) && !has_call(e->rhs)) {
+            fexpr(e, 2);
+            a.movq_r(RAX, 2);
+            return;
+        }
+        if (!no_fexpr && is_float(t) && is_compare(op) && !has_call(e->rhs)) fcompare(e);
+        else apply(op, operands(e->lhs, e->rhs), e->pos, t);
         if (!is_compare(op)) return;
         if (!is_float(t)) {
             a.setcc(cond_code(op));

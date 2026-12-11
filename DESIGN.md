@@ -15,7 +15,7 @@ Measured on this PC. Compile time is for the whole build, writing the
 | compile 450,000 lines | 0.6 s | | |
 | fib(36), recursion | 74 ms | 71 ms | 25 ms |
 | 400M-step loop | 195 ms | 481 ms | 288 ms |
-| game: f64 physics, 1,000 balls x 20,000 steps | 134 ms | 114 ms | 29 ms |
+| game: f64 physics, 1,000 balls x 20,000 steps | 93 ms (was 134) | 117 ms | 28 ms |
 | sieve: 20M-item list of bool | 197 ms (was 499) | 209 ms | 97 ms |
 | print 20,000 lines | 32 ms | | |
 
@@ -89,7 +89,8 @@ Ordered by value for effort. Each step is measured before and after.
 - [x] Keep the most used simple variables in registers (rbx, r12-r15),
       loop variables first.
 - [ ] Pass the first 4 arguments in registers.
-- [ ] Keep f64 values in SSE registers across operations.
+- [x] Keep f64 values in SSE registers across operations, with numbers
+      and variables taken straight from memory (game 134 -> 93 ms).
 - [x] Store bool, u8 and i8 list items as 1 byte (sieve 499 -> 194 ms).
 - [ ] Skip the frame setup in small functions that need none.
 - [x] Buffer output: one write per `print` line (and one per game

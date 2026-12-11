@@ -19,9 +19,9 @@
   <rect x="182" y="219" width="23" height="14" rx="3" fill="#4f5b66"/><text x="211" y="231" font-size="12" fill="#e6e6e6">25</text>
 
   <text x="170" y="288" font-size="15" fill="#e6e6e6" text-anchor="end">1,000 balls physics</text>
-  <rect x="182" y="260" width="123" height="14" rx="3" fill="#f26b1d"/><text x="311" y="272" font-size="12" font-weight="700" fill="#ffb27a">134</text>
-  <rect x="182" y="277" width="104" height="14" rx="3" fill="#8b95a1"/><text x="292" y="289" font-size="12" fill="#e6e6e6">114</text>
-  <rect x="182" y="294" width="27" height="14" rx="3" fill="#4f5b66"/><text x="215" y="306" font-size="12" fill="#e6e6e6">29</text>
+  <rect x="182" y="260" width="85" height="14" rx="3" fill="#f26b1d"/><text x="273" y="272" font-size="12" font-weight="700" fill="#ffb27a">93</text>
+  <rect x="182" y="277" width="107" height="14" rx="3" fill="#8b95a1"/><text x="295" y="289" font-size="12" fill="#e6e6e6">117</text>
+  <rect x="182" y="294" width="26" height="14" rx="3" fill="#4f5b66"/><text x="214" y="306" font-size="12" fill="#e6e6e6">28</text>
 
   <text x="170" y="363" font-size="15" fill="#e6e6e6" text-anchor="end">20M-item sieve</text>
   <rect x="182" y="335" width="180" height="14" rx="3" fill="#f26b1d"/><text x="368" y="347" font-size="12" font-weight="700" fill="#ffb27a">197</text>

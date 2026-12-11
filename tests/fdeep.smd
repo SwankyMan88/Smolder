@@ -1,0 +1,33 @@
+// Decimal maths kept in registers: deep nesting, if values and calls
+// inside, comparisons, f32 rounding.
+
+Body :: struct {
+    x = 1.5
+    v = -2.0
+}
+
+half :: fn(x: f64) -> f64 { x / 2.0 }
+
+main :: fn() {
+    var a = 1.5
+    var b = 2.0
+    var c = 0.25
+    // deeper than the 6 registers fexpr can use
+    var d = a + b * (c + a * (b - c * (a + b * (c - a * (b + c * (a - b * (c + a * (b - c))))))))
+    print(d)
+    var big = a > 1.0
+    var e = a * (b + (if big { c } else { 4.0 }) * 2.0)
+    print(e)
+    var f = (a + half(b)) * (c + half(a))
+    print(f)
+    var p = Body{}
+    p.x += p.v * 0.5 - c
+    p.v = -p.v * 0.9
+    print("{p.x} {p.v}")
+    print(a * 2.0 < b + c)
+    print(a + c >= b)
+    var g: f32 = 0.1
+    var h = g * 3.0 + g
+    print(h)
+    print(f64(h) == 0.4)
+}
