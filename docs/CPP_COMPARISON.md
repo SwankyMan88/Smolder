@@ -52,7 +52,7 @@ work on one, open an issue first so we can agree on the syntax.
 | Function overloading | ➖ | One name, one function: easier to read and to search. |
 | Operator overloading | ❌ | Handy for `Vec2 + Vec2` in games. |
 | Classes with inheritance, `virtual` | ➖ | Planned instead: interfaces or tagged unions. |
-| `union` / `std::variant` | ❌ | Enums with data (`Shape.Circle(r)`) would cover this. |
+| `union` / `std::variant` | ✅ | Enums with values: `Circle(radius: f64)`, taken apart with `match`. |
 | Address-of a variable (`&x`) | ❌ | Pointers only come from `new` for now. |
 | References (`T&`) | 🟡 | Lists are shared; `self: ^T` methods change the value. |
 | `const` variables and parameters | ❌ | Only compile-time `::` constants. |
@@ -101,8 +101,9 @@ work on one, open an issue first so we can agree on the syntax.
    for them).
 2. ~~Multiple return values~~ (done).
 3. ~~Hash map~~ and ~~`sort`~~ (both done).
-4. ~~Function pointers~~ (done), then closures.
-5. Enums with data (tagged unions).
-6. Generics.
-7. Command-line arguments, folders, threads.
-8. The optimizer, then Linux.
+4. ~~Function pointers~~, ~~closures~~ (done).
+5. ~~Enums with data~~ (done).
+6. ~~Generic functions~~ (done); generic structs next.
+7. ~~Command-line arguments~~, ~~folders~~ (done); threads need a
+   thread-safe run time first.
+8. Speed: packing small values, faster calls, the optimizer. Then Linux.

@@ -649,7 +649,12 @@ struct StructDecl {
     int c_align = 1;
     bool tuple = false;     // several values, like (int, str): fields "0", "1", ...
     bool map = false;       // map[K]V: lists of keys, values and hash slots
+    EnumDecl* tagged = nullptr;  // an enum with values (see EnumDecl)
 };
+
+static bool is_tagged(Type t) {
+    return t && t->kind == K_STRUCT && t->st->tagged;
+}
 
 static bool is_tuple(Type t) {
     return t && t->kind == K_STRUCT && t->st->tuple;
@@ -670,7 +675,15 @@ struct EnumDecl {
     std::vector<std::string> items;
     std::vector<Pos> item_pos;
     Type type = TY_NONE;
+    // Members with values, like Circle(radius: f64). Then the enum is a
+    // struct: a (tag) of the plain enum type, then each member's values,
+    // all starting at the same place (only one member's are used).
+    bool has_data = false;
+    std::vector<std::vector<Field*>> data;  // per member; names like "Circle.radius"
+    Type tagged = TY_NONE;                  // that struct type
 };
+
+static bool is_tagged(Type t);
 
 enum ExprKind {
     E_INT, E_FLOAT, E_BOOL, E_STR, E_INTERP, E_NAME, E_CALL, E_UNARY, E_BINARY,
@@ -1097,6 +1110,23 @@ struct Parser {
             if (at(T_ASSIGN)) fail(cur().pos, "enum members with set values are not supported yet");
             en->items.push_back(n.text);
             en->item_pos.push_back(n.pos);
+            // Circle(radius: f64): a member that carries values
+            std::vector<Field*> data;
+            if (accept(T_LPAREN)) {
+                while (!at(T_RPAREN)) {
+                    Field* f = new Field;
+                    Token& fn = expect(T_IDENT, "a name for the value, like radius: f64");
+                    f->name = n.text + "." + fn.text;
+                    f->pos = fn.pos;
+                    expect(T_COLON, "':' and a type after '" + fn.text + "'");
+                    f->texpr = parse_type();
+                    data.push_back(f);
+                    if (!accept(T_COMMA)) break;
+                }
+                expect(T_RPAREN, "')'");
+                en->has_data = true;
+            }
+            en->data.push_back(data);
             end_item("enum members");
         }
         take();
@@ -1848,6 +1878,24 @@ struct Checker {
                         fail(en->item_pos[k], "'" + en->items[k] + "' is already in this enum");
             en->type = new TypeInfo(K_ENUM, en->name, 1);
             en->type->en = en;
+            if (en->has_data) {
+                // The name stands for the struct; the plain enum is its tag.
+                StructDecl* s = new StructDecl;
+                s->name = en->name;
+                s->pos = en->pos;
+                s->tagged = en;
+                Field* tag = new Field;
+                tag->name = "(tag)";
+                tag->type = en->type;
+                s->fields.push_back(tag);
+                for (auto& d : en->data)
+                    for (Field* f : d) s->fields.push_back(f);
+                en->tagged = new TypeInfo(K_STRUCT, en->name, 0);
+                en->tagged->st = s;
+                s->type = en->tagged;
+                types.set(en->pos.file, en->name, en->tagged);
+                continue;
+            }
             types.set(en->pos.file, en->name, en->type);
         }
         for (Const* c : m.consts) {
@@ -1869,6 +1917,8 @@ struct Checker {
         }
 
         for (StructDecl* s : m.structs) layout(s);
+        for (EnumDecl* en : m.enums)
+            if (en->tagged) layout(en->tagged->st);
         for (Fn* f : m.fns) signature(f);
 
         file = 1;
@@ -2333,6 +2383,23 @@ struct Checker {
             for (Field* f : s->fields)
                 if (!f->texpr) fail(f->pos, "a field of an extern struct needs a type, like 'x: f32'");
             layout_c(s);
+            s->state = 2;
+            return;
+        }
+        if (EnumDecl* en = s->tagged) {
+            // The tag, then each member's values from the same place.
+            int size = 8;
+            for (auto& d : en->data) {
+                int off = 8;
+                for (Field* f : d) {
+                    f->type = resolve(f->texpr);
+                    if (f->type->kind == K_STRUCT) layout(f->type->st);
+                    f->off = off;
+                    off += 8 * slots(f->type);
+                }
+                size = std::max(size, off);
+            }
+            s->type->slots = size / 8;
             s->state = 2;
             return;
         }
@@ -3179,6 +3246,10 @@ struct Checker {
 
     void match(Stmt* s, bool last = false) {
         Type t = expr(s->e);
+        if (is_tagged(t)) {
+            match_tagged(s, t);
+            t = expr(s->e);
+        }
         if (!is_int(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
             fail(s->e->pos, "match works on enums, ints, bools and strings, not " + type_name(t));
 
@@ -3259,9 +3330,14 @@ struct Checker {
         case E_LIST: t = list_lit(e, want); break;
         case E_LEN: t = TY_INT; break;
         case E_NAME: t = name(e); break;
-        case E_CALL: t = call(e, false); break;
+        case E_CALL:
+            if (e->lhs->kind == E_DOTNAME && is_tagged(want))
+                return make_variant(e, want, e->lhs->text, e->lhs->pos);  // .Circle(2.0)
+            t = call(e, false);
+            break;
         case E_FIELD: t = field(e); break;
         case E_DOTNAME:
+            if (is_tagged(want)) return make_variant(e, want, e->text, e->pos);  // .Empty
             if (!want || want->kind != K_ENUM) fail(e->pos, unknown_enum(e));
             e->kind = E_ENUMVAL;
             e->num = member(want, e->text, e->pos);
@@ -3420,6 +3496,82 @@ struct Checker {
         return fn_type(ps, ret);
     }
 
+    // ---- enums with values ----
+
+    // Shape.Circle(2.0) or .Empty: a struct literal of the tag and values.
+    Type make_variant(Expr* e, Type t, const std::string& name, Pos at) {
+        EnumDecl* en = t->st->tagged;
+        int64_t k = member(en->type, name, at);
+        std::vector<Field*>& d = en->data[(size_t)k];
+        if (e->args.size() != d.size()) {
+            fail(at, "." + name + " takes " + count(d.size()) + ", got " + std::to_string(e->args.size()));
+        }
+        Expr* tag = new Expr;
+        tag->kind = E_ENUMVAL;
+        tag->pos = at;
+        tag->num = k;
+        tag->type = en->type;
+        std::vector<Expr*> args = {tag};
+        e->fields = {t->st->fields[0]};
+        for (size_t j = 0; j < d.size(); j++) {
+            Type vt = expr(e->args[j], d[j]->type);
+            need_value(e->args[j], vt);
+            need_type(e->args[j], vt, d[j]->type, "'" + d[j]->name.substr(d[j]->name.find('.') + 1) + "'");
+            args.push_back(e->args[j]);
+            e->fields.push_back(d[j]);
+        }
+        e->kind = E_STRUCTLIT;
+        e->args = args;
+        e->lhs = nullptr;
+        e->type = t;
+        return t;
+    }
+
+    // match on an enum with values: the match looks at the tag, and an
+    // arm like .Circle(r) starts with 'var r = x.Circle.radius'.
+    void match_tagged(Stmt* s, Type t) {
+        Expr* x = s->e;
+        if (has_call(x)) fail(x->pos, "put this value in a variable first, then match on it");
+        EnumDecl* en = t->st->tagged;
+        auto field_of = [&](const std::string& n, Pos at) {
+            Expr* f = new Expr;
+            f->kind = E_FIELD;
+            f->pos = at;
+            f->lhs = x;
+            f->text = n;
+            return f;
+        };
+        for (Arm& arm : s->arms) {
+            for (Expr*& p : arm.pats) {
+                if (p->kind != E_CALL || p->lhs->kind != E_DOTNAME) continue;
+                std::string name = p->lhs->text;
+                if (arm.pats.size() > 1) fail(p->pos, "an arm that takes out values can have only one case");
+                int64_t k = member(en->type, name, p->pos);
+                std::vector<Field*>& d = en->data[(size_t)k];
+                if (p->args.size() != d.size())
+                    fail(p->pos, "." + name + " has " + std::to_string(d.size()) + " values, but " +
+                                 std::to_string(p->args.size()) + " names are given");
+                std::vector<Stmt*> head;
+                for (size_t j = 0; j < d.size(); j++) {
+                    Expr* n = p->args[j];
+                    if (n->kind != E_NAME) fail(n->pos, "write a name here, to take out the value");
+                    if (n->text == "_") continue;
+                    Stmt* v = new Stmt;
+                    v->kind = S_VAR;
+                    v->pos = n->pos;
+                    v->var = new Var;
+                    v->var->name = n->text;
+                    v->var->pos = n->pos;
+                    v->e = field_of(d[j]->name, n->pos);
+                    head.push_back(v);
+                }
+                arm.body.insert(arm.body.begin(), head.begin(), head.end());
+                p = p->lhs;  // just .Circle
+            }
+        }
+        s->e = field_of("(tag)", x->pos);
+    }
+
     // ---- generic functions ----
 
     // Match a parameter's written type against an argument's type, and
@@ -3553,6 +3705,7 @@ struct Checker {
             return name(e);
         }
         if (Type t = type_named(e->lhs)) {
+            if (is_tagged(t)) return make_variant(e, t, e->text, e->pos);  // Shape.Empty
             if (t->kind == K_ENUM) {
                 e->kind = E_ENUMVAL;
                 e->num = member(t, e->text, e->pos);
@@ -4003,6 +4156,8 @@ struct Checker {
                 g = fns.get(c->text);
                 if (!g || g->prelude)
                     fail(c->pos, "'" + file_name(f) + "' has no function '" + c->text + "'");
+            } else if (Type t = type_named(c->lhs); t && is_tagged(t) && !t->methods.count(c->text)) {
+                return make_variant(e, t, c->text, c->pos);  // Shape.Circle(2.0)
             } else if (Type t = type_named(c->lhs)) {
                 // Type.name(...): a function declared on the type.
                 auto it = t->methods.find(c->text);
@@ -8895,6 +9050,7 @@ struct Gen {
         }
         case K_STRUCT:
             if (is_map(t)) write_map(t);
+            else if (is_tagged(t)) write_tagged(t);
             else write_struct(t);
             break;
         case K_LIST:
@@ -8986,6 +9142,37 @@ struct Gen {
         a.jmp(loop);
         a.bind(done);
         write_text("]");
+        a.imm(IM_ADD, RSP, 16);
+    }
+
+    // An enum with values, rax = its address: Circle(2.5) or Empty
+    void write_tagged(Type t) {
+        EnumDecl* en = t->st->tagged;
+        int done = a.label();
+        a.push(RAX);
+        a.push(RAX);  // twice, to keep the stack lined up for calls
+        for (size_t k = 0; k < en->items.size(); k++) {
+            int next = a.label();
+            a.load(RAX, RSP, 0);
+            a.load(RAX, RAX, 0);
+            a.imm(IM_CMP, RAX, (int32_t)k);
+            a.jcc(CC_NE, next);
+            write_text(en->items[k]);
+            auto& d = en->data[k];
+            for (size_t j = 0; j < d.size(); j++) {
+                write_text(j ? ", " : "(");
+                bool quote = d[j]->type->kind == K_STR;
+                if (quote) write_text("\"");
+                a.load(RAX, RSP, 0);
+                load_at(RAX, d[j]->off, d[j]->type);
+                write(d[j]->type);
+                if (quote) write_text("\"");
+            }
+            if (!d.empty()) write_text(")");
+            a.jmp(done);
+            a.bind(next);
+        }
+        a.bind(done);
         a.imm(IM_ADD, RSP, 16);
     }
 

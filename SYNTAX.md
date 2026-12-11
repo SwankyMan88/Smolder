@@ -763,6 +763,38 @@ An arm can list several cases (`.Idle, .Walk => ...`) and can be one
 statement or a `{ }` block. `match` also works on `int` (it needs
 `else`) and `bool`.
 
+### Enums with values
+
+A member of an enum can carry values of its own (a tagged union, like
+Rust's enums or C++'s `std::variant`):
+
+```
+Shape :: enum {
+    Circle(radius: f64)
+    Rect(w: f64, h: f64)
+    Empty
+}
+
+var s = Shape.Circle(2.0)
+var t: Shape = .Rect(3.0, 4.0)     // the enum's name can be left out when known
+print(s)                           // Circle(2)
+
+area :: fn(s: Shape) -> f64 {
+    match s {
+        .Circle(r) => PI * r * r   // r is the radius
+        .Rect(w, h) => w * h
+        .Empty => 0.0
+    }
+}
+```
+
+Rules:
+- `match` takes the values out by position; `_` skips one.
+- An arm that takes out values has one case (no `.A(x), .B(y) =>`).
+- The value being matched must be a variable (or a field), not a call.
+- The values can only be read through `match`.
+- It takes the space of its biggest member, plus 8 bytes for the tag.
+
 ### `match` as a value
 
 Each arm gives one value. The same rules hold: every case must be
