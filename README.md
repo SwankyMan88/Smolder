@@ -170,7 +170,7 @@ own `.smd` files are never touched.
 | | |
 |---|---|
 | [SYNTAX.md](SYNTAX.md) | The whole language, with examples. |
-| [examples/](examples) | Hello world, console games (`catch.smd`), a to-do list (`todo.smd`), window games with raylib (`window.smd`, `breakout.smd`), and `swarm.smd`: 20,000 flocking birds on every core. |
+| [examples/](examples) | Hello world, console games (`catch.smd`), a to-do list (`todo.smd`), window games with raylib (`window.smd`, `breakout.smd`), and `swarm.smd`: 20,000 flocking birds at about 200 fps, on every core. |
 | [DESIGN.md](DESIGN.md) | How Smolder stays small and fast, and what's next. |
 
 ## Build it yourself

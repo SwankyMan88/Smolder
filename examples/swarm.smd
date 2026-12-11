@@ -191,11 +191,66 @@ update :: fn(f: ^Flock, mode: Mode, all_cores: bool) {
     }
 }
 
-draw_flock :: fn(f: ^Flock, palette: []rl.Color) {
-    for b in f.birds {
-        var s = sqrt(b.vx * b.vx + b.vy * b.vy)
-        var k = clamp(int((s - MIN_SPEED) / (MAX_SPEED - MIN_SPEED) * 35.0), 0, 35)
-        rl.draw_rectangle(int(b.x), int(b.y), 2, 2, palette[k])
+// ---- drawing ----
+//
+// The picture is a list of bytes, 4 per pixel (red, green, blue, alpha).
+// Each frame the birds' old pixels go back to the sky colour, the birds
+// are drawn at their new places (both on every core), and one
+// update_texture shows them all: one call into raylib, not 20,000.
+
+Picture :: struct {
+    pixels: []u8
+    drawn: []int      // per bird: where its top-left pixel was, or -1
+    r: []u8           // colours from slow (blue) to fast (yellow)
+    g: []u8
+    b: []u8
+}
+
+erase :: fn(pic: ^Picture, i: int) {
+    var at = pic.drawn[i]
+    if at < 0 {
+        return
+    }
+    for dy in 0..2 {
+        for dx in 0..2 {
+            var k = at + (dy * W + dx) * 4
+            pic.pixels[k] = 10
+            pic.pixels[k + 1] = 12
+            pic.pixels[k + 2] = 24
+        }
+    }
+}
+
+paint :: fn(pic: ^Picture, f: ^Flock, i: int) {
+    var b = f.birds[i]
+    var s = sqrt(b.vx * b.vx + b.vy * b.vy)
+    var c = clamp(int((s - MIN_SPEED) / (MAX_SPEED - MIN_SPEED) * 35.0), 0, 35)
+    var x = min(int(b.x), W - 2)
+    var y = min(int(b.y), H - 2)
+    var at = (y * W + x) * 4
+    pic.drawn[i] = at
+    for dy in 0..2 {
+        for dx in 0..2 {
+            var k = at + (dy * W + dx) * 4
+            pic.pixels[k] = pic.r[c]
+            pic.pixels[k + 1] = pic.g[c]
+            pic.pixels[k + 2] = pic.b[c]
+        }
+    }
+}
+
+draw_flock :: fn(pic: ^Picture, f: ^Flock, all_cores: bool) {
+    var n = f.birds.len
+    if all_cores {
+        parallel_for(n, fn(i: int) { erase(pic, i) })
+        parallel_for(n, fn(i: int) { paint(pic, f, i) })
+    } else {
+        for i in 0..n {
+            erase(pic, i)
+        }
+        for i in 0..n {
+            paint(pic, f, i)
+        }
     }
 }
 
@@ -237,7 +292,8 @@ main :: fn() {
         rl.set_target_fps(60)
     }
 
-    var f = new(Flock)
+    var flock = Flock{}
+    var f = &flock
     for i in 0..count {
         var angle = random_f64() * PI * 2.0
         f.birds.add(Bird{
@@ -253,10 +309,26 @@ main :: fn() {
     for c in 0..COLS * ROWS {
         f.head.add(-1)
     }
-    var palette: []rl.Color
-    for k in 0..36 {
-        palette.add(rl.color_from_hsv(200.0 - f64(k) * 5.0, 0.75, 1.0))
+    var pic = Picture{}
+    for k in 0..W * H {
+        pic.pixels.add(10)
+        pic.pixels.add(12)
+        pic.pixels.add(24)
+        pic.pixels.add(255)
     }
+    for i in 0..count {
+        pic.drawn.add(-1)
+    }
+    for k in 0..36 {
+        var c = rl.color_from_hsv(200.0 - f64(k) * 5.0, 0.75, 1.0)
+        pic.r.add(u8(c.r))
+        pic.g.add(u8(c.g))
+        pic.b.add(u8(c.b))
+    }
+    var image = rl.gen_image_color(W, H, rl.rgb(10, 12, 24))
+    var sky = rl.load_texture_from_image(image)
+    rl.unload_image(image)
+    var draw_ms = 0.0
 
     var all_cores = true
     var paused = false
@@ -296,13 +368,18 @@ main :: fn() {
             fast = count_if(f.birds, fn(b: Bird) { b.vx * b.vx + b.vy * b.vy > 6.0 })
         }
 
+        var d0 = rl.get_time()
+        draw_flock(&pic, f, all_cores)
+        rl.update_texture(sky, &pic.pixels[0])
+        draw_ms = (rl.get_time() - d0) * 1000.0
+
         rl.begin_drawing()
-        rl.clear_background(rl.rgb(10, 12, 24))
-        draw_flock(f, palette)
-        rl.draw_rectangle(0, 0, 640, 64, rl.rgb(0, 0, 0))
+        rl.draw_texture(sky, 0, 0, rl.WHITE)
+        rl.draw_rectangle(0, 0, 760, 64, rl.rgb(0, 0, 0))
         var cores_text = if all_cores { "all {cores()} cores" } else { "1 core" }
         var ms = f64(int(sim_ms * 10.0)) / 10.0
-        rl.draw_text("{count} birds   {cores_text}   flock {ms} ms   {mode_name(mode)}", 10, 8, 20, rl.WHITE)
+        var dms = f64(int(draw_ms * 10.0)) / 10.0
+        rl.draw_text("{count} birds   {cores_text}   flock {ms} ms   draw {dms} ms   {mode_name(mode)}", 10, 8, 20, rl.WHITE)
         rl.draw_text("busiest cell {crowd}   fast birds {fast}   T: cores   Space: pause", 10, 36, 20, rl.GRAY)
         rl.draw_fps(W - 100, 8)
         rl.end_drawing()

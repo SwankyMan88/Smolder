@@ -184,6 +184,21 @@ color_from_hsv :: extern "raylib.dll" "ColorFromHSV" fn(hue: f32, saturation: f3
 load_texture :: extern "raylib.dll" "LoadTexture" fn(file: str) -> Texture
 unload_texture :: extern "raylib.dll" "UnloadTexture" fn(t: Texture)
 draw_texture :: extern "raylib.dll" "DrawTexture" fn(t: Texture, x: i32, y: i32, tint: Color)
+
+// Pictures in memory. update_texture copies 4 bytes per pixel (red,
+// green, blue, alpha) from a []u8 into a texture: draw many things
+// into a list of bytes, then show them all with one draw_texture.
+Image :: extern struct {
+    data: i64
+    width: i32
+    height: i32
+    mipmaps: i32
+    format: i32
+}
+gen_image_color :: extern "raylib.dll" "GenImageColor" fn(width: i32, height: i32, color: Color) -> Image
+load_texture_from_image :: extern "raylib.dll" "LoadTextureFromImage" fn(image: Image) -> Texture
+unload_image :: extern "raylib.dll" "UnloadImage" fn(image: Image)
+update_texture :: extern "raylib.dll" "UpdateTexture" fn(t: Texture, pixels: ^u8)
 draw_texture_ex :: extern "raylib.dll" "DrawTextureEx" fn(t: Texture, pos: Vector2, rotation: f32, scale: f32, tint: Color)
 draw_texture_rec :: extern "raylib.dll" "DrawTextureRec" fn(t: Texture, source: Rectangle, pos: Vector2, tint: Color)
 draw_texture_pro :: extern "raylib.dll" "DrawTexturePro" fn(t: Texture, source: Rectangle, dest: Rectangle, origin: Vector2, rotation: f32, tint: Color)
