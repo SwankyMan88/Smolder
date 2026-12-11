@@ -32,6 +32,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `c ? a : b` | `if c { a } else { b }` | ✅ |
 | `std::tuple` returns + `auto [x, y] = f()` | `-> (int, str)`, `var x, y = f()` | ✅ |
 | `std::swap(a, b)` | `a, b = b, a` | ✅ |
+| `int8_t` ... `uint32_t`, `float` | `i8` ... `u32`, `f32`, with wrapping like C | ✅ |
 
 ## What's missing
 
@@ -39,7 +40,8 @@ work on one, open an issue first so we can agree on the syntax.
 
 | C++ feature | In Smolder | Notes |
 |---|---|---|
-| Small integer types in normal code (`uint8_t`, `int32_t`, `float`) | 🟡 | `u8`, `i32`, `f32` and friends only work in `extern` code. |
+| `uint64_t` | ❌ | `u64` is planned; `int` is a signed 64-bit integer. |
+| Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8` still uses 8 bytes per item. |
 | `match` as an expression | ❌ | `if` already works as one: `var x = if a { 1 } else { 2 }` |
 | Function pointers | ❌ | `var f = my_fn` isn't allowed yet. |
 | Lambdas and closures | ❌ | `fn(x: int) { x * 2 }` as a value. |
@@ -90,8 +92,9 @@ work on one, open an issue first so we can agree on the syntax.
 
 ## Suggested order
 
-1. ~~Bitwise operators~~ (done), ~~`if` as an expression~~ (done),
-   `f32` / small ints in normal code: small, widely useful.
+1. ~~Bitwise operators~~, ~~`if` as an expression~~, ~~`f32` / small
+   ints~~ (all done; packing small values into 1, 2 or 4 bytes is next
+   for them).
 2. ~~Multiple return values~~ (done).
 3. Hash map and `sort` in the built-in library.
 4. Function pointers, then closures.

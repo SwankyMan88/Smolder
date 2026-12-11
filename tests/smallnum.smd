@@ -1,0 +1,96 @@
+// Small ints (i8 i16 i32 u8 u16 u32) and f32.
+
+Pixel :: struct {
+    r: u8 = 255
+    g: u8
+    b: u8 = 10
+    alpha: f32 = 0.5
+}
+
+LIMIT :: 100
+
+fnv :: fn(s: str) -> u32 {
+    var h: u32 = 2166136261
+    for i in 0..s.len {
+        h = h ~ u32(s[i])
+        h = h * 16777619
+    }
+    h
+}
+
+Pixel.brighten :: fn(self: ^Pixel, by: u8) {
+    self.r = u8(min(int(self.r) + int(by), 255))
+    self.g = u8(min(int(self.g) + int(by), 255))
+}
+
+main :: fn() {
+    // wrapping
+    var a: u8 = 250
+    a += 10
+    print(a)
+    var b: i8 = 127
+    b = b + 1
+    print(b)
+    var c: u16 = 0
+    c -= 1
+    print(c)
+    var d: i32 = 2147483647
+    d += 1
+    print(d)
+    var e: u32 = 1
+    e = e << 31
+    e = e * 2
+    print(e)
+
+    // constants take the type they meet
+    var small: u8 = LIMIT
+    print(small + 5)
+    print(small > 50)
+
+    // conversions are written out
+    var n = 300
+    print(u8(n))
+    var k = 200
+    var neg = -1
+    print(i8(k))
+    print(u8(neg))
+    print(int(a) + n)
+    print(i16(u16(65535)))
+
+    // f32: rounded like a C float
+    var x: f32 = 0.1
+    var y: f32 = 0.2
+    print(x + y)
+    print(f64(x) == 0.1)
+    print(f64(x))
+    var big: f32 = 16777216
+    print(big + 1)
+    var f = f32(2.5) * 2
+    print(f)
+    print(int(f32(7.9)))
+    print(-x)
+
+    // division and % on small types
+    var m: i8 = -128
+    print(m / -1)
+    var q: u8 = 200
+    print(q / 7)
+    print(q % 7)
+
+    // structs, lists, match, min and abs
+    var p = Pixel{}
+    p.brighten(20)
+    print(p)
+    var bytes: []u8
+    for i in 0..5 {
+        bytes.add(u8(i * 100))
+    }
+    print(bytes)
+    match bytes[1] {
+        100 => print("hundred")
+        else => print("other")
+    }
+    print(max(bytes[2], 3))
+    print(abs(i8(-5)))
+    print(fnv("smolder"))
+}

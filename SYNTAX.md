@@ -59,7 +59,10 @@ Working today:
 - Several return values (`return a, b`, `var x, y = f()`) and
   setting several at once (`a, b = b, a`).
 
-Not built yet: `f32` in Smolder code, ordering strings with `<`.
+- Small number types: `i8 i16 i32 u8 u16 u32 f32`, with `u8(x)` and
+  friends to convert.
+
+Not built yet: `u64`, ordering strings with `<`.
 
 ## Goals
 
@@ -135,11 +138,11 @@ Rules:
 
 | Type | Meaning |
 |------|---------|
-| `int` | 64-bit signed integer (default for whole numbers) |
-| `i8` `i16` `i32` `i64` | signed integers |
-| `u8` `u16` `u32` `u64` | unsigned integers |
+| `int` | 64-bit signed integer (default for whole numbers); `i64` is the same |
+| `i8` `i16` `i32` | smaller signed integers |
+| `u8` `u16` `u32` | unsigned integers (`u64` is planned) |
 | `f64` | decimal number, 64-bit (`2.5`, `1.5e3`) |
-| `f32` | planned |
+| `f32` | decimal number, 32-bit (like C's `float`) |
 | `bool` | `true` / `false` |
 | `str` | text (UTF-8 bytes plus a length) |
 | `[4]int` | fixed-size array |
@@ -180,6 +183,35 @@ Rules:
 | `PI` | 3.141592653589793 |
 | `random_f64()` | from 0 up to (not including) 1 |
 | `delta_time()` | seconds the last frame took: `x += speed * delta_time()` |
+
+### Small numbers: `u8`, `i32`, `f32`, ...
+
+For bytes, colors, hashes, and to match C.
+
+```
+var r: u8 = 250
+r += 10                          // 4: a u8 wraps around, as in C
+var h: u32 = 2166136261
+h = h * 16777619                 // kept to 32 bits
+var x: f32 = 0.1                 // rounded like a C float
+var n = 300
+var b = u8(n)                    // 44: cut to size
+var total = int(r) + n           // change the type to mix
+```
+
+Rules:
+- Different number types never mix silently: `u8 + int` is an error
+  that says which conversion to write: `int(x)`, `u8(x)`, `f32(x)`,
+  ... Converting cuts ints to size and decimals toward zero.
+- A number written in the code takes the type it meets: `r + 1`,
+  `r == 255`, `var c: u8 = 200`. One that does not fit is an error
+  (`var c: u8 = 300`), not a surprise.
+- Results wrap at run time: `u8` 255 + 1 is 0, `i8` 127 + 1 is -128.
+- Indexes, lengths and `for` ranges are `int`.
+- Each value still takes 8 bytes in lists, arrays and structs for now,
+  so a `[]u8` is not yet smaller than a `[]int`.
+- `extern` functions and structs keep using C types as before; there
+  a `u8` or `i32` reads as an `int` and an `f32` as an `f64`.
 
 ### Bits
 

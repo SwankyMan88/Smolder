@@ -417,8 +417,11 @@ struct TypeInfo {
     TypeInfo* list = nullptr;           // list of this type, once made
     std::map<int64_t, TypeInfo*> arrays;  // arrays of this type, by size
     std::map<std::string, Fn*> methods; // functions declared as Type.name
+    int bits = 64;                      // K_INT, K_FLOAT: i8 is 8, f32 is 32
+    bool unsig = false;                 // K_INT: u8, u16, u32
 
-    TypeInfo(Kind k, const std::string& n, int s) : kind(k), name(n), slots(s) {}
+    TypeInfo(Kind k, const std::string& n, int s, int b = 64, bool u = false)
+        : kind(k), name(n), slots(s), bits(b), unsig(u) {}
 };
 
 using Type = TypeInfo*;
@@ -429,12 +432,57 @@ static TypeInfo ti_bool(K_BOOL, "bool", 1);
 static TypeInfo ti_str(K_STR, "str", 2);  // pointer and length
 static TypeInfo ti_f64(K_FLOAT, "f64", 1);
 
+// Small numbers. Each still takes a whole slot (8 bytes), but every
+// result is cut to its size, so a u8 goes 255 + 1 = 0. An f32 is kept
+// as an f64 rounded to f32 after each step, which gives exactly the
+// f32 answer.
+static TypeInfo ti_i8(K_INT, "i8", 1, 8), ti_i16(K_INT, "i16", 1, 16), ti_i32(K_INT, "i32", 1, 32);
+static TypeInfo ti_u8(K_INT, "u8", 1, 8, true), ti_u16(K_INT, "u16", 1, 16, true),
+    ti_u32(K_INT, "u32", 1, 32, true);
+static TypeInfo ti_f32(K_FLOAT, "f32", 1, 32);
+
 static Type const TY_NONE = nullptr;
 static Type const TY_VOID = &ti_void;
 static Type const TY_INT = &ti_int;
 static Type const TY_BOOL = &ti_bool;
 static Type const TY_STR = &ti_str;
 static Type const TY_F64 = &ti_f64;
+static Type const TY_F32 = &ti_f32;
+
+// Number types by name; i64 is another name for int.
+static Type num_type(const std::string& n) {
+    static const std::pair<const char*, Type> names[] = {
+        {"int", &ti_int}, {"i64", &ti_int}, {"f64", &ti_f64}, {"f32", &ti_f32},
+        {"i8", &ti_i8}, {"i16", &ti_i16}, {"i32", &ti_i32},
+        {"u8", &ti_u8}, {"u16", &ti_u16}, {"u32", &ti_u32},
+    };
+    for (auto& x : names)
+        if (n == x.first) return x.second;
+    return TY_NONE;
+}
+
+static bool is_int(Type t) { return t && t->kind == K_INT; }
+static bool is_float(Type t) { return t && t->kind == K_FLOAT; }
+static bool is_num(Type t) { return is_int(t) || is_float(t); }
+static bool is_small(Type t) { return t && t->kind == K_INT && t->bits < 64; }
+
+// Does n fit in the int type t?
+static bool fits(Type t, int64_t n) {
+    if (t->bits == 64) return true;
+    if (t->unsig) return n >= 0 && n < ((int64_t)1 << t->bits);
+    int64_t half = (int64_t)1 << (t->bits - 1);
+    return n >= -half && n < half;
+}
+
+// n cut to the size of the int type t, as the program does at run time.
+static int64_t wrap(Type t, int64_t n) {
+    switch (t->bits) {
+    case 8: return t->unsig ? (int64_t)(uint8_t)n : (int64_t)(int8_t)n;
+    case 16: return t->unsig ? (int64_t)(uint16_t)n : (int64_t)(int16_t)n;
+    case 32: return t->unsig ? (int64_t)(uint32_t)n : (int64_t)(int32_t)n;
+    default: return n;
+    }
+}
 
 // An f64 is kept as its 64 bits, in the same places an int would be.
 static int64_t f64_bits(double d) {
@@ -1737,6 +1785,7 @@ struct Checker {
         };
         for (const char* s : names)
             if (n == s) return true;
+        if (num_type(n)) return true;  // u8(x), f32(x), ...
         return intrinsic(n) != nullptr;
     }
 
@@ -1888,16 +1937,12 @@ struct Checker {
         }
         Type t;
         const std::string& n = te->name;
-        if (n == "int") t = TY_INT;
+        if (Type nt = num_type(n)) t = nt;
         else if (n == "bool") t = TY_BOOL;
         else if (n == "str") t = TY_STR;
-        else if (n == "f64") t = TY_F64;
-        else if (n == "float") fail(te->pos, "the decimal type is called f64");
+        else if (n == "float") fail(te->pos, "the decimal type is called f64 (or f32)");
         else {
-            if (c_kind(n) != CK_NONE) {
-                fail(te->pos, "'" + n + "' is a C type, for extern functions and extern "
-                              "structs; use int (or f64) here");
-            }
+            if (n == "u64") fail(te->pos, "u64 is not supported yet; use int (64 bits, signed)");
             int f = file;
             if (!te->qual.empty()) {
                 auto im = imports.find({file, te->qual});
@@ -2118,9 +2163,16 @@ struct Checker {
     Val eval(Expr* e, Type want = TY_NONE) {
         switch (e->kind) {
         case E_INT:
-            if (want == TY_F64) return {TY_F64, f64_bits((double)e->num), ""};
+            if (is_float(want)) return {want, num_bits(want, (double)e->num), ""};
+            if (is_small(want)) {
+                if (!fits(want, e->num))
+                    fail(e->pos, std::to_string(e->num) + " does not fit in " + want->name);
+                return {want, e->num, ""};
+            }
             return {TY_INT, e->num, ""};
-        case E_FLOAT: return {TY_F64, e->num, ""};
+        case E_FLOAT:
+            if (want == TY_F32) return {TY_F32, num_bits(TY_F32, bits_f64(e->num)), ""};
+            return {TY_F64, e->num, ""};
         case E_BOOL: return {TY_BOOL, e->num, ""};
         case E_STR: return {TY_STR, 0, e->text};
         case E_ENUMVAL: return {e->type, e->num, ""};
@@ -2136,7 +2188,13 @@ struct Checker {
             }
             eval_const(c);
             Val v = {c->type, c->num, c->text};
-            return want == TY_F64 ? val_f64(v) : v;
+            if (c->type == TY_INT && is_small(want)) {
+                if (!fits(want, v.num))
+                    fail(e->pos, "'" + c->name + "' (" + std::to_string(v.num) + ") does not fit in " + want->name);
+                v.type = want;
+            }
+            if (c->type == TY_F64 && want == TY_F32) v = {TY_F32, num_bits(TY_F32, bits_f64(v.num)), ""};
+            return is_float(want) && c->type == TY_INT ? val_f(v, want) : v;
         }
         case E_FIELD: {
             int f = import_of(e->lhs);
@@ -2158,23 +2216,33 @@ struct Checker {
                 fail(e->pos, "nil needs a pointer type here, like 'next: ^Node = nil'");
             return {want, 0, ""};
         case E_UNARY: {
-            Val v = eval(e->lhs, want == TY_F64 ? want : TY_NONE);
+            Val v = eval(e->lhs, is_num(want) ? want : TY_NONE);
             unary_type(e, v.type);
-            if (v.type == TY_F64) v.num = f64_bits(-bits_f64(v.num));
-            else if (e->op == T_MINUS) v.num = (int64_t)(0 - (u64)v.num);
-            else if (e->op == T_TILDE) v.num = ~v.num;
-            else v.num = !v.num;
+            if (is_float(v.type)) {
+                v.num = f64_bits(-bits_f64(v.num));
+            } else if (e->op == T_MINUS) {
+                v.num = (int64_t)(0 - (u64)v.num);
+                if (!fits(v.type, v.num))
+                    fail(e->pos, std::to_string(v.num) + " does not fit in " + v.type->name);
+            } else if (e->op == T_TILDE) {
+                v.num = wrap(v.type, ~v.num);
+            } else {
+                v.num = !v.num;
+            }
             return v;
         }
         case E_BINARY: {
-            Val l = eval(e->lhs, want == TY_F64 ? want : TY_NONE);
+            Val l = eval(e->lhs, is_num(want) ? want : TY_NONE);
             Val r = eval(e->rhs, l.type);
-            if (l.type == TY_F64 || r.type == TY_F64) {
-                l = val_f64(l);  // everything here is a constant
-                r = val_f64(r);
-            }
+            // everything here is a constant, so ints join floats freely
+            if (is_float(l.type) && is_int(r.type)) r = val_f(r, l.type);
+            if (is_float(r.type) && is_int(l.type)) l = val_f(l, r.type);
             Type t = binary_type(e, l.type, r.type);
-            if (l.type == TY_F64) return {t, eval_f64(e->op, bits_f64(l.num), bits_f64(r.num)), ""};
+            if (is_float(l.type)) {
+                int64_t n = eval_f64(e->op, bits_f64(l.num), bits_f64(r.num));
+                if (t == TY_F32) n = num_bits(TY_F32, bits_f64(n));
+                return {t, n, ""};
+            }
             int64_t a = l.num, b = r.num;
             int64_t n = 0;
             switch (e->op) {
@@ -2202,10 +2270,75 @@ struct Checker {
             case T_SHR: n = a >> (b & 63); break;
             default: break;
             }
+            if (is_small(t)) n = wrap(t, n);
             return {t, n, ""};
         }
         default:
             fail(e->pos, "only values known while compiling are allowed here");
+        }
+    }
+
+    // The bits of d as an f64, rounded to an f32 first if t is f32.
+    static int64_t num_bits(Type t, double d) {
+        if (t == TY_F32) return f64_bits((double)(float)d);
+        return f64_bits(d);
+    }
+
+    // An int constant as the float type ft.
+    static Val val_f(Val v, Type ft) {
+        if (is_int(v.type)) return {ft, num_bits(ft, (double)v.num), ""};
+        return v;
+    }
+
+    // An f64 known while compiling: 2.5, -0.5, SPEED.
+    static bool f64_const(Expr* e) {
+        if (e->type != TY_F64) return false;
+        switch (e->kind) {
+        case E_FLOAT: return true;
+        case E_NAME: return e->con != nullptr;
+        case E_UNARY: return f64_const(e->lhs) || int_const(e->lhs);
+        case E_BINARY:
+            return (f64_const(e->lhs) || int_const(e->lhs)) && (f64_const(e->rhs) || int_const(e->rhs));
+        default: return false;
+        }
+    }
+
+    // Can e (of type from, known while compiling) become a 'to'? Whole
+    // numbers join any number type; f64 numbers join f32.
+    static bool adapts(Expr* e, Type from, Type to) {
+        if (from == to || !is_num(to)) return false;
+        if (from == TY_INT) return int_const(e);
+        if (from == TY_F64 && to == TY_F32) return f64_const(e);
+        return false;
+    }
+
+    // Make the constant e a value of type 'to' (see adapts).
+    void const_to(Expr* e, Type to) {
+        Val v = eval(e);
+        if (is_float(to)) {
+            double d = v.type == TY_INT ? (double)v.num : bits_f64(v.num);
+            e->kind = E_FLOAT;
+            e->num = num_bits(to, d);
+        } else {
+            if (!fits(to, v.num)) fail(e->pos, std::to_string(v.num) + " does not fit in " + to->name);
+            e->kind = E_INT;
+            e->num = v.num;
+        }
+        e->lhs = e->rhs = nullptr;
+        e->con = nullptr;
+        e->type = to;
+    }
+
+    // Two sides of an operator: a constant on one side takes the type of
+    // the other (x + 1 with x a u8, 2 * speed with speed an f64).
+    void join(Expr* x, Type& a, Expr* y, Type& b) {
+        if (a == b) return;
+        if (adapts(x, a, b)) {
+            const_to(x, b);
+            a = b;
+        } else if (adapts(y, b, a)) {
+            const_to(y, a);
+            b = a;
         }
     }
 
@@ -2225,19 +2358,7 @@ struct Checker {
     // Where an f64 is expected, a whole number known while compiling
     // becomes one: it is worked out as an int (7 / 2 is 3), then made
     // an f64.
-    void const_to_f64(Expr* e) {
-        Val v = eval(e);
-        e->kind = E_FLOAT;
-        e->num = f64_bits((double)v.num);
-        e->lhs = e->rhs = nullptr;
-        e->con = nullptr;
-        e->type = TY_F64;
-    }
-
-    static Val val_f64(Val v) {
-        if (v.type == TY_INT) return {TY_F64, f64_bits((double)v.num), ""};
-        return v;
-    }
+    void const_to_f64(Expr* e) { const_to(e, TY_F64); }
 
     // The result of an f64 operation: the bits of an f64, or 0/1.
     static int64_t eval_f64(Tok op, double a, double b) {
@@ -2264,11 +2385,11 @@ struct Checker {
 
     Type unary_type(Expr* e, Type v) {
         if (e->op == T_MINUS) {
-            if (v != TY_INT && v != TY_F64) fail(e->pos, "'-' needs a number, got " + type_name(v));
+            if (!is_num(v)) fail(e->pos, "'-' needs a number, got " + type_name(v));
             return v;
         }
         if (e->op == T_TILDE) {
-            if (v != TY_INT) fail(e->pos, "'~' needs an int, got " + type_name(v));
+            if (!is_int(v)) fail(e->pos, "'~' needs an int, got " + type_name(v));
             return v;
         }
         if (v != TY_BOOL) fail(e->pos, "'!' needs a bool, got " + type_name(v));
@@ -2279,25 +2400,30 @@ struct Checker {
         std::string op = show(e->op);
         std::string got = ", got " + type_name(l) + " and " + type_name(r);
         // Numbers must be the same type: no silent int <-> f64 changes.
-        bool nums = (l == TY_INT && r == TY_INT) || (l == TY_F64 && r == TY_F64);
+        bool nums = l == r && is_num(l);
+        bool ints = l == r && is_int(l);
         std::string hint = "";
-        if ((l == TY_INT && r == TY_F64) || (l == TY_F64 && r == TY_INT))
-            hint = "; change one with f64(x) or int(x)";
+        if (is_num(l) && is_num(r) && l != r)
+            hint = "; change one with " + r->name + "(x) or " + l->name + "(x)";
         switch (e->op) {
-        case T_PERCENT: case T_SHL: case T_SHR:
-            if (l != TY_INT || r != TY_INT) fail(e->pos, op + " needs two ints" + got);
-            return TY_INT;
+        case T_SHL: case T_SHR:
+            // The count may be any int type.
+            if (!is_int(l) || !is_int(r)) fail(e->pos, op + " needs two ints" + got);
+            return l;
+        case T_PERCENT:
+            if (!ints) fail(e->pos, op + " needs two ints of the same type" + got + hint);
+            return l;
         case T_AMP: case T_PIPE: case T_TILDE:
             if (l == TY_BOOL && r == TY_BOOL)
                 fail(e->pos, op + " is for the bits of ints; for bools use " +
                      (e->op == T_AMP ? "&&" : e->op == T_PIPE ? "||" : "!="));
-            if (l != TY_INT || r != TY_INT) fail(e->pos, op + " needs two ints" + got);
-            return TY_INT;
+            if (!ints) fail(e->pos, op + " needs two ints of the same type" + got + hint);
+            return l;
         case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH:
-            if (!nums) fail(e->pos, op + " needs two ints or two f64s" + got + hint);
+            if (!nums) fail(e->pos, op + " needs two numbers of the same type" + got + hint);
             return l;
         case T_LT: case T_LE: case T_GT: case T_GE:
-            if (!nums) fail(e->pos, op + " needs two ints or two f64s" + got + hint);
+            if (!nums) fail(e->pos, op + " needs two numbers of the same type" + got + hint);
             return TY_BOOL;
         case T_EQ: case T_NE:
             if (l != r || l == TY_VOID) fail(e->pos, op + " needs two values of the same type" + got + hint);
@@ -2615,7 +2741,7 @@ struct Checker {
 
     void match(Stmt* s) {
         Type t = expr(s->e);
-        if (t != TY_INT && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
+        if (!is_int(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
             fail(s->e->pos, "match works on enums, ints, bools and strings, not " + type_name(t));
 
         std::map<int64_t, Pos> seen;
@@ -2650,7 +2776,7 @@ struct Checker {
         if (other) return;
 
         // Without 'else', every case must be covered.
-        if (t == TY_INT || t == TY_STR)
+        if (is_int(t) || t == TY_STR)
             fail(s->pos, "a match on " + type_name(t) + " needs an 'else =>' arm");
         std::string missing;
         if (t == TY_BOOL) {
@@ -2741,13 +2867,7 @@ struct Checker {
             need_value(x, a);
             need_value(y, b);
             // if c { 1 } else { 2.5 }: the whole number becomes an f64.
-            if (a == TY_INT && b == TY_F64 && int_const(x)) {
-                const_to_f64(x);
-                a = TY_F64;
-            } else if (a == TY_F64 && b == TY_INT && int_const(y)) {
-                const_to_f64(y);
-                b = TY_F64;
-            }
+            join(x, a, y, b);
             if (a != b)
                 fail(e->pos, "both branches of this 'if' must give the same type, got " +
                              type_name(a) + " and " + type_name(b));
@@ -2774,13 +2894,7 @@ struct Checker {
                     break;
                 }
                 r = expr(e->rhs, l);
-                if (l == TY_INT && r == TY_F64 && int_const(e->lhs)) {
-                    const_to_f64(e->lhs);
-                    l = TY_F64;
-                } else if (l == TY_F64 && r == TY_INT && int_const(e->rhs)) {
-                    const_to_f64(e->rhs);
-                    r = TY_F64;
-                }
+                join(e->lhs, l, e->rhs, r);
             } else if (e->lhs->kind == E_DOTNAME || e->lhs->kind == E_NIL) {
                 r = expr(e->rhs);
                 l = expr(e->lhs, r);
@@ -2788,23 +2902,17 @@ struct Checker {
                 l = expr(e->lhs);
                 r = expr(e->rhs, l);
                 // 2 * x, x * (WIDTH - 1): a constant whole number next to
-                // an f64 becomes an f64.
-                if (l == TY_INT && r == TY_F64 && int_const(e->lhs)) {
-                    const_to_f64(e->lhs);
-                    l = TY_F64;
-                } else if (l == TY_F64 && r == TY_INT && int_const(e->rhs)) {
-                    const_to_f64(e->rhs);
-                    r = TY_F64;
-                }
+                // an f64 becomes an f64 (and next to a u8, a u8).
+                if (e->op != T_SHL && e->op != T_SHR) join(e->lhs, l, e->rhs, r);
             }
             t = binary_type(e, l, r);
             break;
         }
         }
         e->type = t;
-        if (want == TY_F64 && t == TY_INT && int_const(e)) {
-            const_to_f64(e);
-            t = TY_F64;
+        if (want && adapts(e, t, want)) {
+            const_to(e, want);
+            t = want;
         }
         return t;
     }
@@ -2989,7 +3097,7 @@ struct Checker {
     // the f64 writer from the built-in library.
     void printed(Type t) {
         if (!t) return;
-        if (t == TY_F64) writes_f64 = true;
+        if (is_float(t)) writes_f64 = true;
         if (t->kind == K_LIST || t->kind == K_ARRAY) printed(t->elem);
         if (t->kind == K_STRUCT)
             for (Field* f : t->st->fields) printed(f->type);
@@ -3109,12 +3217,18 @@ struct Checker {
             return TY_BOOL;
         }
 
-        if (n == "int" || n == "f64") {
+        if (Type to = num_type(n)) {
+            // int(x), f64(x), u8(x), ...: change a number's type. Ints
+            // are cut to size (u8(300) is 44), floats cut toward zero.
             arg_count(e, 1);
             Type t = expr(e->args[0]);
-            if (t != TY_INT && t != TY_F64)
-                fail(e->args[0]->pos, n + "() takes an int or an f64, got " + type_name(t));
-            return n == "int" ? TY_INT : TY_F64;
+            if (!is_num(t))
+                fail(e->args[0]->pos, n + "() takes a number, got " + type_name(t));
+            if (adapts(e->args[0], t, to)) {
+                // u8(200) is simply a u8; u8(300) is an error, not 44.
+                const_to(e->args[0], to);
+            }
+            return to;
         }
         if (n == "read_file" || n == "file_exists" || n == "delete_file") {
             arg_count(e, 1);
@@ -3147,26 +3261,29 @@ struct Checker {
             arg_count(e, n == "clamp" ? 3 : 2);
             std::vector<Type> ts;
             for (Expr* x : e->args) ts.push_back(expr(x));
-            bool f = false;
-            for (Type t : ts) f = f || t == TY_F64;
+            // The type of the first value that is not a plain constant.
+            Type main = ts[0];
+            for (size_t k = 0; k < ts.size(); k++)
+                if (!int_const(e->args[k]) && !f64_const(e->args[k])) main = ts[k];
             for (size_t k = 0; k < ts.size(); k++) {
-                if (f && ts[k] == TY_INT && int_const(e->args[k])) {
+                if (adapts(e->args[k], ts[k], main)) {
+                    const_to(e->args[k], main);
+                    ts[k] = main;
+                } else if (ts[k] == TY_INT && main == TY_F64 && int_const(e->args[k])) {
                     const_to_f64(e->args[k]);
                     ts[k] = TY_F64;
                 }
-                if ((ts[k] != TY_INT && ts[k] != TY_F64) || ts[k] != ts[0]) {
-                    fail(e->args[k]->pos, n + "() takes ints or f64s, all the same, got " +
-                                          type_name(ts[k]) + (k ? " after " + type_name(ts[0]) : "") +
-                                          (f ? "; change ints with f64(x)" : ""));
+                if (!is_num(ts[k]) || ts[k] != main) {
+                    fail(e->args[k]->pos, n + "() takes numbers of one type, got " +
+                                          type_name(ts[k]) + " and " + type_name(main));
                 }
             }
-            return ts[0];
+            return main;
         }
         if (n == "abs") {
             arg_count(e, 1);
             Type t = expr(e->args[0]);
-            if (t != TY_INT && t != TY_F64)
-                fail(e->args[0]->pos, "abs() takes an int or an f64, got " + type_name(t));
+            if (!is_num(t)) fail(e->args[0]->pos, "abs() takes a number, got " + type_name(t));
             return t;
         }
         if (n == "free") {
@@ -3187,10 +3304,9 @@ struct Checker {
                 t = type_named(x);
                 const std::string& tn = x->text;
                 if (!t && x->kind == E_NAME && !find_var(tn) && !consts.count(tn)) {
-                    if (tn == "int") t = TY_INT;
+                    if (Type nt = num_type(tn)) t = nt;
                     else if (tn == "bool") t = TY_BOOL;
                     else if (tn == "str") t = TY_STR;
-                    else if (tn == "f64") t = TY_F64;
                 }
             }
             if (!t) fail(x->pos, "new takes a type or a struct value, like new(Node) or new(Node{x = 1})");
@@ -3577,6 +3693,24 @@ struct Asm {
     }
 
     void cqo() { c.bytes({0x48, 0x99}); }  // sign-extend rax into rdx
+
+    // rax = its low 'bits' bits, sign-extended or zero-extended.
+    void extend(int bits, bool unsig) {
+        if (bits == 32) {
+            if (unsig) c.bytes({0x89, 0xC0});              // mov eax, eax
+            else c.bytes({0x48, 0x63, 0xC0});              // movsxd rax, eax
+        } else {
+            u8 op = (u8)((unsig ? 0xB6 : 0xBE) + (bits == 16));
+            c.bytes({0x48, 0x0F, op, 0xC0});               // movzx/movsx rax, al/ax
+        }
+    }
+
+    // xmm[x] = xmm[x] rounded to an f32 (and back to an f64)
+    void round_f32(int x) {
+        u8 m = (u8)(0xC0 | (x << 3) | x);
+        c.bytes({0xF2, 0x0F, 0x5A, m});  // cvtsd2ss
+        c.bytes({0xF3, 0x0F, 0x5A, m});  // cvtss2sd
+    }
 
     // shl (4) or sar (7) r by cl
     void shift_cl(int digit, int r) {
@@ -6101,8 +6235,25 @@ struct Gen {
 
     // rax = rax <op> operand, or set flags for a comparison.
     // t: the type of both sides.
+    // Cut rax to the size of a small int type (nothing for int).
+    void cut(Type t) {
+        if (is_small(t)) a.extend(t->bits, t->unsig);
+    }
+
     void apply(Tok op, Operand o, Pos pos, Type t) {
-        if (t == TY_F64) {
+        apply_op(op, o, pos, t);
+        if (is_compare(op)) return;
+        if (t == TY_F32) {
+            a.movq_x(0, RAX);
+            a.round_f32(0);
+            a.movq_r(RAX, 0);
+        } else if (is_small(t) && op != T_AMP && op != T_PIPE && op != T_TILDE && op != T_SHR) {
+            cut(t);  // & | ~ >> of two values in range stay in range
+        }
+    }
+
+    void apply_op(Tok op, Operand o, Pos pos, Type t) {
+        if (is_float(t)) {
             a.movq_x(0, RAX);
             if (o.kind == IN_REG) {
                 a.movq_x(1, o.r);
@@ -6249,13 +6400,13 @@ struct Gen {
         }
         if (e->kind == E_BINARY && is_compare(e->op)) {
             Type t = e->lhs->type;
-            if (t != TY_F64 && cmp_reg(e)) {
+            if (!is_float(t) && cmp_reg(e)) {
                 int cc = cond_code(e->op);
                 a.jcc(when ? cc : cc ^ 1, to);
                 return;
             }
             apply(e->op, operands(e->lhs, e->rhs), e->pos, t);
-            if (t != TY_F64) {
+            if (!is_float(t)) {
                 int cc = cond_code(e->op);
                 a.jcc(when ? cc : cc ^ 1, to);
                 return;
@@ -6662,10 +6813,11 @@ struct Gen {
             break;
         case E_UNARY:
             expr(e->lhs);
-            if (e->type == TY_F64) a.bit_op(7, RAX, 63);  // flip the sign bit
-            else if (e->op == T_MINUS) a.f7(3, RAX);     // neg rax
-            else if (e->op == T_TILDE) a.f7(2, RAX);     // not rax
-            else a.imm(IM_XOR, RAX, 1);                  // flip a bool
+            if (is_float(e->type)) a.bit_op(7, RAX, 63);  // flip the sign bit
+            else if (e->op == T_MINUS) a.f7(3, RAX);       // neg rax
+            else if (e->op == T_TILDE) a.f7(2, RAX);       // not rax
+            else a.imm(IM_XOR, RAX, 1);                    // flip a bool
+            if (e->op != T_NOT) cut(e->type);              // -x of a u8 wraps
             break;
         case E_BINARY:
             binary(e);
@@ -6772,7 +6924,7 @@ struct Gen {
         Type t = e->lhs->type;
         apply(op, operands(e->lhs, e->rhs), e->pos, t);
         if (!is_compare(op)) return;
-        if (t != TY_F64) {
+        if (!is_float(t)) {
             a.setcc(cond_code(op));
         } else if (op == T_EQ || op == T_NE) {
             // equal and not NaN / not equal or NaN
@@ -7143,15 +7295,23 @@ struct Gen {
         } else if (n == "color" || n == "background") {
             used_console = true;
             write_text(e->text);
-        } else if (n == "int" || n == "f64") {
+        } else if (Type to = num_type(n)) {
             expr(e->args[0]);
             Type from = e->args[0]->type;
-            if (n == "int" && from == TY_F64) {
+            if (is_int(to) && is_float(from)) {
                 a.movq_x(0, RAX);
                 a.cvttsd2si(RAX, 0);
-            } else if (n == "f64" && from == TY_INT) {
+                cut(to);
+            } else if (is_float(to) && is_int(from)) {
                 a.cvtsi2sd(0, RAX);
+                if (to == TY_F32) a.round_f32(0);
                 a.movq_r(RAX, 0);
+            } else if (to == TY_F32 && from == TY_F64) {
+                a.movq_x(0, RAX);
+                a.round_f32(0);
+                a.movq_r(RAX, 0);
+            } else if (is_small(to) && from != to) {
+                cut(to);  // u8(300) is 44, u8(-1) is 255
             }
         } else if (n == "read_file" || n == "file_exists" || n == "delete_file") {
             used_files = true;
@@ -7188,7 +7348,7 @@ struct Gen {
         } else if (n == "min" || n == "max" || n == "clamp") {
             // rax = the first value, rdx = the lower limit, rcx = the upper
             // (for min: rcx = the other value; for max: rdx = the other).
-            bool f = e->type == TY_F64;
+            bool f = is_float(e->type);
             expr(e->args[0]);
             a.push(RAX);
             if (n == "clamp") {
@@ -7225,13 +7385,14 @@ struct Gen {
             }
         } else if (n == "abs") {
             expr(e->args[0]);
-            if (e->args[0]->type == TY_F64) {
+            if (is_float(e->args[0]->type)) {
                 a.bit_op(6, RAX, 63);  // clear the sign bit
             } else {
                 int pos = a.label();
                 a.test(RAX);
                 a.jcc(CC_NS, pos);
                 a.f7(3, RAX);
+                cut(e->type);  // abs of i8 -128 is -128, as in C
                 a.bind(pos);
             }
         } else if (n == "free" && e->args[0]->type->kind == K_PTR) {
