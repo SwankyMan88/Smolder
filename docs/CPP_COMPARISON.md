@@ -46,7 +46,7 @@ work on one, open an issue first so we can agree on the syntax.
 | C++ feature | In Smolder | Notes |
 |---|---|---|
 | `uint64_t` | ❌ | `u64` is planned; `int` is a signed 64-bit integer. |
-| Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8` still uses 8 bytes per item. |
+| Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8`, `[]i8` and `[]bool` are 1 byte per item; 16- and 32-bit items still take 8. |
 | Methods as values (`&Player::heal`) | ❌ | Wrap them in a plain function for now. |
 | Class templates (generic structs) | ❌ | Generic functions work (`fn<T>(list: []T) -> T`); generic structs don't yet. |
 | Function overloading | ➖ | One name, one function: easier to read and to search. |

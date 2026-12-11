@@ -472,6 +472,14 @@ static bool is_float(Type t) { return t && t->kind == K_FLOAT; }
 static bool is_num(Type t) { return is_int(t) || is_float(t); }
 static bool is_small(Type t) { return t && t->kind == K_INT && t->bits < 64; }
 
+// List items of bool, u8 and i8 take 1 byte (variables and fields still
+// take a whole slot). A []bool of 20 million items is 20 MB, not 160.
+static bool packed(Type t) {
+    return t && (t->kind == K_BOOL || (t->kind == K_INT && t->bits == 8));
+}
+
+static int item_size(Type t) { return packed(t) ? 1 : 8 * t->slots; }
+
 // Does n fit in the int type t?
 static bool fits(Type t, int64_t n) {
     if (t->bits == 64) return true;
@@ -601,6 +609,7 @@ struct Var {
     Type type = TY_NONE;
     bool mut = true;   // false for loop variables
     bool is_const = false;  // const x = ... inside a function: cannot be set again
+    bool packed = false;    // a for loop's item of a 1-byte list (see packed())
     bool ref = false;  // holds the address of the value (for x in list)
     bool sure = false; // a pointer that is never nil (a method's self)
     int reg = -1;      // the CPU register it lives in, or -1 for memory
@@ -2233,7 +2242,7 @@ struct Checker {
 
     // The built-in library function for this map's keys: _smolder_map_<what>_int or _str.
     Fn* map_fn(Type mt, const std::string& what) {
-        Fn* g = fns.get("_smolder_map_" + what + (mt->key == TY_STR ? "_str" : "_int"));
+        Fn* g = fns.get("_smolder_map_" + what + "_" + (mt->key == TY_STR ? "str" : packed(mt->key) ? mt->key->name : "int"));
         cur->calls.push_back(g);
         check_fn(g);
         return g;
@@ -3924,7 +3933,8 @@ struct Checker {
             // Small ints are kept as ints and f32s as f64s, so they
             // share those sorts.
             arg_count(e, 0);
-            const char* which = is_int(el) ? "int" : is_float(el) ? "f64" : el == TY_STR ? "str" : nullptr;
+            std::string w = packed(el) ? el->name : is_int(el) ? "int" : is_float(el) ? "f64" : el == TY_STR ? "str" : "";
+            const char* which = w.empty() ? nullptr : w.c_str();
             if (!which) fail(e->lhs->pos, "sort works on lists of numbers and strings, not " + lt->name);
             return internal_call(e, std::string("_smolder_sort_") + which, {e->lhs->lhs});
         } else {
@@ -5722,6 +5732,10 @@ _smolder_hash_int :: fn(k: int) -> int {
     h ~ (h >> 32)
 }
 
+_smolder_hash_u8 :: fn(k: u8) -> int { _smolder_hash_int(int(k)) }
+_smolder_hash_i8 :: fn(k: i8) -> int { _smolder_hash_int(int(k)) }
+_smolder_hash_bool :: fn(k: bool) -> int { if k { 1 } else { 2 } }
+
 // FNV-1a.
 _smolder_hash_str :: fn(s: str) -> int {
     var h = 0xCBF29CE484222325
@@ -5736,13 +5750,13 @@ _smolder_hash_str :: fn(s: str) -> int {
 static std::string prelude_text() {
     std::string out = prelude_src;
     out += hash_src;
-    for (const char* t : {"int", "str"}) {
+    for (const char* t : {"int", "str", "u8", "i8", "bool"}) {
         std::string s = map_src;
         for (size_t at = 0; (at = s.find("KEY", at)) != std::string::npos; at += strlen(t))
             s.replace(at, 3, t);
         out += s;
     }
-    for (const char* t : {"int", "f64", "str"}) {
+    for (const char* t : {"int", "f64", "str", "u8", "i8"}) {
         std::string s = sort_src;
         for (size_t at = 0; (at = s.find("_T", at)) != std::string::npos; at += 2)
             s.replace(at, 2, std::string("_") + t), at += strlen(t) - 1;
@@ -7262,6 +7276,31 @@ struct Gen {
         }
     }
 
+    // A list item: like load_at and store_at, but 1-byte items for
+    // bool, u8 and i8 (see packed).
+    void load_item(int base, int off, Type t) {
+        if (!packed(t)) {
+            load_at(base, off, t);
+            return;
+        }
+        a.load8(RAX, base, off);
+        if (!t->unsig && t->kind == K_INT) a.extend(8, false);  // i8: keep the sign
+    }
+
+    void store_item(int base, int off, Type t) {
+        if (packed(t)) a.store8(base, off, RAX);
+        else store_at(base, off, t);
+    }
+
+    // Is this place a packed list item (or the item a for loop is on)?
+    static bool packed_place(Expr* e) {
+        if (!packed(e->type)) return false;
+        if (e->kind == E_INDEX) return e->lhs->type->kind == K_LIST;
+        if (e->kind == E_MAPAT) return true;
+        if (e->kind == E_NAME) return e->var && e->var->ref && e->var->packed;
+        return false;
+    }
+
     // Does a value of this type start as something other than zeros?
     static bool needs_init(Type t) {
         if (t->kind == K_LIST) return true;
@@ -7434,7 +7473,7 @@ struct Gen {
     // the address of a zero value; writing (e->num 1) adds the entry.
     void map_at(Expr* e) {
         Type vt = e->type;
-        int n = slots(vt), esz = 8 * n;
+        int n = slots(vt), esz = item_size(vt);
         call_fn(e->fn, nullptr, e->args);  // rax = the entry's index, or -1
         Loc idx = local(8);
         a.store(RBP, idx.d, RAX);
@@ -7442,7 +7481,7 @@ struct Gen {
         if (e->num == 0) {
             a.test(RAX);
             a.jcc(CC_NS, have);
-            Loc z = local(esz);
+            Loc z = local(8 * n);
             init_value(vt, RBP, z.d);
             a.lea(RAX, RBP, z.d);
             a.jmp(done);
@@ -7456,7 +7495,10 @@ struct Gen {
             a.jcc(CC_L, have);
             a.mov_imm(RDX, esz);
             a.call(rt_list_add);  // rax = the new value's place
-            if (!needs_init(vt)) {
+            if (packed(vt)) {
+                a.zero(RCX);
+                a.store8(RAX, 0, RCX);
+            } else if (!needs_init(vt)) {
                 for (int k = 0; k < n; k++) a.store_imm(RAX, 8 * k, 0);
             } else {
                 Loc at = local(8), z = local(esz);
@@ -7482,7 +7524,7 @@ struct Gen {
     // after checking the index.
     void index_addr(Expr* e) {
         Type bt = e->lhs->type;
-        int esz = 8 * slots(e->type);
+        int esz = bt->kind == K_LIST ? item_size(e->type) : 8 * slots(e->type);
         int32_t iv;
         int ir;
         bool imm = is_imm(e->rhs, &iv);
@@ -7999,6 +8041,12 @@ struct Gen {
             if (t->kind == K_STR) a.store(RBP, keep.d + 8, RDX);
         }
         addr_of(target);
+        bool pk = packed_place(target);
+        if (imm && pk) {
+            a.mov_imm(RCX, x);
+            a.store8(RAX, 0, RCX);
+            return;
+        }
         if (imm) {
             a.store_imm(RAX, 0, x);
             return;
@@ -8006,7 +8054,8 @@ struct Gen {
         a.mov(RCX, RAX);
         a.load(RAX, RBP, keep.d);
         if (t->kind == K_STR) a.load(RDX, RBP, keep.d + 8);
-        store_at(RCX, 0, t);
+        if (pk) a.store8(RCX, 0, RAX);
+        else store_at(RCX, 0, t);
     }
 
     void for_range(Stmt* s) {
@@ -8049,8 +8098,10 @@ struct Gen {
     // each pass, so the list can grow inside the loop.
     void for_each(Stmt* s) {
         Type ct = s->e->type;
-        int esz = 8 * slots(ct->elem);
+        bool list = ct->kind == K_LIST;
+        int esz = list ? item_size(ct->elem) : 8 * slots(ct->elem);
         Var* v = s->var;
+        v->packed = list && packed(ct->elem);
         v->addr = alloc(8);
         int idx = s->var2 ? (s->var2->addr = alloc(8)) : alloc(8);
         int coll = alloc(8);  // the list header, or the array's address
@@ -8162,7 +8213,8 @@ struct Gen {
                 a.mov(RAX, e->var->reg);
             } else if (e->var->ref) {
                 a.load(RAX, RBP, e->var->addr);
-                load_at(RAX, 0, e->type);
+                if (e->var->packed) load_item(RAX, 0, e->type);
+                else load_at(RAX, 0, e->type);
             } else {
                 Loc l;
                 loc_of(e, &l);
@@ -8192,7 +8244,8 @@ struct Gen {
                 load_at(l.base, l.d, e->type);
             } else {
                 index_addr(e);
-                load_at(RAX, 0, e->type);
+                if (e->lhs->type->kind == K_LIST) load_item(RAX, 0, e->type);
+                else load_at(RAX, 0, e->type);
             }
             break;
         }
@@ -8252,7 +8305,7 @@ struct Gen {
             break;
         case E_MAPAT:
             map_at(e);
-            load_at(RAX, 0, e->type);
+            load_item(RAX, 0, e->type);
             break;
         case E_DOTNAME:
         case E_NIL:
@@ -8305,6 +8358,7 @@ struct Gen {
             return;
         }
         used_lists = true;
+        esz = item_size(el);
         Loc h = local(8);
         a.mov_imm(RCX, (int64_t)e->args.size());
         a.mov_imm(RDX, esz);
@@ -8314,7 +8368,7 @@ struct Gen {
             expr(e->args[k]);
             a.load(RCX, RBP, h.d);
             a.load(RCX, RCX, 0);
-            store_at(RCX, (int)k * esz, el);
+            store_item(RCX, (int)k * esz, el);
         }
         a.load(RAX, RBP, h.d);
     }
@@ -8702,7 +8756,7 @@ struct Gen {
         }
         used_lists = true;
         Type el = e->self->type->elem;
-        int esz = 8 * slots(el);
+        int esz = item_size(el);
         int32_t x;
         switch (e->list_op) {
         case LOP_ADD:
@@ -8730,6 +8784,11 @@ struct Gen {
                 a.call(rt_list_add);
             }
             // rax = the new element's address
+            if (imm && packed(el)) {
+                a.mov_imm(RCX, x);
+                a.store8(RAX, 0, RCX);
+                break;
+            }
             if (imm) {
                 a.store_imm(RAX, 0, x);
                 break;
@@ -8737,7 +8796,7 @@ struct Gen {
             a.mov(RCX, RAX);
             a.load(RAX, RBP, val.d);
             a.load(RDX, RBP, val.d + 8);
-            store_at(RCX, 0, el);
+            store_item(RCX, 0, el);
             break;
         }
         case LOP_REMOVE: {
@@ -8758,7 +8817,7 @@ struct Gen {
             a.mov_imm(RDX, esz);
             a.lea_data(R9, loc(e->pos));
             a.call(rt_list_pop);
-            load_at(RAX, 0, el);
+            load_item(RAX, 0, el);
             break;
         case LOP_CLEAR:
             expr(e->self);
@@ -8793,7 +8852,11 @@ struct Gen {
             }
             a.op(OP_ADD, RDX, RCX);      // the last value
             a.op(OP_ADD, R8, RCX);       // the removed one
-            for (int k = 0; k < slots(el); k++) {
+            if (packed(el)) {
+                a.load8(R9, RDX, 0);
+                a.store8(R8, 0, R9);
+            }
+            for (int k = 0; !packed(el) && k < slots(el); k++) {
                 a.load(R9, RDX, 8 * k);
                 a.store(R8, 8 * k, R9);
             }
@@ -9179,7 +9242,7 @@ struct Gen {
     // stack while the elements are written.
     void write_seq(Type t) {
         Type el = t->elem;
-        int esz = 8 * slots(el);
+        int esz = t->kind == K_LIST ? item_size(el) : 8 * slots(el);
         bool quote = el->kind == K_STR;
         int loop = a.label(), done = a.label(), first = a.label();
         a.push(RAX);      // [rsp + 8]: the list or array
@@ -9207,7 +9270,8 @@ struct Gen {
         } else {
             a.op_mem(OM_ADD, RAX, RSP, 8);
         }
-        load_at(RAX, 0, el);
+        if (t->kind == K_LIST) load_item(RAX, 0, el);
+        else load_at(RAX, 0, el);
         write(el);
         if (quote) write_text("\"");
         a.mem_imm(IM_ADD, RSP, 0, 1);
@@ -9267,7 +9331,7 @@ struct Gen {
         // the key, then the value: item [rsp] of list k of the map
         for (int k : {MAP_KEYS, MAP_VALS}) {
             Type el = k == MAP_KEYS ? t->key : t->elem;
-            int esz = 8 * slots(el);
+            int esz = item_size(el);
             bool quote = el->kind == K_STR;
             if (k == MAP_VALS) write_text(": ");
             if (quote) write_text("\"");
@@ -9276,7 +9340,7 @@ struct Gen {
             a.load(RCX, RSP, 8);
             a.load(RCX, RCX, 8 * k);
             a.op_mem(OM_ADD, RAX, RCX, 0);
-            load_at(RAX, 0, el);
+            load_item(RAX, 0, el);
             write(el);
             if (quote) write_text("\"");
         }

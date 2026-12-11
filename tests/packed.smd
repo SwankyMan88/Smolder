@@ -1,0 +1,58 @@
+// Lists of bool, u8 and i8 keep each item in 1 byte.
+
+main :: fn() {
+    var flags: []bool
+    for i in 0..10 {
+        flags.add(i % 3 == 0)
+    }
+    flags[1] = true
+    print(flags)
+    var on = 0
+    for f in flags {
+        if f {
+            on += 1
+        }
+    }
+    print(on)
+
+    var bytes: []u8 = [200, 3, 255, 0, 77]
+    bytes.add(9)
+    bytes.insert(0, 1)
+    bytes[2] += 10
+    print(bytes)
+    print(bytes.pop())
+    bytes.remove(0)
+    bytes.sort()
+    print(bytes)
+    for b in bytes {
+        b += 1            // changes the item itself
+    }
+    print(bytes)
+
+    var small: []i8 = [-5, 100, -128, 7]
+    small.sort()
+    print(small)
+    print(small[0] + small[3])
+
+    // maps with 1-byte keys and values
+    var seen: map[u8]bool
+    seen[3] = true
+    seen[250] = true
+    seen[3] = false
+    print(seen)
+    print(seen.has(250))
+    seen.remove(3)
+    print(seen)
+    var count: map[str]u8
+    count["a"] += 200
+    count["a"] += 100      // wraps like any u8
+    print(count)
+
+    // a big one: 10 million bools is 10 MB
+    var big: []bool
+    for i in 0..10000000 {
+        big.add(false)
+    }
+    big[9999999] = true
+    print(big[9999999] && !big[9999998])
+}

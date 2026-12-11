@@ -88,7 +88,7 @@ Ordered by value for effort. Each step is measured before and after.
       loop variables first.
 - [ ] Pass the first 4 arguments in registers.
 - [ ] Keep f64 values in SSE registers across operations.
-- [ ] Store bool list items as 1 byte.
+- [x] Store bool, u8 and i8 list items as 1 byte (sieve 499 -> 194 ms).
 - [ ] Skip the frame setup in small functions that need none.
 - [x] Buffer output: one write per `print` line (and one per game
       frame), not one per piece.

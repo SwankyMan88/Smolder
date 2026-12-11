@@ -1,0 +1,19 @@
+main :: fn() {
+    var n = 20000000
+    var f: []bool
+    for i in 0..n {
+        f.add(true)
+    }
+    var c = 0
+    for i in 2..n {
+        if f[i] {
+            c += 1
+            var j = i * 2
+            while j < n {
+                f[j] = false
+                j += i
+            }
+        }
+    }
+    print(c)
+}

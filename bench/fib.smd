@@ -1,0 +1,10 @@
+fib :: fn(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+main :: fn() {
+    print(fib(36))
+}

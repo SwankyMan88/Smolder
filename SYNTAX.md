@@ -235,8 +235,9 @@ Rules:
   (`var c: u8 = 300`), not a surprise.
 - Results wrap at run time: `u8` 255 + 1 is 0, `i8` 127 + 1 is -128.
 - Indexes, lengths and `for` ranges are `int`.
-- Each value still takes 8 bytes in lists, arrays and structs for now,
-  so a `[]u8` is not yet smaller than a `[]int`.
+- In a list, `bool`, `u8` and `i8` items take 1 byte each, so a
+  `[]u8` of a million items is 1 MB. Other values (and variables, struct
+  fields and arrays) take 8 bytes for now.
 - `extern` functions and structs keep using C types as before; there
   a `u8` or `i32` reads as an `int` and an `f32` as an `f64`.
 

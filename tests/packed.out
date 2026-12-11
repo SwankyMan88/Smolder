@@ -1,0 +1,14 @@
+[true, true, false, true, false, false, true, false, false, true]
+5
+[1, 200, 13, 255, 0, 77, 9]
+9
+[0, 13, 77, 200, 255]
+[1, 14, 78, 201, 0]
+[-128, -5, 7, 100]
+-28
+{3: false, 250: true}
+true
+{250: true}
+{"a": 44}
+true
+exit 0
