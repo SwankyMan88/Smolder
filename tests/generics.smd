@@ -1,0 +1,88 @@
+// Generic functions: $T stands for any type.
+
+Player :: struct {
+    name = ""
+    score = 0
+}
+
+first :: fn(list: []$T) -> T {
+    list[0]
+}
+
+swap :: fn(list: []$T, i: int, j: int) {
+    list[i], list[j] = list[j], list[i]
+}
+
+reversed :: fn(list: []$T) -> []T {
+    var out: []T
+    var i = list.len - 1
+    while i >= 0 {
+        out.add(list[i])
+        i -= 1
+    }
+    out
+}
+
+map_to :: fn(list: []$A, f: fn(A) -> $B) -> []B {
+    var out: []B
+    for x in list {
+        out.add(f(x))
+    }
+    out
+}
+
+find :: fn(list: []$T, want: T) -> int {
+    for x, i in list {
+        if x == want {
+            return i
+        }
+    }
+    -1
+}
+
+pair :: fn(a: $A, b: $B) -> (B, A) {
+    return b, a
+}
+
+count_where :: fn(list: []$T, test: fn(T) -> bool) -> int {
+    var n = 0
+    for x in list {
+        if test(x) {
+            n += 1
+        }
+    }
+    n
+}
+
+main :: fn() {
+    var nums = [3, 1, 4, 1, 5]
+    var words = ["pear", "fig", "apple"]
+    print(first(nums))
+    print(first(words))
+    swap(words, 0, 2)
+    print(words)
+    print(reversed(nums))
+    print(reversed(words))
+    print(map_to(nums, fn(x: int) { x * 10 }))
+    print(map_to(words, fn(w: str) { w.len }))
+    print(find(words, "fig"))
+    print(find(nums, 9))
+    var b, a = pair(7, "seven")
+    print("{a} {b}")
+    var limit = 2
+    print(count_where(nums, fn(x: int) { x > limit }))
+
+    // sort_by: your own order, for any list
+    var players = [
+        Player{ name = "Ada", score = 30 },
+        Player{ name = "Bo", score = 50 },
+        Player{ name = "Cy", score = 30 },
+        Player{ name = "Di", score = 10 },
+    ]
+    players.sort_by(fn(a: Player, b: Player) { a.score > b.score })
+    for p in players {
+        print("{p.name} {p.score}")
+    }
+    words.sort_by(fn(a: str, b: str) { a.len < b.len })
+    print(words)
+}

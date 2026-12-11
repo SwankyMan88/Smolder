@@ -1,0 +1,17 @@
+3
+pear
+["apple", "fig", "pear"]
+[5, 1, 4, 1, 3]
+["pear", "fig", "apple"]
+[30, 10, 40, 10, 50]
+[5, 3, 4]
+1
+-1
+7 seven
+3
+Bo 50
+Ada 30
+Cy 30
+Di 10
+["fig", "pear", "apple"]
+exit 0

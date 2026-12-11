@@ -36,6 +36,8 @@ work on one, open an issue first so we can agree on the syntax.
 | `a < b` on `std::string` | `<` `<=` `>` `>=` on `str` | ✅ |
 | Function pointers, `std::function` | `var f = double`, type `fn(int) -> int` | ✅ |
 | Lambdas and closures (`[=](int x) { ... }`) | `fn(x: int) { x + n }`, capturing by copy | ✅ |
+| Function templates | `first :: fn(list: []$T) -> T`, a copy per type | ✅ |
+| `std::sort` with a comparator | `list.sort_by(fn(a: T, b: T) { ... })`, stable | ✅ |
 
 ## What's missing
 
@@ -46,7 +48,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `uint64_t` | ❌ | `u64` is planned; `int` is a signed 64-bit integer. |
 | Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8` still uses 8 bytes per item. |
 | Methods as values (`&Player::heal`) | ❌ | Wrap them in a plain function for now. |
-| Templates / generics | ❌ | Biggest gap. Lists are generic, user code can't be. |
+| Class templates (generic structs) | ❌ | Generic functions work (`fn(list: []$T) -> T`); generic structs don't yet. |
 | Function overloading | ➖ | One name, one function: easier to read and to search. |
 | Operator overloading | ❌ | Handy for `Vec2 + Vec2` in games. |
 | Classes with inheritance, `virtual` | ➖ | Planned instead: interfaces or tagged unions. |

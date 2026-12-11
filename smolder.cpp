@@ -80,6 +80,7 @@ enum Tok {
     // bits: & | ~ << >>, and their x= forms (and %=)
     T_AMP, T_PIPE, T_TILDE, T_SHL, T_SHR,
     T_AMP_EQ, T_PIPE_EQ, T_TILDE_EQ, T_SHL_EQ, T_SHR_EQ, T_PERCENT_EQ,
+    T_DOLLAR,  // $T: a type parameter
 };
 
 struct Spelling {
@@ -104,7 +105,7 @@ static const Spelling puncts[] = {
     {"+=", T_PLUS_EQ}, {"-=", T_MINUS_EQ}, {"*=", T_STAR_EQ},
     {"/=", T_SLASH_EQ}, {"%=", T_PERCENT_EQ}, {"&=", T_AMP_EQ},
     {"|=", T_PIPE_EQ}, {"~=", T_TILDE_EQ}, {"&&", T_AND}, {"||", T_OR},
-    {"<<", T_SHL}, {">>", T_SHR}, {"&", T_AMP}, {"|", T_PIPE}, {"~", T_TILDE},
+    {"<<", T_SHL}, {">>", T_SHR}, {"&", T_AMP}, {"|", T_PIPE}, {"~", T_TILDE}, {"$", T_DOLLAR},
     {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE},
     {"[", T_LBRACK}, {"]", T_RBRACK}, {",", T_COMMA}, {".", T_DOT},
     {":", T_COLON}, {"=", T_ASSIGN}, {"<", T_LT}, {">", T_GT},
@@ -587,6 +588,7 @@ struct TypeExpr {
     std::vector<TypeExpr*> params;
     TypeExpr* ret = nullptr;
     TypeExpr* key = nullptr;       // map[K]V: K (and elem is V)
+    bool generic = false;          // $T: any type, named T in the rest of the function
 };
 
 struct Stmt;
@@ -772,6 +774,11 @@ struct Fn {
     bool lambda = false;
     std::vector<Var*> outer;
     std::vector<std::pair<Var*, Var*>> captures;
+    // Generic functions (a parameter type like []$T): the type names, in
+    // order, and a copy made for each set of types it is called with.
+    std::vector<std::string> tparams;
+    std::map<std::vector<TypeInfo*>, Fn*> copies;
+    std::map<std::string, TypeInfo*> binds;  // in a copy: T -> int, ...
     std::vector<Fn*> calls;    // functions this one calls
 
     // extern "dll" fn: a function in a DLL, called the Windows way.
@@ -974,6 +981,11 @@ struct Parser {
             te->elem = parse_type();
             return te;
         }
+        if (accept(T_DOLLAR)) {
+            te->name = expect(T_IDENT, "a type name after '$', like $T").text;
+            te->generic = true;
+            return te;
+        }
         if (at(T_IDENT) && cur().text == "map" && t[i + 1].kind == T_LBRACK) {
             // map[K]V
             take();
@@ -1000,6 +1012,17 @@ struct Parser {
         return f;
     }
 
+    // The $T names in a parameter type.
+    static void type_params(TypeExpr* te, std::vector<std::string>& out) {
+        if (!te) return;
+        if (te->generic && std::find(out.begin(), out.end(), te->name) == out.end())
+            out.push_back(te->name);
+        type_params(te->elem, out);
+        type_params(te->key, out);
+        type_params(te->ret, out);
+        for (TypeExpr* x : te->params) type_params(x, out);
+    }
+
     // fn(a: T, ...) -> R
     void parse_sig(Fn* f) {
         expect(T_FN, "'fn'");
@@ -1015,6 +1038,7 @@ struct Parser {
             v->name = pn.text;
             v->pos = pn.pos;
             v->texpr = parse_type();
+            type_params(v->texpr, f->tparams);
             f->params.push_back(v);
             if (!accept(T_COMMA)) break;
         }
@@ -1586,6 +1610,7 @@ struct Parser {
             mod->fns.push_back(f);
             e->kind = E_NAME;
             e->text = f->name;
+            e->fn = f;  // found by this, not by name (copies of generic fns copy it)
             return e;
         }
         default:
@@ -1855,8 +1880,9 @@ struct Checker {
 
         for (Const* c : m.consts) eval_const(c);
         for (Stmt* s : m.globals) check_global(s->var);
-        for (Fn* f : m.fns)
-            if (!f->lambda) check_fn(f);  // a fn written inline is checked where it is
+        // A fn written inline is checked where it is; a generic one, per copy.
+        for (size_t k = 0; k < m.fns.size(); k++)
+            if (!m.fns[k]->lambda && m.fns[k]->tparams.empty()) check_fn(m.fns[k]);
         file = 0;
         if (writes_f64) init_fn.calls.push_back(fns["_smolder_write_float"]);
 
@@ -2170,8 +2196,16 @@ struct Checker {
         return TY_VOID;
     }
 
+    // In a copy of a generic function: T -> the type it stands for.
+    const std::map<std::string, Type>* binds = nullptr;
+
     Type resolve(TypeExpr* te, bool allow_ptr = false) {
         if (!te) return TY_NONE;
+        if (binds && te->qual.empty() && !te->list && !te->count && !te->fn && !te->key) {
+            auto it = binds->find(te->name);
+            if (it != binds->end()) return te->ptr ? ptr_to(it->second) : it->second;
+        }
+        if (te->generic) fail(te->pos, "$" + te->name + " can only be used in a function's parameters");
         if (te->key) return map_of(resolve(te->key), resolve(te->elem), te->pos);
         if (te->fn) {
             std::vector<Type> ps;
@@ -2342,6 +2376,18 @@ struct Checker {
     // Parameter and return types, and methods attached to their type.
     void signature(Fn* f) {
         InFile in(file, f->pos.file);
+        if (!f->tparams.empty() && f->binds.empty()) {
+            // A generic function: only its copies are checked.
+            if (!f->owner_name.empty()) fail(f->pos, "methods cannot have $T types yet");
+            return;
+        }
+        auto old_binds = binds;
+        binds = f->binds.empty() ? nullptr : &f->binds;
+        struct Restore {
+            const std::map<std::string, Type>*& b;
+            const std::map<std::string, Type>* old;
+            ~Restore() { b = old; }
+        } restore{binds, old_binds};
         if (!f->owner_name.empty()) {
             TypeExpr te;
             te.name = f->owner_name;
@@ -2716,6 +2762,8 @@ struct Checker {
         loops = 0;
         rets.clear();
         f->state = 1;
+        auto old_binds = binds;
+        binds = f->binds.empty() ? nullptr : &f->binds;
 
         for (Var* p : f->params) declare(p);
 
@@ -2739,6 +2787,7 @@ struct Checker {
 
         f->ret = t;
         f->state = 2;
+        binds = old_binds;
         cur = old_cur;
         vis = old_vis;
         loops = old_loops;
@@ -3324,6 +3373,7 @@ struct Checker {
     }
 
     Type name(Expr* e) {
+        if (e->fn && e->fn->lambda) return fn_value(e, e->fn);
         const std::string& n = e->text;
         InFile in(file, e->scope >= 0 ? e->scope : file);
         if (Var* v = lookup(n, e->pos, e->scope >= 0)) {
@@ -3347,6 +3397,8 @@ struct Checker {
     Type fn_value(Expr* e, Fn* g) {
         if (g->ext) fail(e->pos, "extern functions cannot be used as values yet; wrap it in a function");
         if (g->owner) fail(e->pos, "methods cannot be used as values yet; wrap it in a function");
+        if (!g->tparams.empty() && g->binds.empty())
+            fail(e->pos, "'" + g->name + "' works for any type ($T), so it cannot be a value; wrap it in a fn");
         if (g->lambda && g->state == 0) {
             g->outer = vis;  // it may use these
             check_fn(g);
@@ -3366,6 +3418,113 @@ struct Checker {
         e->fn = g;
         cur->calls.push_back(g);
         return fn_type(ps, ret);
+    }
+
+    // ---- generic functions ----
+
+    // Match a parameter's written type against an argument's type, and
+    // note what each $T stands for.
+    void bind(TypeExpr* te, Type t, std::map<std::string, Type>& b, Pos at) {
+        if (!te || !t) return;
+        if (te->generic) {
+            auto it = b.find(te->name);
+            if (it == b.end()) b[te->name] = t;
+            else if (it->second != t)
+                fail(at, "$" + te->name + " is " + it->second->name + " here, but this is " + t->name);
+            return;
+        }
+        if (te->list && t->kind == K_LIST) bind(te->elem, t->elem, b, at);
+        if (te->count && t->kind == K_ARRAY) bind(te->elem, t->elem, b, at);
+        if (te->key && is_map(t)) {
+            bind(te->key, t->key, b, at);
+            bind(te->elem, t->elem, b, at);
+        }
+        if (te->fn && t->kind == K_FN && te->params.size() == t->params.size()) {
+            for (size_t k = 0; k < te->params.size(); k++) bind(te->params[k], t->params[k], b, at);
+            if (te->ret) bind(te->ret, t->ret, b, at);
+        }
+    }
+
+    // The copy of generic function g for the types of e's arguments.
+    Fn* copy_for(Fn* g, Expr* e, size_t first) {
+        size_t n_args = g->params.size() - first;
+        if (e->args.size() != n_args)
+            fail(e->pos, "'" + g->name + "' takes " + count(n_args) + ", got " + std::to_string(e->args.size()));
+        std::map<std::string, Type> b;
+        for (size_t k = 0; k < e->args.size(); k++) {
+            Var* p = g->params[first + k];
+            Type t = expr(e->args[k]);
+            need_value(e->args[k], t);
+            bind(p->texpr, t, b, e->args[k]->pos);
+        }
+        std::vector<Type> key;
+        std::string name = g->name + "[";
+        for (const std::string& n : g->tparams) {
+            if (!b.count(n)) fail(e->pos, "cannot tell what $" + n + " is in this call to '" + g->name + "'");
+            name += (key.empty() ? "" : ", ") + b[n]->name;
+            key.push_back(b[n]);
+        }
+        Fn*& c = g->copies[key];
+        if (c) return c;
+        c = copy_fn(g, b);
+        c->name = name + "]";
+        signature(c);
+        return c;
+    }
+
+    Fn* copy_fn(Fn* g, const std::map<std::string, Type>& b) {
+        Fn* c = new Fn(*g);
+        c->tparams.clear();
+        c->copies.clear();
+        c->binds = b;
+        c->state = 0;
+        c->label = -1;
+        c->calls.clear();
+        c->outer.clear();
+        c->captures.clear();
+        c->params.clear();
+        for (Var* p : g->params) c->params.push_back(new Var(*p));
+        c->body = copy_list(g->body, b);
+        m.fns.push_back(c);
+        return c;
+    }
+
+    Expr* copy_expr(Expr* e, const std::map<std::string, Type>& b) {
+        if (!e) return nullptr;
+        Expr* c = new Expr(*e);
+        c->lhs = copy_expr(e->lhs, b);
+        c->rhs = copy_expr(e->rhs, b);
+        for (Expr*& x : c->args) x = copy_expr(x, b);
+        for (auto& ps : c->pats)
+            for (Expr*& x : ps) x = copy_expr(x, b);
+        if (e->fn && e->fn->lambda) {
+            // A fn written inside: a copy of its own, with the same T.
+            Fn* f = copy_fn(e->fn, b);
+            signature(f);
+            c->fn = f;
+        }
+        return c;
+    }
+
+    std::vector<Stmt*> copy_list(const std::vector<Stmt*>& list, const std::map<std::string, Type>& b) {
+        std::vector<Stmt*> out;
+        for (Stmt* s : list) out.push_back(copy_stmt(s, b));
+        return out;
+    }
+
+    Stmt* copy_stmt(Stmt* s, const std::map<std::string, Type>& b) {
+        Stmt* c = new Stmt(*s);
+        c->e = copy_expr(s->e, b);
+        c->e2 = copy_expr(s->e2, b);
+        if (s->var) c->var = new Var(*s->var);
+        if (s->var2) c->var2 = new Var(*s->var2);
+        c->body = copy_list(s->body, b);
+        c->els = copy_list(s->els, b);
+        for (Arm& a : c->arms) {
+            for (Expr*& x : a.pats) x = copy_expr(x, b);
+            a.body = copy_list(a.body, b);
+        }
+        return c;
     }
 
     // Call a function value (a variable, field or list item of type fn(...)).
@@ -3526,6 +3685,16 @@ struct Checker {
         } else if (n == "clear") {
             arg_count(e, 0);
             e->list_op = LOP_CLEAR;
+        } else if (n == "sort_by") {
+            // list.sort_by(less) is sort_by(list, less), from the library.
+            Expr* name = new Expr;
+            name->kind = E_NAME;
+            name->pos = e->lhs->pos;
+            name->text = "sort_by";
+            Expr* list = e->lhs->lhs;
+            e->lhs = name;
+            e->args.insert(e->args.begin(), list);
+            return call(e, true);
         } else if (n == "sort") {
             // Small ints are kept as ints and f32s as f64s, so they
             // share those sorts.
@@ -3889,6 +4058,7 @@ struct Checker {
             return call_value(e, t);
         }
 
+        if (!g->tparams.empty() && g->binds.empty()) g = copy_for(g, e, first);
         e->fn = g;
         cur->calls.push_back(g);
         size_t n_args = g->params.size() - first;
@@ -4974,6 +5144,46 @@ _smolder_str_cmp :: fn(a: str, b: str) -> int {
         }
     }
     a.len - b.len
+}
+
+// list.sort_by(less): sort with your own order; less(a, b) is true when
+// a goes before b. Merge sort, so equal items keep their order.
+sort_by :: fn(list: []$T, less: fn(T, T) -> bool) {
+    var n = list.len
+    if n < 2 {
+        return
+    }
+    var tmp: []T
+    for x in list {
+        tmp.add(x)
+    }
+    var width = 1
+    while width < n {
+        var lo = 0
+        while lo < n {
+            var mid = min(lo + width, n)
+            var hi = min(lo + 2 * width, n)
+            var i = lo
+            var j = mid
+            var k = lo
+            while k < hi {
+                if i < mid && (j >= hi || !less(list[j], list[i])) {
+                    tmp[k] = list[i]
+                    i += 1
+                } else {
+                    tmp[k] = list[j]
+                    j += 1
+                }
+                k += 1
+            }
+            lo = hi
+        }
+        for k in 0..n {
+            list[k] = tmp[k]
+        }
+        width = width * 2
+    }
+    free(tmp)
 }
 
 // The words typed after the program's name, like ["level2", "fast"]

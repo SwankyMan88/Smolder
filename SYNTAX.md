@@ -300,6 +300,36 @@ Rules:
   so swapping works.
 - Global variables are still declared one at a time.
 
+### Generic functions: `$T`
+
+A function can work for any type. Write `$T` where a type is first
+named in the parameters; after that it is just `T`.
+
+```
+first :: fn(list: []$T) -> T { list[0] }
+
+map_to :: fn(list: []$A, f: fn(A) -> $B) -> []B {
+    var out: []B
+    for x in list { out.add(f(x)) }
+    out
+}
+
+print(first([3, 1, 4]))                          // 3
+print(first(["a", "b"]))                         // a
+print(map_to([1, 2], fn(x: int) { x * 10 }))     // [10, 20]
+
+players.sort_by(fn(a: Player, b: Player) { a.score > b.score })
+```
+
+Rules:
+- The types come from the arguments of each call. Each set of types
+  gets its own compiled copy, so generic code is as fast as written-out
+  code.
+- `list.sort_by(less)` sorts any list in your own order (`less(a, b)` is
+  true when a goes first). Equal items keep their order.
+- Generic structs, methods and generic functions as values are not
+  supported yet.
+
 ### Functions as values
 
 A function's name without `()` is a value. Its type is written
