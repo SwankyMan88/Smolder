@@ -65,6 +65,7 @@ Working today:
 - `list.sort()`, and `<` `<=` `>` `>=` on strings.
 - Functions as values: `var f = double`, `fn(int) -> int` types.
 - Hash maps: `map[str]int`, `m[k]`, `has`, `remove`, `for k, v in m`.
+- Functions written inline: `apply(fn(x: int) { x * 2 }, 5)`.
 
 Not built yet: `u64`.
 
@@ -325,7 +326,19 @@ Rules:
 - A function value that was never set (a field or a `var` with no
   value) stops the program with an error when called.
 - Methods and `extern` functions cannot be values yet; wrap them in a
-  small function. Functions written inline (lambdas) are planned.
+  small function.
+
+A function can also be written right where it is used (a lambda):
+
+```
+print(apply(fn(x: int) { x * 2 }, 21))           // 42
+var evens = keep(nums, fn(x: int) { x % 2 == 0 })
+var t = Timer{ on_done = fn(s: int) { print("done after {s}s") } }
+```
+
+It is written like any function, with parameter types, and its last
+value is its result. For now it can use its parameters, globals and
+constants, but not the local variables around it.
 
 ## Strings
 

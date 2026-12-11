@@ -1,0 +1,70 @@
+// Functions written inline: fn(x: int) { x * 2 }
+
+SCALE :: 10
+var calls = 0
+
+apply :: fn(f: fn(int) -> int, x: int) -> int { f(x) }
+
+map_list :: fn(list: []int, f: fn(int) -> int) -> []int {
+    var out: []int
+    for x in list {
+        out.add(f(x))
+    }
+    out
+}
+
+keep :: fn(list: []int, test: fn(int) -> bool) -> []int {
+    var out: []int
+    for x in list {
+        if test(x) {
+            out.add(x)
+        }
+    }
+    out
+}
+
+Timer :: struct {
+    seconds = 0
+    on_done: fn(int)
+}
+
+main :: fn() {
+    print(apply(fn(x: int) { x * 2 }, 21))
+
+    var nums = [1, 2, 3, 4, 5, 6]
+    print(map_list(nums, fn(x: int) { x * x }))
+    print(keep(nums, fn(x: int) { x % 2 == 0 }))
+
+    // kept in a variable, with constants and globals
+    var scale = fn(x: int) -> int {
+        calls += 1
+        x * SCALE
+    }
+    print(scale(4))
+    print(scale(5))
+    print(calls)
+
+    // several lines, and if as a value
+    var label = fn(n: int) -> str {
+        var kind = if n % 2 == 0 { "even" } else { "odd" }
+        "{n} is {kind}"
+    }
+    print(label(7))
+
+    // in a struct field, giving nothing back
+    var t = Timer{
+        seconds = 3
+        on_done = fn(s: int) {
+            print("done after {s} seconds")
+        }
+    }
+    t.on_done(t.seconds)
+
+    // a list of them
+    var steps = [fn(x: int) { x + 1 }, fn(x: int) { x * 10 }]
+    var v = 4
+    for step in steps {
+        v = step(v)
+    }
+    print(v)
+}

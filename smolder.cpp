@@ -858,7 +858,12 @@ struct Parser {
 
     // Add the declarations of one file to m. prelude: the file is the
     // built-in library.
+    Module* mod = nullptr;       // where functions written inline go
+    bool in_prelude = false;
+
     void parse(Module& m, bool prelude) {
+        mod = &m;
+        in_prelude = prelude;
         skip_lines();
         while (!at(T_EOF)) {
             if (at(T_VAR)) {
@@ -1524,6 +1529,20 @@ struct Parser {
         case T_IF:
             take();
             return parse_if_expr(e);
+        case T_FN: {
+            // fn(x: int) { x * 2 }: a function written inline. It becomes
+            // a hidden function of its own, used as a value.
+            Fn* f = new Fn;
+            f->pos = k.pos;
+            parse_sig(f);
+            f->body = parse_block();
+            f->name = "fn on line " + std::to_string(k.pos.line) + ":" + std::to_string(k.pos.col);
+            f->prelude = in_prelude;
+            mod->fns.push_back(f);
+            e->kind = E_NAME;
+            e->text = f->name;
+            return e;
+        }
         default:
             fail(k.pos, "expected a value, found " + show(k));
         }
@@ -3176,6 +3195,10 @@ struct Checker {
         if (types.count(n)) fail(e->pos, "'" + n + "' is a type, not a value");
         if (builtin(n)) fail(e->pos, "'" + n + "' is built in; call it with ()");
         if (Fn* g = fns.get(n); g && !hidden(n)) return fn_value(e, g);
+        if (cur && cur->name.rfind("fn on line ", 0) == 0) {
+            fail(e->pos, "unknown name '" + n + "'; a fn written inline cannot use the variables "
+                         "around it yet, only its parameters, globals and constants");
+        }
         fail(e->pos, "unknown name '" + n + "'");
     }
 
