@@ -1,6 +1,5 @@
-<p align="center">
-  <img src="docs/images/banner.svg" alt="Smolder" width="900">
-</p>
+<p align="center"><img src="assets/social-preview.png" alt="Smolder"></p>
+ 
 
 <p align="center">
   <a href="https://github.com/SwankyMan88/Smolder/releases/latest"><b>Download SmolderSetup.exe</b></a>
