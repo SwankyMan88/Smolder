@@ -62,7 +62,9 @@ Working today:
 - Small number types: `i8 i16 i32 u8 u16 u32 f32`, with `u8(x)` and
   friends to convert.
 
-Not built yet: `u64`, ordering strings with `<`.
+- `list.sort()`, and `<` `<=` `>` `>=` on strings.
+
+Not built yet: `u64`.
 
 ## Goals
 
@@ -304,6 +306,7 @@ print("HP: {hp}/{MAX_HP}")
 var title = "Level {level}"        // kept: usable any time later
 var full = first + " " + last      // + joins strings
 if name == "Colin" { }             // == and != compare the text
+if a < b { }                       // < <= > >= put them in order
 print(title.len)                   // length in bytes
 ```
 
@@ -378,6 +381,7 @@ nums.insert(0, 9)                  // at index 0; later ones move up
 nums.remove(2)                     // later ones move down
 var last = nums.pop()              // take the last one off
 nums.clear()                       // empty it, keep its memory
+nums.sort()                        // smallest first (numbers and strings)
 free(nums)                         // empty it, give its memory back
 print(nums.len)
 

@@ -33,6 +33,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `std::tuple` returns + `auto [x, y] = f()` | `-> (int, str)`, `var x, y = f()` | ✅ |
 | `std::swap(a, b)` | `a, b = b, a` | ✅ |
 | `int8_t` ... `uint32_t`, `float` | `i8` ... `u32`, `f32`, with wrapping like C | ✅ |
+| `a < b` on `std::string` | `<` `<=` `>` `>=` on `str` | ✅ |
 
 ## What's missing
 
@@ -57,7 +58,6 @@ work on one, open an issue first so we can agree on the syntax.
 | `goto`, labeled `break` | ❌ | Labeled `break` would be useful in nested loops. |
 | `static_assert`, compile-time functions | 🟡 | Constants are worked out at compile time; functions aren't run there. |
 | Namespaces | 🟡 | Each import is its own namespace (`mathx.add`). |
-| Ordering strings with `<` | ❌ | `==` and `!=` work. |
 | Character type `char` | 🟡 | `'a'` is an int; `char(97)` makes a string. |
 | Inline assembly | ❌ | |
 | Attributes (`[[nodiscard]]`, etc.) | ❌ | |
@@ -67,7 +67,8 @@ work on one, open an issue first so we can agree on the syntax.
 | C++ | In Smolder | Notes |
 |---|---|---|
 | `std::unordered_map`, `std::map` | ❌ | A hash map is the most wanted library type. |
-| `std::sort`, `std::find`, `<algorithm>` | ❌ | `sort` for lists of ints, f64s and strings would cover most uses. |
+| `std::sort` | ✅ | `list.sort()` for numbers and strings (introsort: never slow). |
+| `std::find`, the rest of `<algorithm>`, custom sort orders | ❌ | Custom orders need function pointers. |
 | `std::set` | ❌ | |
 | `std::thread`, atomics, mutexes | ❌ | |
 | `std::chrono` dates and times | 🟡 | `time_ms()`, `delta_time()` only. |
@@ -96,7 +97,7 @@ work on one, open an issue first so we can agree on the syntax.
    ints~~ (all done; packing small values into 1, 2 or 4 bytes is next
    for them).
 2. ~~Multiple return values~~ (done).
-3. Hash map and `sort` in the built-in library.
+3. Hash map and ~~`sort`~~ (done) in the built-in library.
 4. Function pointers, then closures.
 5. Enums with data (tagged unions).
 6. Generics.

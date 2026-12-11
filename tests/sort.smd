@@ -1,0 +1,72 @@
+// list.sort() and ordering strings with < <= > >=.
+
+is_sorted :: fn(list: []int) -> bool {
+    for i in 1..list.len {
+        if list[i - 1] > list[i] {
+            return false
+        }
+    }
+    true
+}
+
+main :: fn() {
+    var nums = [5, 3, 9, 1, 5, -2, 8]
+    nums.sort()
+    print(nums)
+
+    var words = ["pear", "apple", "fig", "Banana", "apple pie", ""]
+    words.sort()
+    print(words)
+
+    var prices = [2.5, -1.0, 3.25, 0.0, 2.25]
+    prices.sort()
+    print(prices)
+
+    var bytes: []u8 = [200, 3, 77, 0, 255]
+    bytes.sort()
+    print(bytes)
+
+    var tiny: []f32 = [0.5, 0.25, 1.5]
+    tiny.sort()
+    print(tiny)
+
+    // strings in order
+    print("apple" < "banana")
+    print("apple" < "app")
+    print("zoo" >= "zoo")
+    print("Zoo" < "apple")
+    var a = "b"
+    if a > "a" && a <= "b" {
+        print("between")
+    }
+
+    // big lists: random, already sorted, reversed, all the same
+    var big: []int
+    for i in 0..100000 {
+        big.add(random(0, 1000000))
+    }
+    big.sort()
+    print(is_sorted(big))
+    big.sort()
+    print(is_sorted(big))
+    var down: []int
+    for i in 0..50000 {
+        down.add(50000 - i)
+    }
+    down.sort()
+    print(is_sorted(down))
+    print(down[0])
+    var same: []int
+    for i in 0..30000 {
+        same.add(7)
+    }
+    same.sort()
+    print(is_sorted(same))
+
+    var empty: []int
+    empty.sort()
+    print(empty)
+    var one = [42]
+    one.sort()
+    print(one)
+}

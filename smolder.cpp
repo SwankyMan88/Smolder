@@ -2905,6 +2905,20 @@ struct Checker {
                 // an f64 becomes an f64 (and next to a u8, a u8).
                 if (e->op != T_SHL && e->op != T_SHR) join(e->lhs, l, e->rhs, r);
             }
+            bool order = e->op == T_LT || e->op == T_LE || e->op == T_GT || e->op == T_GE;
+            if (order && l == TY_STR && r == TY_STR) {
+                // a < b on strings: _smolder_str_cmp(a, b) < 0
+                Expr* c = new Expr;
+                c->pos = e->pos;
+                internal_call(c, "_smolder_str_cmp", {e->lhs, e->rhs});
+                Expr* zero = new Expr;
+                zero->kind = E_INT;
+                zero->pos = e->pos;
+                zero->type = TY_INT;
+                e->lhs = c;
+                e->rhs = zero;
+                l = r = TY_INT;
+            }
             t = binary_type(e, l, r);
             break;
         }
@@ -3020,6 +3034,27 @@ struct Checker {
         return list_of(el);
     }
 
+    // Make e a call of a built-in library function, with arguments that
+    // are already checked.
+    Type internal_call(Expr* e, const std::string& name, const std::vector<Expr*>& args) {
+        Fn* g = fns.get(name);
+        if (!g) fail(e->pos, "internal error: no " + name);
+        Expr* c = new Expr;
+        c->kind = E_NAME;
+        c->pos = e->pos;
+        c->text = name;
+        e->kind = E_CALL;
+        e->lhs = c;
+        e->args = args;
+        e->self = nullptr;
+        e->list_op = 0;
+        e->fn = g;
+        cur->calls.push_back(g);
+        check_fn(g);
+        e->type = g->ret;
+        return g->ret;
+    }
+
     // list.add(x) and the other list methods.
     Type list_call(Expr* e, Type lt) {
         const std::string& n = e->lhs->text;
@@ -3051,9 +3086,16 @@ struct Checker {
         } else if (n == "clear") {
             arg_count(e, 0);
             e->list_op = LOP_CLEAR;
+        } else if (n == "sort") {
+            // Small ints are kept as ints and f32s as f64s, so they
+            // share those sorts.
+            arg_count(e, 0);
+            const char* which = is_int(el) ? "int" : is_float(el) ? "f64" : el == TY_STR ? "str" : nullptr;
+            if (!which) fail(e->lhs->pos, "sort works on lists of numbers and strings, not " + lt->name);
+            return internal_call(e, std::string("_smolder_sort_") + which, {e->lhs->lhs});
         } else {
             fail(e->lhs->pos, lt->name + " has no method '" + n +
-                              "' (lists have add, insert, remove, pop, clear and len)");
+                              "' (lists have add, insert, remove, pop, clear, sort and len)");
         }
         e->self = e->lhs->lhs;
         return ret;
@@ -4443,7 +4485,144 @@ _smolder_write_float :: fn(x: f64) {
         write("e{e}")
     }
 }
+
+// a < b for strings: below 0 if a comes first, 0 if equal, above 0 if
+// b comes first. Bytes are compared, so "B" comes before "a".
+_smolder_str_cmp :: fn(a: str, b: str) -> int {
+    var n = min(a.len, b.len)
+    for i in 0..n {
+        var d = a[i] - b[i]
+        if d != 0 {
+            return d
+        }
+    }
+    a.len - b.len
+}
+
+_smolder_log2 :: fn(n: int) -> int {
+    var k = 0
+    var v = n
+    while v > 1 {
+        v = v >> 1
+        k += 1
+    }
+    k
+}
 )SMOLDER";
+
+// list.sort(): written once with T for the item type, and made for
+// int, f64 and str. Quicksort (middle of three), heapsort if it goes
+// too deep (so never slow), and insertion sort for short stretches.
+static const char* sort_src = R"SMOLDER(
+_smolder_sort_T :: fn(list: []T) {
+    _smolder_qsort_T(list, 0, list.len - 1, 2 * _smolder_log2(list.len + 1))
+}
+
+_smolder_qsort_T :: fn(list: []T, first: int, last: int, depth: int) {
+    var lo = first
+    var hi = last
+    var d = depth
+    while hi - lo > 16 {
+        if d == 0 {
+            _smolder_heapsort_T(list, lo, hi)
+            return
+        }
+        d -= 1
+        var mid = lo + (hi - lo) / 2
+        if list[mid] < list[lo] {
+            list[mid], list[lo] = list[lo], list[mid]
+        }
+        if list[hi] < list[lo] {
+            list[hi], list[lo] = list[lo], list[hi]
+        }
+        if list[hi] < list[mid] {
+            list[hi], list[mid] = list[mid], list[hi]
+        }
+        var pivot = list[mid]
+        var i = lo
+        var j = hi
+        while i <= j {
+            while list[i] < pivot {
+                i += 1
+            }
+            while pivot < list[j] {
+                j -= 1
+            }
+            if i <= j {
+                list[i], list[j] = list[j], list[i]
+                i += 1
+                j -= 1
+            }
+        }
+        // Sort the smaller side by calling, the larger by looping.
+        if j - lo < hi - i {
+            _smolder_qsort_T(list, lo, j, d)
+            lo = i
+        } else {
+            _smolder_qsort_T(list, i, hi, d)
+            hi = j
+        }
+    }
+    var k = lo + 1
+    while k <= hi {
+        var x = list[k]
+        var m = k - 1
+        while m >= lo && x < list[m] {
+            list[m + 1] = list[m]
+            m -= 1
+        }
+        list[m + 1] = x
+        k += 1
+    }
+}
+
+_smolder_heapsort_T :: fn(list: []T, lo: int, hi: int) {
+    var n = hi - lo + 1
+    var start = n / 2 - 1
+    while start >= 0 {
+        _smolder_sift_T(list, lo, start, n)
+        start -= 1
+    }
+    var end = n - 1
+    while end > 0 {
+        list[lo], list[lo + end] = list[lo + end], list[lo]
+        _smolder_sift_T(list, lo, 0, end)
+        end -= 1
+    }
+}
+
+_smolder_sift_T :: fn(list: []T, lo: int, root: int, n: int) {
+    var r = root
+    while true {
+        var child = 2 * r + 1
+        if child >= n {
+            return
+        }
+        if child + 1 < n && list[lo + child] < list[lo + child + 1] {
+            child += 1
+        }
+        if !(list[lo + r] < list[lo + child]) {
+            return
+        }
+        list[lo + r], list[lo + child] = list[lo + child], list[lo + r]
+        r = child
+    }
+}
+)SMOLDER";
+
+// The built-in library, with the sort functions for each item type.
+static std::string prelude_text() {
+    std::string out = prelude_src;
+    for (const char* t : {"int", "f64", "str"}) {
+        std::string s = sort_src;
+        for (size_t at = 0; (at = s.find("_T", at)) != std::string::npos; at += 2)
+            s.replace(at, 2, std::string("_") + t), at += strlen(t) - 1;
+        for (size_t at = 0; (at = s.find("[]T", at)) != std::string::npos; at += 2)
+            s.replace(at, 3, std::string("[]") + t);
+        out += s;
+    }
+    return out;
+}
 
 // ---------------------------------------------------------------
 // Code generator
@@ -7915,7 +8094,7 @@ static std::string find_import(const std::string& from, std::string name) {
 // so they are set up first.
 static void load_program(Module& mod, const std::string& src, const std::string& text) {
     g_files = {"<smolder library>", src};
-    load_file(mod, 0, prelude_src, true);
+    load_file(mod, 0, prelude_text(), true);
     load_file(mod, 1, text, false);
 
     std::vector<std::string> full = {"", full_path(src)};
