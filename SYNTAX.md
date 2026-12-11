@@ -749,9 +749,13 @@ Rules:
 
 Choices made (2026-12-10, while Colin was away, to confirm):
 - `p^` for the value, as in Odin, matching the `^T` type.
-- No `&x` (address of a variable) for now: a pointer to a local
-  variable would go bad when its function returns. Pointers only
-  come from `new`.
+- `&x` gives a pointer to a variable, a field or a list item, so a
+  function can change it: `bump(&count)`, `move(&player, 5)`,
+  `var b = &bytes[2]`. As in C, the pointer must not be used after the
+  variable is gone (its function has returned, or the list has grown
+  or shrunk). `&` cannot point at a map's value.
+- `extern` functions take pointers too: C gets the address, as for a
+  `void*` or `uint8_t*` parameter.
 - The nil check costs one test per use. A method's `self` is checked
   once at the call instead, so methods stay as fast as before.
 

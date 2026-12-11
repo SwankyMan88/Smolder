@@ -1,0 +1,52 @@
+// &x: a pointer to a variable, a field or a list item.
+
+Pos :: struct {
+    x = 0
+    y = 0
+}
+
+bump :: fn(n: ^int) {
+    n^ += 1
+}
+
+move :: fn(p: ^Pos, dx: int) {
+    p.x += dx
+}
+
+main :: fn() {
+    var count = 5
+    bump(&count)
+    bump(&count)
+    print(count)
+
+    var p = Pos{ x = 1, y = 2 }
+    move(&p, 10)
+    print(p)
+    var py = &p.y
+    py^ = 99
+    print(p)
+
+    var list = [10, 20, 30]
+    var second = &list[1]
+    second^ *= 2
+    print(list)
+
+    var bytes: []u8 = [1, 2, 3]
+    var b = &bytes[2]
+    b^ = 200
+    print(bytes)
+    print(b^)
+
+    var flags = [false, false]
+    var f = &flags[1]
+    f^ = true
+    print(flags)
+
+    // a pointer kept in a loop variable that is also changed
+    var total = 0
+    var at = &total
+    for i in 0..5 {
+        at^ += i
+    }
+    print(total)
+}

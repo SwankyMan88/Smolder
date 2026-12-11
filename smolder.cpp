@@ -610,6 +610,7 @@ struct Var {
     bool mut = true;   // false for loop variables
     bool is_const = false;  // const x = ... inside a function: cannot be set again
     bool packed = false;    // a for loop's item of a 1-byte list (see packed())
+    bool addr_taken = false;  // &x is used, so x must stay in memory
     bool ref = false;  // holds the address of the value (for x in list)
     bool sure = false; // a pointer that is never nil (a method's self)
     int reg = -1;      // the CPU register it lives in, or -1 for memory
@@ -711,7 +712,8 @@ enum ExprKind {
     E_TUPLE,      // a, b: several values, until the checker makes it a struct literal
     E_FNREF,      // a function used as a value: fn
     E_MAPAT,      // m[k]: lhs = m, rhs = k; fn finds (num 0) or makes (num 1) the entry
-    E_MATCH       // match x { p => a }: lhs = x, args = values, pats = patterns per arm
+    E_MATCH,      // match x { p => a }: lhs = x, args = values, pats = patterns per arm
+    E_ADDR        // &x: the address of a variable, field or list item
 };
 
 struct Expr {
@@ -1538,6 +1540,15 @@ struct Parser {
     }
 
     Expr* parse_unary() {
+        if (at(T_AMP)) {
+            // &x: a pointer to x
+            Token& k = take();
+            Expr* e = new Expr;
+            e->kind = E_ADDR;
+            e->pos = k.pos;
+            e->lhs = parse_unary();
+            return e;
+        }
         if (at(T_MINUS) || at(T_NOT) || at(T_TILDE)) {
             Token& k = take();
             Expr* e = new Expr;
@@ -2408,6 +2419,7 @@ struct Checker {
         else if (t == TY_F64) *ck = CK_F64;
         else if (t == TY_BOOL) *ck = CK_BOOL;
         else if (t == TY_STR && with_str) *ck = CK_STR;
+        else if (t->kind == K_PTR) *ck = CK_I64;  // ^T: C gets the address
         else if (t->kind == K_STRUCT && t->st->c_layout) layout(t->st);
         else {
             fail(te->pos, "'" + type_name(t) + "' cannot be passed to C; use i8 to i64, "
@@ -3396,6 +3408,18 @@ struct Checker {
         case E_FNREF: t = e->type; break;  // already checked
         case E_MAPAT: t = e->type; break;
         case E_MATCH: return match_value(e, want);
+        case E_ADDR: {
+            Expr* x = e->lhs;
+            Type xt = expr(x);
+            if (x->kind == E_MAPAT) fail(e->pos, "a map's values can move as it grows, so '&' cannot point at one");
+            if (!addressable(x)) fail(e->pos, "'&' needs a variable, a field or a list item");
+            bool list_item = x->kind == E_INDEX && x->lhs->type->kind == K_LIST;
+            if (packed(xt) && xt->kind == K_INT && !xt->unsig && !list_item)
+                fail(e->pos, "'&' of an i8 works on list items only; use an int");
+            if (x->kind == E_NAME && x->var) x->var->addr_taken = true;
+            t = ptr_to(xt);
+            break;
+        }
         case E_INTERP:
             (void)interp_ok;
             for (Expr* part : e->args) {
@@ -7233,7 +7257,7 @@ struct Gen {
         count_block(f->body, 1);
         std::vector<std::pair<long, Var*>> order;
         for (auto& [v, n] : uses) {
-            if (v->global || v->ref || no_reg[v] || !is_scalar(v->type)) continue;
+            if (v->global || v->ref || no_reg[v] || v->addr_taken || !is_scalar(v->type)) continue;
             order.push_back({n, v});
         }
         std::stable_sort(order.begin(), order.end(),
@@ -7492,7 +7516,7 @@ struct Gen {
     static bool packed_place(Expr* e) {
         if (!packed(e->type)) return false;
         if (e->kind == E_INDEX) return e->lhs->type->kind == K_LIST;
-        if (e->kind == E_MAPAT) return true;
+        if (e->kind == E_MAPAT || e->kind == E_DEREF) return true;
         if (e->kind == E_NAME) return e->var && e->var->ref && e->var->packed;
         return false;
     }
@@ -8571,7 +8595,7 @@ struct Gen {
             break;
         case E_DEREF:
             ptr_value(e->lhs);
-            load_at(RAX, 0, e->type);
+            load_item(RAX, 0, e->type);  // ^u8 may point into a list of bytes
             break;
         case E_IF: {
             int other = a.label(), end = a.label();
@@ -8585,6 +8609,9 @@ struct Gen {
         }
         case E_FNREF:
             fn_record(e->fn);
+            break;
+        case E_ADDR:
+            addr_of(e->lhs);
             break;
         case E_MAPAT:
             map_at(e);

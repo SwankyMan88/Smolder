@@ -53,7 +53,6 @@ work on one, open an issue first so we can agree on the syntax.
 | Operator overloading | ❌ | Handy for `Vec2 + Vec2` in games. |
 | Classes with inheritance, `virtual` | ➖ | Planned instead: interfaces or tagged unions. |
 | `union` / `std::variant` | ✅ | Enums with values: `Circle(radius: f64)`, taken apart with `match`. |
-| Address-of a variable (`&x`) | ❌ | Pointers only come from `new` for now. |
 | References (`T&`) | 🟡 | Lists are shared; `self: ^T` methods change the value. |
 | `const` variables and parameters | ❌ | Only compile-time `::` constants. |
 | Exceptions (`try` / `throw`) | ➖ | Plan: return an error value instead. |
