@@ -530,6 +530,7 @@ struct TypeExpr {
     bool list = false;           // []T
     Expr* count = nullptr;       // [N]T: the N
     TypeExpr* elem = nullptr;    // T in []T and [N]T
+    std::vector<TypeExpr*> tuple;  // (A, B): several return values
 };
 
 struct Stmt;
@@ -588,7 +589,12 @@ struct StructDecl {
     bool c_layout = false;  // extern struct: laid out like C
     int c_bytes = 0;        // its size and alignment in C
     int c_align = 1;
+    bool tuple = false;     // several values, like (int, str): fields "0", "1", ...
 };
+
+static bool is_tuple(Type t) {
+    return t && t->kind == K_STRUCT && t->st->tuple;
+}
 
 struct EnumDecl {
     std::string name;
@@ -609,7 +615,8 @@ enum ExprKind {
     E_LEN,        // x.len, once the checker knows x has a length
     E_DEREF,      // p^: the value a pointer points to
     E_NIL,        // nil, until the checker knows which pointer type
-    E_IF          // if c { a } else { b }: lhs = c, rhs = a, args[0] = b
+    E_IF,         // if c { a } else { b }: lhs = c, rhs = a, args[0] = b
+    E_TUPLE       // a, b: several values, until the checker makes it a struct literal
 };
 
 struct Expr {
@@ -668,6 +675,7 @@ struct Stmt {
     TypeExpr* texpr = nullptr;  // S_VAR: the written type, if any
     bool incl = false;          // S_FOR: ..= includes the end
     bool tail = false;          // last value of a function: its result
+    int unpack = 0;             // S_VAR of var a, b = ...: how many names
     std::vector<Stmt*> body;    // S_IF then-part, S_WHILE, S_FOR, S_DEFER
     std::vector<Stmt*> els;     // S_IF else-part
     std::vector<Arm> arms;      // S_MATCH
@@ -789,6 +797,7 @@ struct Parser {
                 Stmt* s = new Stmt;
                 s->pos = take().pos;
                 parse_var(s);
+                if (!pending.empty()) fail(s->pos, "global variables are declared one at a time");
                 s->var->global = true;
                 s->var->prelude = prelude;
                 m.globals.push_back(s);
@@ -907,8 +916,19 @@ struct Parser {
         }
         expect(T_RPAREN, "')'");
         if (accept(T_ARROW)) {
-            if (at(T_LPAREN)) fail(cur().pos, "multiple return values are not supported yet");
-            f->ret_expr = parse_type();
+            if (at(T_LPAREN)) {
+                // -> (int, str): several values
+                TypeExpr* te = new TypeExpr;
+                te->pos = take().pos;
+                do {
+                    te->tuple.push_back(parse_type());
+                } while (accept(T_COMMA));
+                expect(T_RPAREN, "')' after the return types");
+                if (te->tuple.size() < 2) fail(te->pos, "write one return type without ( )");
+                f->ret_expr = te;
+            } else {
+                f->ret_expr = parse_type();
+            }
         }
     }
 
@@ -961,7 +981,7 @@ struct Parser {
         skip_lines();
         while (!at(T_RBRACE)) {
             if (at(T_EOF)) fail(open, "this '{' is never closed");
-            list.push_back(parse_stmt());
+            add_stmt(list);
             end_line();
             skip_lines();
         }
@@ -1007,13 +1027,13 @@ struct Parser {
         case T_RETURN:
             take();
             s->kind = S_RETURN;
-            if (!at(T_NEWLINE) && !at(T_RBRACE)) s->e = parse_expr();
+            if (!at(T_NEWLINE) && !at(T_RBRACE)) s->e = parse_values();
             return s;
         case T_DEFER: {
             take();
             s->kind = S_DEFER;
             if (at(T_LBRACE)) s->body = parse_block();
-            else s->body.push_back(parse_stmt());
+            else add_stmt(s->body);
             return s;
         }
         default:
@@ -1021,6 +1041,27 @@ struct Parser {
         }
 
         Expr* e = parse_expr();
+        if (at(T_COMMA)) {
+            // a, b = b, a or x, y = f(): set several at once.
+            std::vector<Expr*> targets = {e};
+            while (accept(T_COMMA)) targets.push_back(parse_expr());
+            if (!at(T_ASSIGN))
+                fail(cur().pos, "expected '=' after the names; to give several values, write 'return a, b'");
+            take();
+            Expr* v = parse_values();
+            Var* tmp = unpack_into(s, v, targets.size());
+            for (size_t k = 0; k < targets.size(); k++) {
+                Expr* x = targets[k];
+                if (x->kind == E_NAME && x->text == "_") continue;
+                Stmt* a = new Stmt;
+                a->kind = S_ASSIGN;
+                a->pos = x->pos;
+                a->e2 = x;
+                a->e = value_of(tmp, k, x->pos);
+                pending.push_back(a);
+            }
+            return s;
+        }
         Tok op = cur().kind;
         Tok bop = assign_op(op);
         if (op == T_ASSIGN || bop != T_EOF) {
@@ -1040,14 +1081,81 @@ struct Parser {
 
     void parse_var(Stmt* s) {
         Token& n = expect(T_IDENT, "a variable name");
-        if (at(T_COMMA))
-            fail(cur().pos, "declaring several variables at once is not supported yet");
+        if (at(T_COMMA)) {
+            // var a, b = f(): one variable for each value.
+            std::vector<Token> names = {n};
+            while (accept(T_COMMA)) names.push_back(expect(T_IDENT, "a variable name"));
+            if (at(T_COLON))
+                fail(cur().pos, "types cannot be written here; they come from the values");
+            expect(T_ASSIGN, "'=' and the values");
+            Expr* v = parse_values();
+            Var* tmp = unpack_into(s, v, names.size());
+            for (size_t k = 0; k < names.size(); k++) {
+                if (names[k].text == "_") continue;
+                Stmt* d = new Stmt;
+                d->kind = S_VAR;
+                d->pos = names[k].pos;
+                d->var = new Var;
+                d->var->name = names[k].text;
+                d->var->pos = names[k].pos;
+                d->e = value_of(tmp, k, names[k].pos);
+                pending.push_back(d);
+            }
+            return;
+        }
         s->kind = S_VAR;
         s->var = new Var;
         s->var->name = n.text;
         s->var->pos = n.pos;
         if (accept(T_COLON)) s->texpr = parse_type();
-        if (accept(T_ASSIGN)) s->e = parse_expr();
+        if (accept(T_ASSIGN)) s->e = parse_values();
+    }
+
+    // Statements made by parse_stmt beyond the one it returns.
+    std::vector<Stmt*> pending;
+    int tmp_count = 0;
+
+    void add_stmt(std::vector<Stmt*>& list) {
+        list.push_back(parse_stmt());
+        for (Stmt* p : pending) list.push_back(p);
+        pending.clear();
+    }
+
+    // a, b, c: one value, or several (for return and var a, b = ...).
+    Expr* parse_values() {
+        Expr* e = parse_expr();
+        if (!at(T_COMMA)) return e;
+        Expr* t = new Expr;
+        t->kind = E_TUPLE;
+        t->pos = e->pos;
+        t->args.push_back(e);
+        while (accept(T_COMMA)) t->args.push_back(parse_expr());
+        return t;
+    }
+
+    // Make s a hidden variable holding the n values of v.
+    Var* unpack_into(Stmt* s, Expr* v, size_t n) {
+        s->kind = S_VAR;
+        s->var = new Var;
+        s->var->name = "(values " + std::to_string(++tmp_count) + ")";  // cannot be typed
+        s->var->pos = s->pos;
+        s->e = v;
+        s->unpack = (int)n;
+        return s->var;
+    }
+
+    // Value number k of the hidden variable.
+    static Expr* value_of(Var* tmp, size_t k, Pos p) {
+        Expr* name = new Expr;
+        name->kind = E_NAME;
+        name->pos = p;
+        name->text = tmp->name;
+        Expr* f = new Expr;
+        f->kind = E_FIELD;
+        f->pos = p;
+        f->lhs = name;
+        f->text = std::to_string(k);
+        return f;
     }
 
     void parse_if(Stmt* s) {
@@ -1121,7 +1229,7 @@ struct Parser {
             }
             expect(T_FAT_ARROW, "'=>'");
             if (at(T_LBRACE)) arm.body = parse_block();
-            else arm.body.push_back(parse_stmt());
+            else add_stmt(arm.body);
             s->arms.push_back(arm);
             end_line();
             skip_lines();
@@ -1731,8 +1839,42 @@ struct Checker {
 
     // ---- types ----
 
+    // (A, B): a hidden struct with fields "0", "1", ... One type for each
+    // list of value types, so the same values give the same type.
+    std::map<std::vector<Type>, Type> tuples;
+
+    Type tuple_of(const std::vector<Type>& ts) {
+        Type& t = tuples[ts];
+        if (t) return t;
+        StructDecl* s = new StructDecl;
+        s->tuple = true;
+        s->name = "(";
+        int off = 0;
+        for (size_t k = 0; k < ts.size(); k++) {
+            if (ts[k]->kind == K_STRUCT) layout(ts[k]->st);
+            Field* f = new Field;
+            f->name = std::to_string(k);
+            f->type = ts[k];
+            f->off = off;
+            off += 8 * slots(ts[k]);
+            s->fields.push_back(f);
+            s->name += (k ? ", " : "") + ts[k]->name;
+        }
+        s->name += ")";
+        s->state = 2;
+        t = new TypeInfo(K_STRUCT, s->name, off / 8);
+        t->st = s;
+        s->type = t;
+        return t;
+    }
+
     Type resolve(TypeExpr* te, bool allow_ptr = false) {
         if (!te) return TY_NONE;
+        if (!te->tuple.empty()) {
+            std::vector<Type> ts;
+            for (TypeExpr* x : te->tuple) ts.push_back(resolve(x));
+            return tuple_of(ts);
+        }
         if (te->list) return list_of(resolve(te->elem));
         if (te->count) {
             Val v = eval(te->count);
@@ -2276,6 +2418,12 @@ struct Checker {
 
     void need_value(Expr* e, Type t) {
         if (t == TY_VOID) fail(e->pos, "this call gives no value");
+        if (is_tuple(t)) {
+            std::string names = "a, b";
+            for (size_t k = 2; k < t->st->fields.size(); k++) names += ", " + std::string(1, (char)('a' + k));
+            fail(e->pos, "this gives " + std::to_string(t->st->fields.size()) +
+                         " values; take them with 'var " + names + " = ...'");
+        }
     }
 
     void need_type(Expr* e, Type got, Type want, const std::string& what) {
@@ -2315,6 +2463,19 @@ struct Checker {
         }
         case S_VAR: {
             Var* v = s->var;
+            if (s->unpack) {
+                // The hidden variable of var a, b = ...
+                Type et = expr(s->e);
+                if (et == TY_VOID) fail(s->e->pos, "this call gives no value");
+                size_t n = is_tuple(et) ? et->st->fields.size() : 1;
+                if (n != (size_t)s->unpack) {
+                    fail(s->e->pos, "this gives " + std::to_string(n) + (n == 1 ? " value" : " values") +
+                                    ", but there are " + std::to_string(s->unpack) + " names");
+                }
+                v->type = et;
+                declare(v);
+                break;
+            }
             Type t = resolve(s->texpr);
             if (s->e) {
                 Type et = expr(s->e, t);
@@ -2404,7 +2565,7 @@ struct Checker {
             Type t = TY_VOID;
             if (s->e) {
                 t = expr(s->e, cur->ret_written);
-                need_value(s->e, t);
+                if (t == TY_VOID) need_value(s->e, t);  // several values are fine here
             }
             rets.push_back({s->e ? s->e->pos : s->pos, t});
             break;
@@ -2555,6 +2716,20 @@ struct Checker {
             break;
         }
         case E_UNARY: t = unary_type(e, expr(e->lhs)); break;
+        case E_TUPLE: {
+            // return a, b: the values become a struct literal of their tuple.
+            bool fit = is_tuple(want) && want->st->fields.size() == e->args.size();
+            std::vector<Type> ts;
+            for (size_t k = 0; k < e->args.size(); k++) {
+                Type at = expr(e->args[k], fit ? want->st->fields[k]->type : TY_NONE);
+                need_value(e->args[k], at);
+                ts.push_back(at);
+            }
+            t = tuple_of(ts);
+            e->kind = E_STRUCTLIT;
+            e->fields = t->st->fields;
+            break;
+        }
         case E_IF: {
             Type c = expr(e->lhs);
             if (c != TY_BOOL) fail(e->lhs->pos, "the condition of 'if' must be a bool, got " + type_name(c));
@@ -6511,7 +6686,8 @@ struct Gen {
         }
         case E_DOTNAME:
         case E_NIL:
-            break;  // the checker turns these into E_ENUMVAL and E_INT
+        case E_TUPLE:
+            break;  // the checker turns these into E_ENUMVAL, E_INT and E_STRUCTLIT
         }
     }
 

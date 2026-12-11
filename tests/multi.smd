@@ -1,0 +1,82 @@
+// Several return values, and setting several variables at once.
+
+Vec2 :: struct {
+    x = 0.0
+    y = 0.0
+}
+
+min_max :: fn(list: []int) -> (int, int) {
+    var lo = list[0]
+    var hi = list[0]
+    for x in list {
+        lo = min(lo, x)
+        hi = max(hi, x)
+    }
+    return lo, hi
+}
+
+// The return types can be left out.
+div_mod :: fn(a: int, b: int) {
+    return a / b, a % b
+}
+
+parse_age :: fn(s: str) -> (int, bool) {
+    if !s.is_int() {
+        return 0, false
+    }
+    return s.to_int(), true
+}
+
+// Strings, structs and f64s.
+describe :: fn(n: int) -> (str, Vec2, f64) {
+    return "point {n}", Vec2{ x = 1.5, y = 2 }, 3
+}
+
+// Passing values on.
+again :: fn() -> (int, int) {
+    return div_mod(17, 5)
+}
+
+fib_pair :: fn(n: int) -> (int, int) {
+    var a, b = 0, 1
+    for i in 0..n {
+        a, b = b, a + b
+    }
+    return a, b
+}
+
+main :: fn() {
+    var lo, hi = min_max([4, 9, 1, 7])
+    print("{lo} {hi}")
+
+    var q, r = div_mod(17, 5)
+    print("{q} {r}")
+
+    var age, ok = parse_age("42")
+    print("{age} {ok}")
+    var _, bad = parse_age("old")
+    print(bad)
+
+    var name, pos, size = describe(7)
+    print("{name} {pos.x} {pos.y} {size}")
+
+    var a, b = again()
+    print(a + b)
+
+    // swap, and setting existing variables
+    var x = 1
+    var y = 2
+    x, y = y, x
+    print("{x} {y}")
+    x, _ = div_mod(100, 7)
+    print(x)
+
+    var f, g = fib_pair(10)
+    print("{f} {g}")
+
+    var list: []int
+    list.add(5)
+    list.add(6)
+    list[0], list[1] = list[1], list[0]
+    print(list)
+}

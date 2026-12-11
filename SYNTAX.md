@@ -56,8 +56,10 @@ Working today:
 - Pointers: `^T`, `new(T)`, `p^`, `nil`, `free(p)`, for linked
   lists, trees and shared values.
 
-Not built yet: `f32` in Smolder code, multiple return values,
-ordering strings with `<`.
+- Several return values (`return a, b`, `var x, y = f()`) and
+  setting several at once (`a, b = b, a`).
+
+Not built yet: `f32` in Smolder code, ordering strings with `<`.
 
 ## Goals
 
@@ -244,7 +246,21 @@ get_pos :: fn() -> (int, int) {
 
 var x, y = get_pos()
 var _, only_y = get_pos()   // _ ignores a value
+
+var lo, hi = 1, 10          // several variables at once
+lo, hi = hi, lo             // swap
+x, _ = get_pos()            // set existing variables
 ```
+
+Rules:
+- The return types can be left out: `div_mod :: fn(a: int, b: int) { return a / b, a % b }`.
+- Values can be any type: `-> (str, Vec2, bool)`.
+- `return f()` passes on all of f's values.
+- The values must be taken apart: `var p = get_pos()` and
+  `print(get_pos())` are errors that say how many names to use.
+- In `a, b = b, a`, all the values on the right are worked out first,
+  so swapping works.
+- Global variables are still declared one at a time.
 
 ## Strings
 
