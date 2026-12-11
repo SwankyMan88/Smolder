@@ -11738,6 +11738,8 @@ static std::string speed_build(const std::string& ll, const std::string& out, bo
     // and any 'extern' DLL like raylib), listing the functions it calls.
     std::vector<std::string> args = {bin + "clang.exe", "-O2", "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld",
                                      "-nostdlib", "-mno-stack-arg-probe", "-fno-builtin", "-Wno-override-module",
+                                     "-march=x86-64-v2",  // SSE4.1 rounding, as the lite build uses
+                                     "-ffunction-sections", "-fdata-sections",  // unused run time left out
                                      dir + "program.ll", dir + "speed_rt.c"};
     for (auto& [dll, fns] : imports) {
         std::string base = dll.substr(0, dll.find_last_of('.'));

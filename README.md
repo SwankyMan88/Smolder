@@ -147,16 +147,15 @@ build.
 |---|---|---|
 | Download | `SmolderSetup.exe` (4 MB) | `SmolderSpeed.zip` (75 MB) |
 | Makes the .exe with | Smolder's own code generator | LLVM (clang -O2 and lld), with `smolder --speed` |
-| Build time | about 0.05 s for a small program | about 0.25 s |
-| Hello world | 1 KB | 11 KB |
-| Program speed | close to gcc -O0 | close to gcc -O2 |
+| Build time | about 0.02 s (swarm.smd too) | about 0.3 s (swarm.smd 0.5 s) |
+| Hello world | 1 KB | 7 KB |
+| Program speed | around gcc -O0 | close to gcc -O2 |
+| swarm.smd, 20,000 birds | 197 fps | 344 fps |
 
 Both use the same language and the same compiler; Speed adds an
 `llvm` folder and the `--speed` option. Lite stays the everyday tool;
-Speed is for the finished game. The speed build covers the core of the
-language so far (numbers, structs, lists, methods, loops, `match`,
-printing) and says clearly when a program uses something it cannot do
-yet.
+Speed is for the finished game. Every test and example builds and runs
+the same with both (`tests\run.bat` and `tests\run_speed.ps1`).
 
 ## Install
 
