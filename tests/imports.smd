@@ -1,0 +1,19 @@
+// A program in several files.
+
+shapes :: import "lib/shapes"
+mathx :: import "lib/mathx"
+
+var start = mathx.square(3) + shapes.SIDES  // imported globals are set up first
+
+main :: fn() {
+    var r = shapes.Rect{ w = 3, h = 4 }
+    print("area {r.area()}, perimeter {shapes.perimeter(r)}")
+    var big: shapes.Rect = shapes.unit(5)
+    print(big)
+    print("square {mathx.square(7)}, cube {mathx.cube(2)}, made {shapes.made}")
+    var k = shapes.Kind.Wide
+    print("kind {k} {shapes.kind_of(r)}")
+    shapes.made = 100
+    shapes.count_up()
+    print("made is now {shapes.made}, start {start}, PI-ish {mathx.TAU / 2.0}")
+}

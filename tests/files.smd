@@ -1,0 +1,64 @@
+// Files and typed input. The input comes from files.in.
+
+PATH :: "tests/files_tmp.txt"
+
+Score :: struct {
+    name = ""
+    points = 0
+}
+
+save :: fn(list: []Score) {
+    var ok = write_file(PATH, "")
+    for s in list {
+        ok = ok && append_file(PATH, "{s.name},{s.points}\n")
+    }
+    ok
+}
+
+load :: fn() -> []Score {
+    var list: []Score
+    for line in read_file(PATH).lines() {
+        var parts = line.split(",")
+        list.add(Score{ name = parts[0], points = parts[1].to_int() })
+    }
+    list
+}
+
+main :: fn() {
+    // typed input
+    write("What is your name? ")
+    var name = read_line()
+    write("How old are you? ")
+    var age = read_line()
+    if age.is_int() {
+        print("Hello {name}, next year you will be {age.to_int() + 1}.")
+    } else {
+        print("'{age}' is not a number")
+    }
+
+    // read numbers until the input ends
+    var total = 0
+    var count = 0
+    while true {
+        var line = read_line()
+        if input_ended() {
+            break
+        }
+        if line.trim() == "" {
+            continue
+        }
+        total += line.to_int()
+        count += 1
+    }
+    print("{count} numbers, total {total}, ended: {input_ended()}")
+    print("reading again after the end gives [{read_line()}]")
+
+    // files
+    var scores = [Score{ name = name, points = 30 }, Score{ name = "Ann", points = 45 }]
+    print("saved: {save(scores)}, exists: {file_exists(PATH)}")
+    var back = load()
+    print(back)
+    print("text: [{read_file(PATH)}]")
+    print("deleted: {delete_file(PATH)}, exists now: {file_exists(PATH)}")
+    print("missing file reads as [{read_file("tests/no_such_file.txt")}], exists {file_exists("tests/no_such_file.txt")}")
+}

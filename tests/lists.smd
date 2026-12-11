@@ -1,0 +1,151 @@
+// Lists, arrays, kept strings and defer.
+
+Star :: struct {
+    x = 0
+    y = 0
+    name = "star"
+}
+
+Grid :: struct {
+    cells: [3][3]int
+    tags: []str
+}
+
+var stars: []Star
+var log: []str
+
+// Lists are shared: adding here changes the caller's list.
+spawn :: fn(list: []Star, n: int) {
+    for i in 0..n {
+        list.add(Star{ x = i * 10, name = "s{i}" })
+    }
+}
+
+total_y :: fn(list: []Star) {
+    var t = 0
+    for s in list {
+        t += s.y
+    }
+    t
+}
+
+make_row :: fn(a: int) -> [3]int {
+    [a, a * 2, a * 3]
+}
+
+note :: fn(text: str) {
+    log.add(text)
+}
+
+with_defer :: fn(n: int) {
+    note("enter {n}")
+    defer note("leave {n}")
+    for i in 0..3 {
+        defer note("  end of pass {i}")
+        if i == 1 {
+            continue
+        }
+        if n == 2 && i == 2 {
+            return n * 100
+        }
+        note("  pass {i}")
+    }
+    n
+}
+
+main :: fn() {
+    // Lists of ints
+    var nums = [5, 3, 8]
+    nums.add(1)
+    nums.insert(0, 9)
+    nums.insert(5, 7)
+    print("{nums} len {nums.len}")
+    nums.remove(2)
+    var last = nums.pop()
+    print("{nums} popped {last}")
+    nums[0] = nums[1] + nums[2]
+    nums[nums.len - 1] *= 10
+    print(nums)
+
+    var sum = 0
+    for n, i in nums {
+        sum += n * i
+    }
+    print("weighted sum {sum}")
+
+    // Lists of structs, shared with functions, changed in for loops
+    spawn(stars, 4)
+    for s in stars {
+        s.y += s.x / 2
+    }
+    stars[1].name = "renamed"
+    stars.remove(0)
+    print(stars)
+    print("total y {total_y(stars)}")
+
+    // Growing past the first block, and clear / free
+    var big: []int
+    for i in 0..1000 {
+        big.add(i * i)
+    }
+    print("big: len {big.len}, big[999] = {big[999]}")
+    big.clear()
+    print("after clear: {big.len}")
+    big.add(42)
+    free(big)
+    print("after free: {big} {big.len}")
+    big.add(7)
+    print("still usable: {big}")
+
+    // Fixed arrays are values
+    var a: [4]int
+    a[2] = 5
+    var b = a
+    b[0] = 1
+    print("a {a}, b {b}, len {a.len}")
+    var row = make_row(4)
+    print("row {row}, row[2] {row[2]}")
+
+    var g: Grid
+    for y in 0..3 {
+        for x in 0..3 {
+            g.cells[y][x] = y * 3 + x
+        }
+    }
+    g.tags.add("corner")
+    print(g)
+
+    // Strings made with {...} can be kept
+    var names: []str
+    for i in 0..3 {
+        names.add("player {i + 1}")
+    }
+    var title = "Top: {names[0]} with {nums.len} points"
+    print(names)
+    print(title)
+    print("length of title: {title.len}")
+
+    // defer
+    print("result {with_defer(1)}")
+    print("result {with_defer(2)}")
+    for line in log {
+        print(line)
+    }
+
+    // A list of lists
+    var rows: [][]int
+    for r in 0..3 {
+        var row2: []int
+        for c in 0..r + 1 {
+            row2.add(c)
+        }
+        rows.add(row2)
+    }
+    print(rows)
+
+    // Runtime error: index outside the list
+    var small = [1, 2, 3]
+    print("about to go too far")
+    print(small[3])
+    print("never printed")
+}

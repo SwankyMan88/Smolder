@@ -1,0 +1,69 @@
+// Bouncing balls with gravity, using f64 and delta_time().
+// Space adds a ball. Escape quits.
+
+WIDTH :: 60
+HEIGHT :: 20
+GRAVITY :: 30.0  // rows per second, per second
+
+Ball :: struct {
+    x = 0.0
+    y = 0.0
+    vx = 0.0  // columns per second
+    vy = 0.0  // rows per second
+}
+
+var balls: []Ball
+
+add_ball :: fn() {
+    balls.add(Ball{
+        x = random_f64() * (WIDTH - 1)
+        y = 1
+        vx = (random_f64() - 0.5) * 40
+        vy = 0
+    })
+}
+
+// Move a ball by dt seconds, bouncing off the walls and floor.
+Ball.step :: fn(self: ^Ball, dt: f64) {
+    self.vy += GRAVITY * dt
+    self.x += self.vx * dt
+    self.y += self.vy * dt
+    if self.y > HEIGHT - 1 {
+        self.y = HEIGHT - 1
+        self.vy = -self.vy * 0.85  // lose a little speed each bounce
+    }
+    if self.x < 0 {
+        self.x = 0
+        self.vx = -self.vx
+    } else if self.x > WIDTH - 1 {
+        self.x = WIDTH - 1
+        self.vx = -self.vx
+    }
+}
+
+main :: fn() {
+    hide_cursor()
+    for i in 0..3 {
+        add_ball()
+    }
+    while frame(60) {
+        if key_pressed("space") {
+            add_ball()
+        }
+        var dt = delta_time()
+        clear()
+        color("bright_cyan")
+        for b in balls {
+            b.step(dt)
+            draw(int(round(b.x)), int(round(b.y)), "o")
+        }
+        color("gray")
+        for x in 0..WIDTH {
+            draw(x, HEIGHT, "=")
+        }
+        color("white")
+        draw(0, HEIGHT + 1, "{balls.len} balls, {frame_ms()} ms per frame. Space adds one, Esc quits.")
+    }
+    color("reset")
+    clear()
+}

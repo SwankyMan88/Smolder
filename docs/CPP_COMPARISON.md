@@ -1,0 +1,99 @@
+# Smolder compared with C++
+
+This page compares Smolder with C++ (C++23) and lists what C++ has that
+Smolder doesn't yet have. Each missing item was checked against the
+current compiler. It's also a list of things to build: if you want to
+work on one, open an issue first so we can agree on the syntax.
+
+**Legend:** ✅ Smolder has it · 🟡 partly · ❌ not yet · ➖ left out on purpose
+
+## What Smolder already has
+
+| C++ | Smolder | |
+|---|---|---|
+| `int`, `double`, `bool`, `std::string` | `int`, `f64`, `bool`, `str` | ✅ |
+| `struct` with default member values | `struct` with field defaults | ✅ |
+| member functions, `this` | methods with `self: ^T` or `self: T` | ✅ |
+| static member functions | `Player.new(...)` | ✅ |
+| `enum class` + `switch` | `enum` + `match`; a missing case is an error | ✅ |
+| `switch` on strings | `match` on strings | ✅ (C++ can't) |
+| `std::vector<T>` | `[]T` lists | ✅ |
+| `std::array<T, N>` | `[N]T` arrays | ✅ |
+| `new` / `delete`, raw pointers | `new(T)`, `free(p)`, `^T`, `nil` | ✅ |
+| scope-exit cleanup (RAII) | `defer` | 🟡 explicit, not automatic |
+| `constexpr` constants | `NAME :: value`, worked out while compiling | ✅ |
+| `#include` / modules | `name :: import "file"` | ✅ |
+| `std::format` / `printf` | `"{x}"` interpolation | ✅ |
+| range `for` | `for x in list`, `for i in 0..10` | ✅ |
+| `extern "C"` + DLL calls | `extern "dll" "Sym" fn(...)`, `extern struct` | ✅ |
+| `std::fstream`, `std::getline` | `read_file`, `write_file`, `read_line` | ✅ |
+| bounds-checked access (`.at()`) | every index is checked | ✅ always on |
+
+## What's missing
+
+### Language
+
+| C++ feature | In Smolder | Notes |
+|---|---|---|
+| Bitwise operators `& \| ^ ~ << >>` | ❌ | Needed for flags, hashing, graphics. Small job. |
+| Small integer types in normal code (`uint8_t`, `int32_t`, `float`) | 🟡 | `u8`, `i32`, `f32` and friends only work in `extern` code. |
+| Multiple return values (`std::tuple`, structured bindings) | 🟡 | Syntax is designed (`var x, y = f()`), not built yet. |
+| `if` / `match` as an expression (`?:`) | ❌ | `var x = if a { 1 } else { 2 }` |
+| Function pointers | ❌ | `var f = my_fn` isn't allowed yet. |
+| Lambdas and closures | ❌ | `fn(x: int) { x * 2 }` as a value. |
+| Templates / generics | ❌ | Biggest gap. Lists are generic, user code can't be. |
+| Function overloading | ➖ | One name, one function: easier to read and to search. |
+| Operator overloading | ❌ | Handy for `Vec2 + Vec2` in games. |
+| Classes with inheritance, `virtual` | ➖ | Planned instead: interfaces or tagged unions. |
+| `union` / `std::variant` | ❌ | Enums with data (`Shape.Circle(r)`) would cover this. |
+| Address-of a variable (`&x`) | ❌ | Pointers only come from `new` for now. |
+| References (`T&`) | 🟡 | Lists are shared; `self: ^T` methods change the value. |
+| `const` variables and parameters | ❌ | Only compile-time `::` constants. |
+| Exceptions (`try` / `throw`) | ➖ | Plan: return an error value instead. |
+| `goto`, labeled `break` | ❌ | Labeled `break` would be useful in nested loops. |
+| `static_assert`, compile-time functions | 🟡 | Constants are worked out at compile time; functions aren't run there. |
+| Namespaces | 🟡 | Each import is its own namespace (`mathx.add`). |
+| Ordering strings with `<` | ❌ | `==` and `!=` work. |
+| Character type `char` | 🟡 | `'a'` is an int; `char(97)` makes a string. |
+| Inline assembly | ❌ | |
+| Attributes (`[[nodiscard]]`, etc.) | ❌ | |
+
+### Standard library
+
+| C++ | In Smolder | Notes |
+|---|---|---|
+| `std::unordered_map`, `std::map` | ❌ | A hash map is the most wanted library type. |
+| `std::sort`, `std::find`, `<algorithm>` | ❌ | `sort` for lists of ints, f64s and strings would cover most uses. |
+| `std::set` | ❌ | |
+| `std::thread`, atomics, mutexes | ❌ | |
+| `std::chrono` dates and times | 🟡 | `time_ms()`, `delta_time()` only. |
+| `<filesystem>`: folders, listing files | 🟡 | Single files only. |
+| `<random>` with seeds | 🟡 | `random`, `random_f64`; no way to set the seed. |
+| Command-line arguments (`argc`, `argv`) | ❌ | |
+| Environment variables, running other programs | ❌ | |
+| Networking | ➖ | Not in C++ either; reachable through DLLs. |
+| `std::string_view` | ✅ | `slice` makes no copy. |
+
+### Tools and platforms
+
+| C++ | In Smolder | Notes |
+|---|---|---|
+| Optimizer (`-O2`) | ❌ | Biggest speed win left; see [DESIGN.md](../DESIGN.md). |
+| Debugger support (PDB / DWARF) | ❌ | Run-time errors already name the line. |
+| Linux and macOS | ❌ | Needs an ELF / Mach-O writer and new system calls. |
+| ARM64 | ❌ | |
+| Separate compilation, `.lib` / `.dll` output | ❌ | Whole programs compile so fast this matters less. |
+| Package manager | ❌ | |
+| Formatter, language server | 🟡 | VS Code colors, snippets, problems and profiler; no completion yet. |
+
+## Suggested order
+
+1. Bitwise operators, `f32` / small ints in normal code, `if` as an
+   expression: small, widely useful.
+2. Multiple return values (already designed).
+3. Hash map and `sort` in the built-in library.
+4. Function pointers, then closures.
+5. Enums with data (tagged unions).
+6. Generics.
+7. Command-line arguments, folders, threads.
+8. The optimizer, then Linux.

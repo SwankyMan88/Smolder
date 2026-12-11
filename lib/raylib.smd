@@ -1,0 +1,228 @@
+// raylib 6.2 for Smolder: a window, drawing, textures, sound and input.
+// raylib is by Ramon Santamaria and others, zlib license (www.raylib.com).
+//
+// Use it with:   rl :: import "raylib"
+// Then:          rl.init_window(800, 450, "My game"), rl.draw_circle(...), ...
+//
+// raylib.dll sits next to this file. Smolder copies it next to your .exe
+// when you build, so the game finds it.
+//
+// Names are raylib's, in Smolder style: DrawCircle is draw_circle.
+
+// ---- types (laid out exactly as raylib's C structs) ----
+
+Color :: extern struct {
+    r: u8
+    g: u8
+    b: u8
+    a: u8 = 255
+}
+
+Vector2 :: extern struct {
+    x: f32
+    y: f32
+}
+
+Rectangle :: extern struct {
+    x: f32
+    y: f32
+    width: f32
+    height: f32
+}
+
+Texture :: extern struct {
+    id: u32
+    width: i32
+    height: i32
+    mipmaps: i32
+    format: i32
+}
+
+Camera2D :: extern struct {
+    offset: Vector2
+    target: Vector2
+    rotation: f32
+    zoom: f32 = 1
+}
+
+AudioStream :: extern struct {
+    buffer: u64     // pointers used by raylib only
+    processor: u64
+    sample_rate: u32
+    sample_size: u32
+    channels: u32
+}
+
+Sound :: extern struct {
+    stream: AudioStream
+    frame_count: u32
+}
+
+Music :: extern struct {
+    stream: AudioStream
+    frame_count: u32
+    looping: bool
+    ctx_type: i32
+    ctx_data: u64
+}
+
+// ---- making values ----
+
+rgb :: fn(r: int, g: int, b: int) { Color{ r = r, g = g, b = b } }
+rgba :: fn(r: int, g: int, b: int, a: int) { Color{ r = r, g = g, b = b, a = a } }
+vec2 :: fn(x: f64, y: f64) { Vector2{ x = x, y = y } }
+rect :: fn(x: f64, y: f64, width: f64, height: f64) {
+    Rectangle{ x = x, y = y, width = width, height = height }
+}
+
+// ---- colors ----
+
+var LIGHTGRAY = rgb(200, 200, 200)
+var GRAY = rgb(130, 130, 130)
+var DARKGRAY = rgb(80, 80, 80)
+var YELLOW = rgb(253, 249, 0)
+var GOLD = rgb(255, 203, 0)
+var ORANGE = rgb(255, 161, 0)
+var PINK = rgb(255, 109, 194)
+var RED = rgb(230, 41, 55)
+var MAROON = rgb(190, 33, 55)
+var GREEN = rgb(0, 228, 48)
+var LIME = rgb(0, 158, 47)
+var DARKGREEN = rgb(0, 117, 44)
+var SKYBLUE = rgb(102, 191, 255)
+var BLUE = rgb(0, 121, 241)
+var DARKBLUE = rgb(0, 82, 172)
+var PURPLE = rgb(200, 122, 255)
+var VIOLET = rgb(135, 60, 190)
+var BEIGE = rgb(211, 176, 131)
+var BROWN = rgb(127, 106, 79)
+var WHITE = rgb(255, 255, 255)
+var BLACK = rgb(0, 0, 0)
+var MAGENTA = rgb(255, 0, 255)
+var RAYWHITE = rgb(245, 245, 245)
+var BLANK = rgba(0, 0, 0, 0)
+
+// ---- keys and mouse buttons ----
+
+KEY_SPACE :: 32
+KEY_ESCAPE :: 256
+KEY_ENTER :: 257
+KEY_TAB :: 258
+KEY_BACKSPACE :: 259
+KEY_RIGHT :: 262
+KEY_LEFT :: 263
+KEY_DOWN :: 264
+KEY_UP :: 265
+KEY_F1 :: 290
+KEY_LEFT_SHIFT :: 340
+KEY_LEFT_CONTROL :: 341
+// Letters and digits are their characters: 'A' to 'Z', '0' to '9'.
+KEY_A :: 'A'
+KEY_D :: 'D'
+KEY_S :: 'S'
+KEY_W :: 'W'
+
+MOUSE_LEFT :: 0
+MOUSE_RIGHT :: 1
+MOUSE_MIDDLE :: 2
+
+LOG_ALL :: 0
+LOG_INFO :: 3
+LOG_WARNING :: 4
+LOG_ERROR :: 5
+LOG_NONE :: 7
+
+// ---- window ----
+
+init_window :: extern "raylib.dll" "InitWindow" fn(width: i32, height: i32, title: str)
+close_window :: extern "raylib.dll" "CloseWindow" fn()
+window_should_close :: extern "raylib.dll" "WindowShouldClose" fn() -> bool
+is_window_ready :: extern "raylib.dll" "IsWindowReady" fn() -> bool
+set_window_title :: extern "raylib.dll" "SetWindowTitle" fn(title: str)
+toggle_fullscreen :: extern "raylib.dll" "ToggleFullscreen" fn()
+get_screen_width :: extern "raylib.dll" "GetScreenWidth" fn() -> i32
+get_screen_height :: extern "raylib.dll" "GetScreenHeight" fn() -> i32
+set_trace_log_level :: extern "raylib.dll" "SetTraceLogLevel" fn(level: i32)
+
+// ---- timing ----
+
+set_target_fps :: extern "raylib.dll" "SetTargetFPS" fn(fps: i32)
+get_frame_time :: extern "raylib.dll" "GetFrameTime" fn() -> f32
+get_time :: extern "raylib.dll" "GetTime" fn() -> f64
+get_fps :: extern "raylib.dll" "GetFPS" fn() -> i32
+get_random_value :: extern "raylib.dll" "GetRandomValue" fn(min: i32, max: i32) -> i32
+
+// ---- drawing ----
+
+begin_drawing :: extern "raylib.dll" "BeginDrawing" fn()
+end_drawing :: extern "raylib.dll" "EndDrawing" fn()
+clear_background :: extern "raylib.dll" "ClearBackground" fn(color: Color)
+begin_mode_2d :: extern "raylib.dll" "BeginMode2D" fn(camera: Camera2D)
+end_mode_2d :: extern "raylib.dll" "EndMode2D" fn()
+
+draw_pixel :: extern "raylib.dll" "DrawPixel" fn(x: i32, y: i32, color: Color)
+draw_line :: extern "raylib.dll" "DrawLine" fn(x1: i32, y1: i32, x2: i32, y2: i32, color: Color)
+draw_line_ex :: extern "raylib.dll" "DrawLineEx" fn(from: Vector2, to: Vector2, thick: f32, color: Color)
+draw_circle :: extern "raylib.dll" "DrawCircle" fn(x: i32, y: i32, radius: f32, color: Color)
+draw_circle_v :: extern "raylib.dll" "DrawCircleV" fn(center: Vector2, radius: f32, color: Color)
+draw_circle_lines :: extern "raylib.dll" "DrawCircleLines" fn(x: i32, y: i32, radius: f32, color: Color)
+draw_rectangle :: extern "raylib.dll" "DrawRectangle" fn(x: i32, y: i32, width: i32, height: i32, color: Color)
+draw_rectangle_rec :: extern "raylib.dll" "DrawRectangleRec" fn(r: Rectangle, color: Color)
+draw_rectangle_lines :: extern "raylib.dll" "DrawRectangleLines" fn(x: i32, y: i32, width: i32, height: i32, color: Color)
+draw_rectangle_lines_ex :: extern "raylib.dll" "DrawRectangleLinesEx" fn(r: Rectangle, thick: f32, color: Color)
+draw_triangle :: extern "raylib.dll" "DrawTriangle" fn(a: Vector2, b: Vector2, c: Vector2, color: Color)
+
+draw_text :: extern "raylib.dll" "DrawText" fn(text: str, x: i32, y: i32, size: i32, color: Color)
+measure_text :: extern "raylib.dll" "MeasureText" fn(text: str, size: i32) -> i32
+draw_fps :: extern "raylib.dll" "DrawFPS" fn(x: i32, y: i32)
+
+fade :: extern "raylib.dll" "Fade" fn(color: Color, alpha: f32) -> Color
+color_from_hsv :: extern "raylib.dll" "ColorFromHSV" fn(hue: f32, saturation: f32, value: f32) -> Color
+
+// ---- textures (images) ----
+
+load_texture :: extern "raylib.dll" "LoadTexture" fn(file: str) -> Texture
+unload_texture :: extern "raylib.dll" "UnloadTexture" fn(t: Texture)
+draw_texture :: extern "raylib.dll" "DrawTexture" fn(t: Texture, x: i32, y: i32, tint: Color)
+draw_texture_ex :: extern "raylib.dll" "DrawTextureEx" fn(t: Texture, pos: Vector2, rotation: f32, scale: f32, tint: Color)
+draw_texture_rec :: extern "raylib.dll" "DrawTextureRec" fn(t: Texture, source: Rectangle, pos: Vector2, tint: Color)
+draw_texture_pro :: extern "raylib.dll" "DrawTexturePro" fn(t: Texture, source: Rectangle, dest: Rectangle, origin: Vector2, rotation: f32, tint: Color)
+
+// ---- input ----
+
+is_key_down :: extern "raylib.dll" "IsKeyDown" fn(key: i32) -> bool
+is_key_pressed :: extern "raylib.dll" "IsKeyPressed" fn(key: i32) -> bool
+is_key_released :: extern "raylib.dll" "IsKeyReleased" fn(key: i32) -> bool
+get_char_pressed :: extern "raylib.dll" "GetCharPressed" fn() -> i32
+get_mouse_x :: extern "raylib.dll" "GetMouseX" fn() -> i32
+get_mouse_y :: extern "raylib.dll" "GetMouseY" fn() -> i32
+get_mouse_position :: extern "raylib.dll" "GetMousePosition" fn() -> Vector2
+get_mouse_wheel_move :: extern "raylib.dll" "GetMouseWheelMove" fn() -> f32
+is_mouse_button_down :: extern "raylib.dll" "IsMouseButtonDown" fn(button: i32) -> bool
+is_mouse_button_pressed :: extern "raylib.dll" "IsMouseButtonPressed" fn(button: i32) -> bool
+is_mouse_button_released :: extern "raylib.dll" "IsMouseButtonReleased" fn(button: i32) -> bool
+
+// ---- collisions ----
+
+check_collision_recs :: extern "raylib.dll" "CheckCollisionRecs" fn(a: Rectangle, b: Rectangle) -> bool
+check_collision_circles :: extern "raylib.dll" "CheckCollisionCircles" fn(c1: Vector2, r1: f32, c2: Vector2, r2: f32) -> bool
+check_collision_point_rec :: extern "raylib.dll" "CheckCollisionPointRec" fn(point: Vector2, r: Rectangle) -> bool
+
+// ---- sound ----
+
+init_audio_device :: extern "raylib.dll" "InitAudioDevice" fn()
+close_audio_device :: extern "raylib.dll" "CloseAudioDevice" fn()
+set_master_volume :: extern "raylib.dll" "SetMasterVolume" fn(volume: f32)
+load_sound :: extern "raylib.dll" "LoadSound" fn(file: str) -> Sound
+unload_sound :: extern "raylib.dll" "UnloadSound" fn(s: Sound)
+play_sound :: extern "raylib.dll" "PlaySound" fn(s: Sound)
+stop_sound :: extern "raylib.dll" "StopSound" fn(s: Sound)
+is_sound_playing :: extern "raylib.dll" "IsSoundPlaying" fn(s: Sound) -> bool
+set_sound_volume :: extern "raylib.dll" "SetSoundVolume" fn(s: Sound, volume: f32)
+load_music :: extern "raylib.dll" "LoadMusicStream" fn(file: str) -> Music
+unload_music :: extern "raylib.dll" "UnloadMusicStream" fn(m: Music)
+play_music :: extern "raylib.dll" "PlayMusicStream" fn(m: Music)
+update_music :: extern "raylib.dll" "UpdateMusicStream" fn(m: Music)
+stop_music :: extern "raylib.dll" "StopMusicStream" fn(m: Music)
+set_music_volume :: extern "raylib.dll" "SetMusicVolume" fn(m: Music, volume: f32)
+is_music_playing :: extern "raylib.dll" "IsMusicStreamPlaying" fn(m: Music) -> bool

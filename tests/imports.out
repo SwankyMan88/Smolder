@@ -1,0 +1,6 @@
+area 12, perimeter 14
+Rect{w = 5, h = 5}
+square 49, cube 8, made 5
+kind Wide Tall
+made is now 101, start 13, PI-ish 3.141593
+exit 0

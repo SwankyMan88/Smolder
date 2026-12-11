@@ -1,0 +1,169 @@
+{
+    "name": "smolder",
+    "displayName": "Smolder",
+    "description": "Syntax colors, snippets, run button and profiler for the Smolder language.",
+    "version": "0.8.0",
+    "publisher": "smolder-lang",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.60.0"
+    },
+    "categories": [
+        "Programming Languages"
+    ],
+    "icon": "icons/smolder.png",
+    "main": "./extension.js",
+    "activationEvents": [
+        "onLanguage:smolder"
+    ],
+    "contributes": {
+        "languages": [
+            {
+                "id": "smolder",
+                "aliases": [
+                    "Smolder",
+                    "smolder"
+                ],
+                "extensions": [
+                    ".smd"
+                ],
+                "configuration": "./language-configuration.json",
+                "icon": {
+                    "light": "./icons/smolder.svg",
+                    "dark": "./icons/smolder.svg"
+                }
+            }
+        ],
+        "grammars": [
+            {
+                "language": "smolder",
+                "scopeName": "source.smolder",
+                "path": "./syntaxes/smolder.tmLanguage.json"
+            }
+        ],
+        "snippets": [
+            {
+                "language": "smolder",
+                "path": "./snippets.json"
+            }
+        ],
+        "commands": [
+            {
+                "command": "smolder.run",
+                "title": "Smolder: Run File",
+                "icon": "$(play)"
+            },
+            {
+                "command": "smolder.build",
+                "title": "Smolder: Build .exe",
+                "icon": "$(tools)"
+            },
+            {
+                "command": "smolder.profile",
+                "title": "Smolder: Profile (time every function)",
+                "icon": "$(pulse)"
+            },
+            {
+                "command": "smolder.clearProfile",
+                "title": "Smolder: Clear Profile"
+            }
+        ],
+        "menus": {
+            "editor/title/run": [
+                {
+                    "command": "smolder.run",
+                    "when": "resourceLangId == smolder",
+                    "group": "navigation@0"
+                },
+                {
+                    "command": "smolder.build",
+                    "when": "resourceLangId == smolder",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "smolder.profile",
+                    "when": "resourceLangId == smolder",
+                    "group": "navigation@2"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "smolder.run",
+                    "when": "editorLangId == smolder"
+                },
+                {
+                    "command": "smolder.build",
+                    "when": "editorLangId == smolder"
+                },
+                {
+                    "command": "smolder.profile",
+                    "when": "editorLangId == smolder"
+                },
+                {
+                    "command": "smolder.clearProfile"
+                }
+            ]
+        },
+        "keybindings": [
+            {
+                "command": "smolder.run",
+                "key": "f5",
+                "when": "editorLangId == smolder && !inDebugMode"
+            },
+            {
+                "command": "smolder.build",
+                "key": "ctrl+shift+b",
+                "when": "editorLangId == smolder"
+            },
+            {
+                "command": "smolder.profile",
+                "key": "ctrl+f5",
+                "when": "editorLangId == smolder"
+            }
+        ],
+        "configuration": {
+            "title": "Smolder",
+            "properties": {
+                "smolder.compilerPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Full path to smolder.exe. If empty, the extension looks for smolder.exe in the file's folder and the folders above it, then in the workspace folders, then on PATH."
+                }
+            }
+        },
+        "taskDefinitions": [
+            {
+                "type": "smolder",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "description": "run or build"
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "the .smd file"
+                    }
+                }
+            }
+        ],
+        "problemMatchers": [
+            {
+                "name": "smolder",
+                "owner": "smolder",
+                "source": "smolder",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*):(\\d+):(\\d+): (error): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        ]
+    }
+}

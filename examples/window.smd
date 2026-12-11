@@ -1,0 +1,92 @@
+// Catch the falling stars, in a real window (raylib).
+// Arrow keys or A/D move the paddle. Escape or the close button quits.
+
+rl :: import "raylib"
+
+WIDTH :: 800
+HEIGHT :: 450
+PADDLE_W :: 100.0
+
+Star :: struct {
+    x = 0.0
+    y = 0.0
+    speed = 0.0  // pixels per second
+    size = 0.0
+}
+
+var stars: []Star
+var paddle = 400.0
+var score = 0
+var missed = 0
+
+new_star :: fn() {
+    Star{
+        x = f64(rl.get_random_value(20, WIDTH - 20))
+        y = -20
+        speed = f64(rl.get_random_value(120, 260))
+        size = f64(rl.get_random_value(6, 12))
+    }
+}
+
+update :: fn(dt: f64) {
+    if rl.is_key_down(rl.KEY_LEFT) || rl.is_key_down(rl.KEY_A) {
+        paddle -= 420 * dt
+    }
+    if rl.is_key_down(rl.KEY_RIGHT) || rl.is_key_down(rl.KEY_D) {
+        paddle += 420 * dt
+    }
+    if paddle < PADDLE_W / 2 {
+        paddle = PADDLE_W / 2
+    }
+    if paddle > WIDTH - PADDLE_W / 2 {
+        paddle = WIDTH - PADDLE_W / 2
+    }
+
+    while stars.len < 3 + score / 5 {
+        stars.add(new_star())
+    }
+    var i = 0
+    while i < stars.len {
+        var s = stars[i]
+        s.y += s.speed * dt
+        var caught = s.y > HEIGHT - 40 && s.y < HEIGHT - 20 &&
+                     s.x > paddle - PADDLE_W / 2 && s.x < paddle + PADDLE_W / 2
+        if caught || s.y > HEIGHT + 20 {
+            if caught {
+                score += 1
+            } else {
+                missed += 1
+            }
+            stars.remove(i)
+            continue
+        }
+        stars[i] = s
+        i += 1
+    }
+}
+
+render :: fn() {
+    rl.begin_drawing()
+    rl.clear_background(rl.rgb(20, 24, 40))
+    for s in stars {
+        rl.draw_circle(int(s.x), int(s.y), s.size, rl.GOLD)
+        rl.draw_circle(int(s.x), int(s.y), s.size / 2, rl.YELLOW)
+    }
+    var paddle_rect = rl.rect(paddle - PADDLE_W / 2, HEIGHT - 30, PADDLE_W, 12)
+    rl.draw_rectangle_rec(paddle_rect, rl.SKYBLUE)
+    rl.draw_text("Score {score}   Missed {missed}", 16, 14, 24, rl.RAYWHITE)
+    rl.draw_fps(WIDTH - 90, 14)
+    rl.end_drawing()
+}
+
+main :: fn() {
+    rl.set_trace_log_level(rl.LOG_WARNING)
+    rl.init_window(WIDTH, HEIGHT, "Smolder: catch the stars")
+    rl.set_target_fps(60)
+    while !rl.window_should_close() {
+        update(rl.get_frame_time())
+        render()
+    }
+    rl.close_window()
+    print("Score: {score}, missed: {missed}")
+}

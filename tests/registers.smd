@@ -1,0 +1,128 @@
+// Values that live in CPU registers must survive calls, loops,
+// recursion and defer. Checked against the compiler from before
+// registers.
+
+Point :: struct {
+    x = 0
+    y = 0
+}
+
+var calls = 0
+
+// Many parameters and locals: more than there are registers.
+mix :: fn(a: int, b: int, c: int, d: int, e: int, f: int, g: int) {
+    calls += 1
+    var h = a + b
+    var i = c * d
+    var j = e - f
+    var k = g * 2
+    var l = h + i + j + k
+    var m = l * 3 - a
+    var n = m / 2 + b
+    h + i + j + k + l + m + n
+}
+
+// Recursion: each call has its own a and b.
+ack :: fn(m: int, n: int) -> int {
+    if m == 0 {
+        return n + 1
+    }
+    if n == 0 {
+        return ack(m - 1, 1)
+    }
+    ack(m - 1, ack(m, n - 1))
+}
+
+// Parameters changed inside the function.
+gcd :: fn(a: int, b: int) {
+    while b != 0 {
+        var t = b
+        b = a % b
+        a = t
+    }
+    a
+}
+
+Point.walk :: fn(self: ^Point, steps: int) {
+    for i in 0..steps {
+        self.x += i
+        if i % 2 == 0 {
+            continue
+        }
+        self.y -= 1
+        if self.y < -3 {
+            break
+        }
+    }
+}
+
+fill :: fn(list: []int, n: int) {
+    for i in 0..n {
+        list.add(i * i)
+    }
+}
+
+log_value :: fn(v: int) {
+    print("  deferred sees {v}")
+}
+
+with_defer :: fn(n: int) {
+    var total = 0
+    defer log_value(total)  // total is read when the defer runs
+    for i in 0..n {
+        total += i
+    }
+    total * 2
+}
+
+main :: fn() {
+    print("mix {mix(1, 2, 3, 4, 5, 6, 7)} {mix(-1, 9, 0, 3, 3, 8, -2)}")
+    print("ack(2, 3) = {ack(2, 3)}, ack(3, 3) = {ack(3, 3)}")
+    print("gcd {gcd(1071, 462)} {gcd(17, 5)}")
+
+    // a value kept across calls that use the same registers
+    var keep = 1000
+    var sum = 0
+    for i in 0..50 {
+        sum += mix(i, keep, 2, 3, 4, 5, 6) % 97
+        keep -= 1
+    }
+    print("sum {sum}, keep {keep}, calls {calls}")
+
+    var p = Point{ x = 5 }
+    p.walk(10)
+    print("walked {p}")
+
+    var nums: []int
+    fill(nums, 6)
+    var total = 0
+    for v, i in nums {
+        total += v * i
+    }
+    print("nums {nums}, total {total}")
+
+    print("with_defer {with_defer(5)}")
+
+    // nested loops and a match on a register variable
+    var hits = 0
+    for a in 0..20 {
+        for b in a..20 {
+            var c = a * b
+            match c % 4 {
+                0 => hits += 1
+                1, 3 => hits += 2
+                else => hits -= 1
+            }
+        }
+    }
+    print("hits {hits}")
+
+    // f64 in registers
+    var x = 1.0
+    var y = 0.0
+    for i in 0..10 {
+        y += x / 2.0
+        x *= 1.5
+    }
+    print("x {x}, y {y}")
+}

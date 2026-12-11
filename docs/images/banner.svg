@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 260" width="900" height="260">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b1712"/>
+      <stop offset="1" stop-color="#2d1a0e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.55" r="0.45">
+      <stop offset="0" stop-color="#ff8a00" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ff8a00" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="g0" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFB300"/><stop offset="1" stop-color="#E64A19"/>
+    </linearGradient>
+    <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF59D"/><stop offset="1" stop-color="#FFCA28"/>
+    </linearGradient>
+  </defs>
+  <rect width="900" height="260" rx="18" fill="url(#bg)"/>
+  <rect width="900" height="260" rx="18" fill="url(#glow)"/>
+  <g transform="translate(70 38) scale(0.72)">
+    <path d="M128 12 C150 66 214 98 210 166 C206 222 168 246 128 246 C88 246 50 222 46 166 C43 124 70 96 92 70 C94 104 106 120 120 124 C108 86 112 46 128 12 Z" fill="url(#g0)"/>
+    <path d="M130 108 C150 146 178 168 172 202 C168 230 150 240 128 240 C106 240 88 230 86 202 C84 172 112 150 130 108 Z" fill="url(#g1)"/>
+  </g>
+  <text x="290" y="125" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="700" fill="#fff4e6">Smolder</text>
+  <text x="294" y="168" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#f5c58a">A small, fast programming language for Windows</text>
+  <text x="294" y="208" font-family="Consolas, Menlo, monospace" font-size="18" fill="#bfa58a">1 KB hello world  ·  no linker  ·  one C++ file</text>
+</svg>

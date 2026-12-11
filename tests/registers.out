@@ -1,0 +1,11 @@
+mix 182 4
+ack(2, 3) = 9, ack(3, 3) = 61
+gcd 21 1
+sum 2254, keep 950, calls 52
+walked Point{x = 33, y = -4}
+nums [0, 1, 4, 9, 16, 25], total 225
+  deferred sees 10
+with_defer 20
+hits 165
+x 57.665039, y 56.665039
+exit 0

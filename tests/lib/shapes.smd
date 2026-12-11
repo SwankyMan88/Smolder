@@ -1,0 +1,38 @@
+// Shapes, used by tests/imports.smd.
+
+mathx :: import "mathx"   // next to this file
+
+SIDES :: 4
+
+Kind :: enum { Square, Tall, Wide }
+
+Rect :: struct {
+    w = 1
+    h = 1
+}
+
+var made = mathx.square(2)  // set up before the importing file's globals
+
+Rect.area :: fn(self: Rect) { self.w * self.h }
+
+perimeter :: fn(r: Rect) { _double(r.w + r.h) }
+
+unit :: fn(n: int) -> Rect {
+    count_up()
+    Rect{ w = n, h = n }
+}
+
+kind_of :: fn(r: Rect) -> Kind {
+    if r.w == r.h {
+        return .Square
+    }
+    if r.h > r.w {
+        return .Tall
+    }
+    .Wide
+}
+
+count_up :: fn() { made += 1 }
+
+// Private to this file.
+_double :: fn(n: int) { n * 2 }

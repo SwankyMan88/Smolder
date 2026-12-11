@@ -1,0 +1,68 @@
+// A tour of what Smolder can do so far.
+
+MAX_HP :: 100
+NAME :: "Colin"
+HALF :: MAX_HP / 2
+
+add :: fn(a: int, b: int) { a + b }
+
+// Calls itself, so the return type is written.
+fib :: fn(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+greet :: fn(who: str, times: int) {
+    for i in 0..times {
+        print("Hello, {who}! ({i + 1}/{times})")
+    }
+}
+
+fizzbuzz :: fn(n: int) {
+    for i in 1..=n {
+        if i % 15 == 0 {
+            print("FizzBuzz")
+        } else if i % 3 == 0 {
+            print("Fizz")
+        } else if i % 5 == 0 {
+            print("Buzz")
+        } else {
+            print(i)
+        }
+    }
+}
+
+main :: fn() {
+    greet(NAME, 2)
+
+    var hp = MAX_HP
+    var alive = true
+    while alive {
+        hp -= 30
+        if hp <= 0 {
+            hp = 0
+            alive = false
+        }
+        print("HP: {hp}/{MAX_HP}  low: {hp < HALF}")
+    }
+
+    print("2 + 3 = {add(2, 3)}")
+    print("fib(20) = {fib(20)}")
+    print("-7 / 2 = {-7 / 2}, -7 % 2 = {-7 % 2}")
+
+    var total = 0
+    for i in 0..100 {
+        if i % 2 == 1 {
+            continue
+        }
+        if i > 10 {
+            break
+        }
+        total += i
+    }
+    print("sum of even numbers up to 10: {total}")
+
+    fizzbuzz(15)
+}

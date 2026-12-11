@@ -1,0 +1,285 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Smolder",
+    "scopeName": "source.smolder",
+    "patterns": [
+        {
+            "include": "#comments"
+        },
+        {
+            "include": "#strings"
+        },
+        {
+            "include": "#chars"
+        },
+        {
+            "include": "#declarations"
+        },
+        {
+            "include": "#keywords"
+        },
+        {
+            "include": "#type-uses"
+        },
+        {
+            "include": "#types"
+        },
+        {
+            "include": "#members"
+        },
+        {
+            "include": "#constants"
+        },
+        {
+            "include": "#numbers"
+        },
+        {
+            "include": "#calls"
+        },
+        {
+            "include": "#operators"
+        }
+    ],
+    "repository": {
+        "comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.double-slash.smolder",
+                    "match": "//.*$"
+                },
+                {
+                    "name": "comment.block.smolder",
+                    "begin": "/\\*",
+                    "end": "\\*/"
+                }
+            ]
+        },
+        "strings": {
+            "name": "string.quoted.double.smolder",
+            "begin": "\"",
+            "end": "\"",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.smolder",
+                    "match": "\\\\[ntr0e\\\\\"]"
+                },
+                {
+                    "name": "constant.character.escape.smolder",
+                    "match": "\\{\\{|\\}\\}"
+                },
+                {
+                    "name": "meta.interpolation.smolder",
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "punctuation.section.interpolation.begin.smolder"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.section.interpolation.end.smolder"
+                        }
+                    },
+                    "contentName": "source.smolder",
+                    "patterns": [
+                        {
+                            "include": "$self"
+                        }
+                    ]
+                }
+            ]
+        },
+        "declarations": {
+            "comment": "name :: fn, Name :: struct / enum, NAME :: value",
+            "patterns": [
+                {
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?:\\.([A-Za-z_][A-Za-z0-9_]*))?\\s*(::)\\s*(fn)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.function.smolder"
+                        },
+                        "2": {
+                            "name": "entity.name.function.smolder"
+                        },
+                        "3": {
+                            "name": "keyword.operator.declaration.smolder"
+                        },
+                        "4": {
+                            "name": "keyword.declaration.function.smolder"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(struct|enum)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "entity.name.type.smolder"
+                        },
+                        "2": {
+                            "name": "keyword.operator.declaration.smolder"
+                        },
+                        "3": {
+                            "name": "keyword.declaration.type.smolder"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)",
+                    "captures": {
+                        "1": {
+                            "name": "variable.other.constant.smolder"
+                        },
+                        "2": {
+                            "name": "keyword.operator.declaration.smolder"
+                        }
+                    }
+                }
+            ]
+        },
+        "keywords": {
+            "comment": "Add new keywords to the lists below.",
+            "patterns": [
+                {
+                    "name": "keyword.control.smolder",
+                    "match": "\\b(if|else|while|for|in|return|break|continue|match|defer)\\b"
+                },
+                {
+                    "name": "keyword.declaration.smolder",
+                    "match": "\\b(fn|var|struct|enum|import|extern)\\b"
+                }
+            ]
+        },
+        "type-uses": {
+            "comment": "Types after ':' or '->', and Name{ struct literals",
+            "patterns": [
+                {
+                    "match": "(?:(?<!:)(:)(?!:)|(->))\\s*(\\^)?\\s*([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": {
+                            "name": "punctuation.separator.type.smolder"
+                        },
+                        "2": {
+                            "name": "keyword.operator.arrow.smolder"
+                        },
+                        "3": {
+                            "name": "keyword.operator.pointer.smolder"
+                        },
+                        "4": {
+                            "patterns": [
+                                {
+                                    "include": "#types"
+                                },
+                                {
+                                    "match": ".+",
+                                    "name": "entity.name.type.smolder"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "entity.name.type.smolder",
+                    "match": "\\b[A-Z][A-Za-z0-9_]*(?=\\s*\\{)"
+                }
+            ]
+        },
+        "members": {
+            "comment": "self, and enum members like .Idle or State.Idle",
+            "patterns": [
+                {
+                    "name": "variable.language.self.smolder",
+                    "match": "\\bself\\b"
+                },
+                {
+                    "match": "\\.([A-Z][A-Za-z0-9_]*)\\b(?!\\s*\\()",
+                    "captures": {
+                        "1": {
+                            "name": "variable.other.enummember.smolder"
+                        }
+                    }
+                }
+            ]
+        },
+        "types": {
+            "comment": "Add new built-in types to this list.",
+            "name": "support.type.primitive.smolder",
+            "match": "\\b(int|bool|str|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64)\\b"
+        },
+        "constants": {
+            "patterns": [
+                {
+                    "name": "constant.language.smolder",
+                    "match": "\\b(true|false|nil)\\b"
+                },
+                {
+                    "comment": "ALL_CAPS names are constants by convention",
+                    "name": "variable.other.constant.smolder",
+                    "match": "\\b[A-Z][A-Z0-9_]*\\b"
+                }
+            ]
+        },
+        "numbers": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.hex.smolder",
+                    "match": "\\b0[xX][0-9A-Fa-f_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.float.smolder",
+                    "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)\\b"
+                },
+                {
+                    "name": "constant.numeric.integer.smolder",
+                    "match": "\\b[0-9][0-9_]*\\b"
+                }
+            ]
+        },
+        "calls": {
+            "comment": "Add new built-in functions to the first list.",
+            "patterns": [
+                {
+                    "name": "support.function.builtin.smolder",
+                    "match": "\\b(print|write|draw|color|background|key_down|key_pressed|exit|free|new|char|read_line|input_ended|read_file|write_file|append_file|file_exists|delete_file|sqrt|floor|ceil|abs|min|max|clamp|round|sin|cos|random_f64|delta_time|frame|frame_ms|frame_count|time_ms|sleep|random|clear|cursor|hide_cursor|show_cursor)(?=\\s*\\()"
+                },
+                {
+                    "name": "entity.name.function.call.smolder",
+                    "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+                }
+            ]
+        },
+        "operators": {
+            "patterns": [
+                {
+                    "name": "keyword.operator.range.smolder",
+                    "match": "\\.\\.=?"
+                },
+                {
+                    "name": "keyword.operator.arrow.smolder",
+                    "match": "->|=>"
+                },
+                {
+                    "name": "keyword.operator.comparison.smolder",
+                    "match": "==|!=|<=|>=|<|>"
+                },
+                {
+                    "name": "keyword.operator.logical.smolder",
+                    "match": "&&|\\|\\||!"
+                },
+                {
+                    "name": "keyword.operator.assignment.smolder",
+                    "match": "[-+*/]?="
+                },
+                {
+                    "name": "keyword.operator.arithmetic.smolder",
+                    "match": "[-+*/%^]"
+                }
+            ]
+        },
+        "chars": {
+            "comment": "'a': the number of a character",
+            "name": "constant.character.smolder",
+            "match": "'([^'\\]|\\[ntr0e\\'])'"
+        }
+    }
+}

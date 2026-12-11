@@ -1,0 +1,88 @@
+// Conditions, loops, and the shortcuts the code generator takes.
+
+LIMIT :: 5
+
+check :: fn(a: int, b: int) {
+    print("{a} {b}: {a < b} {a <= b} {a > b} {a >= b} {a == b} {a != b}")
+}
+
+both :: fn(x: bool, y: bool) {
+    print("{x} {y}: and={x && y} or={x || y} not={!x}")
+    if x && y {
+        print("  both")
+    }
+    if x || y {
+        print("  either")
+    }
+    if !(x || y) {
+        print("  neither")
+    }
+    if !x && (y || false) {
+        print("  only y")
+    }
+}
+
+// Logs each call, to check that && and || skip the right side.
+said :: fn(name: str, v: bool) {
+    print("  said {name}")
+    v
+}
+
+main :: fn() {
+    check(1, 2)
+    check(2, 2)
+    check(-3, -7)
+
+    both(true, true)
+    both(true, false)
+    both(false, true)
+    both(false, false)
+
+    if said("a", false) && said("b", true) {
+        print("wrong")
+    }
+    if said("c", true) || said("d", true) {
+        print("right")
+    }
+
+    // nested loops with break and continue
+    for i in 0..LIMIT {
+        var line = 0
+        var j = 0
+        while true {
+            j += 1
+            if j > 10 {
+                break
+            }
+            if j % 2 == 0 {
+                continue
+            }
+            line = line * 10 + j
+        }
+        if i == 3 {
+            continue
+        }
+        print("{i}: {line}")
+    }
+
+    var n = 10
+    var steps = 0
+    while n != 1 {
+        if n % 2 == 0 {
+            n /= 2
+        } else {
+            n = 3 * n + 1
+        }
+        steps += 1
+    }
+    print("collatz(10) takes {steps} steps")
+
+    var lo = -2
+    var hi = 2
+    for k in lo..=hi {
+        print("k = {k}, k*k = {k * k}, -k = {-k}")
+    }
+    for k in 5..3 {
+        print("never")
+    }
+}

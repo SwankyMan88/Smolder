@@ -1,0 +1,11 @@
+# Built files
+*.exe
+*.o
+*.vsix
+*.profile
+lib/ffi_test.dll
+# copied next to built games
+examples/*.dll
+
+# Editors
+.vscode/

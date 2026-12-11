@@ -1,0 +1,82 @@
+// f64: decimal numbers.
+
+GRAVITY :: 9.81
+HALF :: 1.0 / 2.0
+BIG :: 1.5e20
+
+Ball :: struct {
+    x = 0.0
+    y = 10.0
+    speed = 2.5
+}
+
+var total = 0.0
+
+area :: fn(r: f64) { PI * r * r }
+
+Ball.step :: fn(self: ^Ball, dt: f64) {
+    self.x += self.speed * dt
+    self.y -= GRAVITY * dt
+}
+
+main :: fn() {
+    // printing
+    print("{0.1 + 0.2} {1.0 / 3.0} {2.0 / 3.0} {-1.5} {100.0} {0.0} {HALF}")
+    print("{BIG} {0.00001234} {123456.789} {1.0e15} {-0.0001}")
+    var zero = 0.0
+    print("{1.0 / zero} {-1.0 / zero} {zero / zero}")
+
+    // math
+    var x = 7.0
+    x += 0.5
+    x *= 2.0
+    x /= 4.0
+    x -= 0.25
+    print("x = {x}")
+    print("area(2) = {area(2.0)}")
+    print("sqrt(2) = {sqrt(2.0)}, floor(-2.5) = {floor(-2.5)}, ceil(2.1) = {ceil(2.1)}")
+    print("round: {round(2.5)} {round(-2.5)} {round(2.4)}, abs: {abs(-3.25)} {abs(-7)}")
+    print("sin(0) = {sin(0.0)}, sin(PI/2) = {sin(PI / 2.0)}, sin(PI/6) = {sin(PI / 6.0)}")
+    print("cos(0) = {cos(0.0)}, cos(PI) = {cos(PI)}, sin(100) = {sin(100.0)}")
+
+    // conversions
+    var n = 7
+    var f = f64(n) / 2.0
+    print("{n} / 2 = {f}, int(3.99) = {int(3.99)}, int(-3.99) = {int(-3.99)}")
+
+    // comparisons
+    var nan = zero / zero
+    print("{1.5 < 2.0} {2.0 <= 2.0} {3.0 > 2.0} {1.0 >= 2.0} {0.5 == HALF} {0.5 != HALF}")
+    print("nan: {nan == nan} {nan != nan} {nan < 1.0} {nan > 1.0} {nan >= 1.0}")
+    if nan == nan {
+        print("wrong")
+    }
+    if nan != nan && !(nan < 0.0) {
+        print("nan is not equal to itself")
+    }
+
+    // structs, lists, globals
+    var b: Ball
+    for i in 0..4 {
+        b.step(0.5)
+    }
+    print(b)
+    var heights: []f64
+    for i in 0..5 {
+        heights.add(f64(i) * 0.25)
+        total += heights[i]
+    }
+    print("{heights} total {total}")
+    var label = "speed {b.speed} m/s"
+    print(label)
+
+    // random_f64 stays in 0..1
+    var ok = true
+    for i in 0..1000 {
+        var r = random_f64()
+        if r < 0.0 || r >= 1.0 {
+            ok = false
+        }
+    }
+    print("random_f64 in range: {ok}")
+}

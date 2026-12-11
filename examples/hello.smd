@@ -1,0 +1,10 @@
+// The first Smolder program.
+
+main :: fn() {
+    print("Hello, world!")
+    greet()
+}
+
+greet :: fn() {
+    print("Welcome to Smolder.")
+}

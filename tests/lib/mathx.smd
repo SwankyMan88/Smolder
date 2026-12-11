@@ -1,0 +1,9 @@
+// Small math helpers, used by tests/imports.smd and lib/shapes.smd.
+
+TAU :: 6.283185307179586
+
+square :: fn(n: int) { n * n }
+cube :: fn(n: int) { n * square(n) }
+
+// Its own main, which is ignored when imported.
+main :: fn() { print("mathx alone") }

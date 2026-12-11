@@ -1,0 +1,60 @@
+// A to-do list you type commands into. It is saved in todo.txt.
+// Commands: add <text>, done <number>, list, quit
+
+store :: import "lib/store"
+
+FILE :: "todo.txt"
+
+show :: fn(items: []str) {
+    if items.len == 0 {
+        print("  (nothing to do)")
+    }
+    for item, i in items {
+        print("  {i + 1}. {item}")
+    }
+}
+
+main :: fn() {
+    var items = store.load(FILE)
+    print("To-do list: add <text>, done <number>, list, quit")
+    show(items)
+    while true {
+        write("> ")
+        var line = read_line().trim()
+        if input_ended() {
+            break
+        }
+        var space = line.find(" ")
+        var cmd = line
+        var rest = ""
+        if space >= 0 {
+            cmd = line.slice(0, space)
+            rest = line.slice(space + 1, line.len).trim()
+        }
+        match cmd {
+            "add" => {
+                if rest == "" {
+                    print("  add what?")
+                    continue
+                }
+                items.add(rest)
+                print("  added #{items.len}")
+            }
+            "done" => {
+                var n = rest.to_int()
+                if !rest.is_int() || n < 1 || n > items.len {
+                    print("  done needs a number from 1 to {items.len}")
+                    continue
+                }
+                print("  finished: {items[n - 1]}")
+                items.remove(n - 1)
+            }
+            "list" => show(items)
+            "quit" => break
+            "" => continue
+            else => print("  unknown command '{cmd}'")
+        }
+        store.save(FILE, items)
+    }
+    print("Bye!")
+}

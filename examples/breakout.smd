@@ -1,0 +1,266 @@
+// Breakout, in a real window (raylib).
+// Left/Right or A/D (or the mouse) move the paddle. Space launches the
+// ball and starts again after a win or a loss. P turns on the autopilot.
+// Escape quits.
+
+rl :: import "raylib"
+
+WIDTH :: 800
+HEIGHT :: 600
+
+COLS :: 10
+ROWS :: 6
+BRICK_W :: 72.0
+BRICK_H :: 24.0
+GAP :: 6.0
+TOP :: 70.0
+
+PADDLE_W :: 110.0
+PADDLE_H :: 14.0
+PADDLE_Y :: 560.0
+PADDLE_SPEED :: 520.0
+
+BALL_R :: 8.0
+BALL_SPEED :: 380.0
+START_LIVES :: 3
+
+State :: enum { Ready, Playing, Won, Lost }
+
+Brick :: struct {
+    x = 0.0
+    y = 0.0
+    alive = true
+    points = 10
+    color: rl.Color
+}
+
+Ball :: struct {
+    x = 0.0
+    y = 0.0
+    dx = 0.0  // velocity, pixels per second
+    dy = 0.0
+}
+
+var bricks: []Brick
+var ball: Ball
+var paddle = 400.0
+var score = 0
+var lives = START_LIVES
+var state = State.Ready
+var autopilot = false
+var aim = 20.0  // autopilot: where on the paddle it tries to hit the ball
+var row_colors = [rl.RED, rl.ORANGE, rl.GOLD, rl.GREEN, rl.SKYBLUE, rl.PURPLE]
+
+// ---- setting up ----
+
+build_bricks :: fn() {
+    bricks.clear()
+    var left = (WIDTH - COLS * BRICK_W - (COLS - 1) * GAP) / 2
+    for row in 0..ROWS {
+        for col in 0..COLS {
+            bricks.add(Brick{
+                x = left + f64(col) * (BRICK_W + GAP)
+                y = TOP + f64(row) * (BRICK_H + GAP)
+                points = (ROWS - row) * 10
+                color = row_colors[row]
+            })
+        }
+    }
+}
+
+// The ball sits on the paddle until it is launched.
+reset_ball :: fn() {
+    ball = Ball{ x = paddle, y = PADDLE_Y - BALL_R - 1 }
+    state = .Ready
+}
+
+new_game :: fn() {
+    score = 0
+    lives = START_LIVES
+    paddle = WIDTH / 2
+    build_bricks()
+    reset_ball()
+}
+
+launch :: fn() {
+    // Up and a little to the side, never straight up.
+    var side = 0.4
+    if rl.get_random_value(0, 1) == 0 {
+        side = -0.4
+    }
+    ball.dx = BALL_SPEED * side
+    ball.dy = -BALL_SPEED * sqrt(1 - side * side)
+    state = .Playing
+}
+
+// ---- moving ----
+
+move_paddle :: fn(dt: f64) {
+    if autopilot {
+        paddle += clamp(ball.x - aim - paddle, -PADDLE_SPEED * dt, PADDLE_SPEED * dt)
+    } else {
+        if rl.is_key_down(rl.KEY_LEFT) || rl.is_key_down(rl.KEY_A) {
+            paddle -= PADDLE_SPEED * dt
+        }
+        if rl.is_key_down(rl.KEY_RIGHT) || rl.is_key_down(rl.KEY_D) {
+            paddle += PADDLE_SPEED * dt
+        }
+        var mouse = rl.get_mouse_position()
+        if rl.is_mouse_button_down(rl.MOUSE_LEFT) {
+            paddle = mouse.x
+        }
+    }
+    paddle = clamp(paddle, PADDLE_W / 2, WIDTH - PADDLE_W / 2)
+}
+
+// Does the ball touch the box at (x, y) of size w by h?
+hits :: fn(x: f64, y: f64, w: f64, h: f64) -> bool {
+    var nx = clamp(ball.x, x, x + w)
+    var ny = clamp(ball.y, y, y + h)
+    var ddx = ball.x - nx
+    var ddy = ball.y - ny
+    ddx * ddx + ddy * ddy <= BALL_R * BALL_R
+}
+
+move_ball :: fn(dt: f64) {
+    ball.x += ball.dx * dt
+    ball.y += ball.dy * dt
+
+    // walls and ceiling
+    if ball.x < BALL_R {
+        ball.x = BALL_R
+        ball.dx = abs(ball.dx)
+    } else if ball.x > WIDTH - BALL_R {
+        ball.x = WIDTH - BALL_R
+        ball.dx = -abs(ball.dx)
+    }
+    if ball.y < BALL_R {
+        ball.y = BALL_R
+        ball.dy = abs(ball.dy)
+    }
+
+    // the paddle: where it hits sets the angle
+    var left = paddle - PADDLE_W / 2
+    if ball.dy > 0 && hits(left, PADDLE_Y, PADDLE_W, PADDLE_H) {
+        var offset = clamp((ball.x - paddle) / (PADDLE_W / 2), -1, 1)
+        var angle = offset * 1.05  // up to about 60 degrees from straight up
+        ball.dx = BALL_SPEED * sin(angle)
+        ball.dy = -BALL_SPEED * cos(angle)
+        ball.y = PADDLE_Y - BALL_R
+        aim = f64(rl.get_random_value(-45, 45))  // vary the autopilot's angle
+    }
+
+    // bricks: one per frame, bouncing off the side it was hit from
+    for b in bricks {
+        if !b.alive || !hits(b.x, b.y, BRICK_W, BRICK_H) {
+            continue
+        }
+        b.alive = false
+        score += b.points
+        var from_side = ball.y > b.y && ball.y < b.y + BRICK_H
+        if from_side {
+            ball.dx = -ball.dx
+        } else {
+            ball.dy = -ball.dy
+        }
+        break
+    }
+
+    // fell below the paddle
+    if ball.y > HEIGHT + BALL_R {
+        lives -= 1
+        if lives == 0 {
+            state = .Lost
+        } else {
+            reset_ball()
+        }
+    }
+
+    var left_alive = 0
+    for b in bricks {
+        if b.alive {
+            left_alive += 1
+        }
+    }
+    if left_alive == 0 {
+        state = .Won
+    }
+}
+
+update :: fn(dt: f64) {
+    if rl.is_key_pressed('P') {
+        autopilot = !autopilot
+    }
+    match state {
+        .Ready => {
+            move_paddle(dt)
+            ball.x = paddle
+            if rl.is_key_pressed(rl.KEY_SPACE) || autopilot {
+                launch()
+            }
+        }
+        .Playing => {
+            move_paddle(dt)
+            move_ball(dt)
+        }
+        .Won, .Lost => {
+            if rl.is_key_pressed(rl.KEY_SPACE) {
+                new_game()
+            }
+        }
+    }
+}
+
+// ---- drawing ----
+
+text_centered :: fn(text: str, y: int, size: int, color: rl.Color) {
+    var w = rl.measure_text(text, size)
+    rl.draw_text(text, (WIDTH - w) / 2, y, size, color)
+}
+
+render :: fn() {
+    rl.begin_drawing()
+    rl.clear_background(rl.rgb(18, 20, 34))
+
+    for b in bricks {
+        if b.alive {
+            var r = rl.rect(b.x, b.y, BRICK_W, BRICK_H)
+            rl.draw_rectangle_rec(r, b.color)
+            rl.draw_rectangle_lines_ex(r, 1, rl.fade(rl.BLACK, 0.3))
+        }
+    }
+    rl.draw_rectangle_rec(rl.rect(paddle - PADDLE_W / 2, PADDLE_Y, PADDLE_W, PADDLE_H), rl.RAYWHITE)
+    rl.draw_circle(int(ball.x), int(ball.y), BALL_R, rl.WHITE)
+
+    rl.draw_text("Score {score}", 20, 20, 24, rl.RAYWHITE)
+    rl.draw_text("Lives {lives}", WIDTH - 120, 20, 24, rl.RAYWHITE)
+    if autopilot {
+        rl.draw_text("autopilot", WIDTH / 2 - 50, 24, 20, rl.GRAY)
+    }
+
+    match state {
+        .Ready => text_centered("Space to launch", 400, 28, rl.LIGHTGRAY)
+        .Won => {
+            text_centered("You win!", 250, 60, rl.GOLD)
+            text_centered("Score {score}. Space to play again.", 330, 24, rl.RAYWHITE)
+        }
+        .Lost => {
+            text_centered("Game over", 250, 60, rl.RED)
+            text_centered("Score {score}. Space to try again.", 330, 24, rl.RAYWHITE)
+        }
+        .Playing => {}
+    }
+    rl.end_drawing()
+}
+
+main :: fn() {
+    rl.set_trace_log_level(rl.LOG_WARNING)
+    rl.init_window(WIDTH, HEIGHT, "Smolder Breakout")
+    rl.set_target_fps(60)
+    new_game()
+    while !rl.window_should_close() {
+        update(rl.get_frame_time())
+        render()
+    }
+    rl.close_window()
+}

@@ -1,0 +1,124 @@
+// Pointers: new, ^, nil, free, and structs that link to each other.
+
+Node :: struct {
+    value: int
+    next: ^Node = nil
+}
+
+Player :: struct {
+    name: str = "anon"
+    hp: int = 10
+    items: []str
+}
+
+Player.heal :: fn(self: ^Player, n: int) {
+    self.hp += n
+}
+
+Player.show :: fn(self: Player) {
+    print("{self.name}: {self.hp}")
+}
+
+// A list made of nodes: 3 -> 2 -> 1
+push :: fn(head: ^Node, v: int) -> ^Node {
+    var n = new(Node{value = v})
+    n.next = head
+    n
+}
+
+total :: fn(head: ^Node) -> int {
+    var sum = 0
+    var p = head
+    while p != nil {
+        sum += p.value
+        p = p.next
+    }
+    sum
+}
+
+// Changing what a parameter points to changes the caller's value.
+hurt :: fn(p: ^Player, n: int) {
+    p.hp -= n
+}
+
+Tree :: struct {
+    key: int
+    left: ^Tree
+    right: ^Tree
+}
+
+insert :: fn(t: ^Tree, k: int) -> ^Tree {
+    if t == nil { return new(Tree{key = k}) }
+    if k < t.key {
+        t.left = insert(t.left, k)
+    } else {
+        t.right = insert(t.right, k)
+    }
+    t
+}
+
+walk :: fn(t: ^Tree, out: []int) {
+    if t == nil { return }
+    walk(t.left, out)
+    out.add(t.key)
+    walk(t.right, out)
+}
+
+var root: ^Tree
+
+main :: fn() {
+    // new(T) gives a T with its defaults.
+    var p = new(Player)
+    print("{p.name} {p.hp} {p.items.len}")
+    p.heal(5)
+    hurt(p, 3)
+    p.items.add("sword")
+    p.show()
+    print(p^)
+
+    // ^ reaches the whole value: copy it out, or replace it.
+    var copy = p^
+    copy.hp = 99
+    print("{p.hp} {copy.hp}")
+    p^ = Player{name = "Ann"}
+    print(p^)
+
+    // Two pointers to one value.
+    var q = p
+    q.hp = 50
+    print("{p.hp} {p == q}")
+
+    // Pointers to plain values.
+    var n = new(int)
+    n^ += 7
+    n^ = n^ * 6
+    print(n^)
+
+    // Linked list.
+    var head: ^Node
+    print(head)
+    for i in 1..=3 { head = push(head, i) }
+    print("{total(head)} {head.value} {head.next.next.value}")
+    print("{head.next.next.next == nil} {head}")
+
+    // Binary tree, held in a global.
+    for k in [50, 30, 70, 20, 40, 60, 80, 35] { root = insert(root, k) }
+    var keys: []int
+    walk(root, keys)
+    print(keys)
+
+    // Lists of pointers.
+    var ps: []^Player
+    ps.add(new(Player{name = "Bo", hp = 1}))
+    ps.add(p)
+    for x in ps { x.heal(1) }
+    print("{ps[0].hp} {p.hp}")
+
+    // free gives the memory back and sets the pointer to nil.
+    free(n)
+    print(n == nil)
+
+    // Using a nil pointer stops the program with an error.
+    var none: ^Node
+    print(none.value)
+}

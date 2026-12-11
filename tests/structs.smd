@@ -1,0 +1,154 @@
+// Structs, methods, enums and match.
+
+MAX_HP :: 100
+
+State :: enum { Idle, Walk, Jump }
+
+Dir :: enum {
+    North
+    East
+    South
+    West
+}
+
+Vec2 :: struct {
+    x = 0
+    y = 0
+}
+
+Player :: struct {
+    name = "Bob"
+    hp = MAX_HP
+    pos: Vec2
+    state = State.Idle
+    alive = true
+}
+
+// A function on the type, called as Player.new(...).
+Player.new :: fn(name: str) {
+    Player{ name = name, pos = Vec2{ x = 1, y = 2 } }
+}
+
+// Methods with self: ^Player can change the player.
+Player.hurt :: fn(self: ^Player, n: int) {
+    self.hp -= n
+    if self.hp <= 0 {
+        self.hp = 0
+        self.alive = false
+        self.state = .Idle
+    }
+}
+
+Player.walk :: fn(self: ^Player, dx: int, dy: int) {
+    self.pos.x += dx
+    self.pos.y += dy
+    self.state = .Walk
+}
+
+Player.heal_full :: fn(self: ^Player) {
+    self.hurt(self.hp - MAX_HP)
+}
+
+// self: Player gets a copy.
+Player.describe :: fn(self: Player) {
+    print("{self.name} has {self.hp} hp at ({self.pos.x}, {self.pos.y})")
+    self.hp = 1  // only changes the copy
+}
+
+add :: fn(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2{ x = a.x + b.x, y = a.y + b.y }
+}
+
+// Changing a struct parameter does not change the caller's copy.
+bump :: fn(v: Vec2) {
+    v.x += 100
+    v.x
+}
+
+State.name :: fn(self: State) {
+    match self {
+        .Idle => return "idle"
+        .Walk => return "walking"
+        .Jump => return "jumping"
+    }
+}
+
+turn_right :: fn(d: Dir) -> Dir {
+    match d {
+        .North => return .East
+        .East => return .South
+        .South => return .West
+        .West => return .North
+    }
+}
+
+size :: fn(n: int) {
+    match n {
+        0 => return "none"
+        1, 2, 3 => return "few"
+        else => return "many"
+    }
+}
+
+main :: fn() {
+    var p = Player.new("Colin")
+    print(p)
+    p.describe()
+
+    p.walk(3, -1)
+    p.hurt(30)
+    print("{p.name}: hp {p.hp}, state {p.state}, pos {p.pos}")
+
+    p.heal_full()
+    print("healed: {p.hp}")
+
+    p.hurt(500)
+    print("alive: {p.alive}, state: {p.state.name()}")
+
+    var q: Player
+    q.hp = 7
+    q.pos.y = q.hp * 2
+    print(q)
+
+    var r = Player{
+        name = "Ann"
+        state = .Jump
+    }
+    print("{r.name} is {r.state.name()}, hp {r.hp}")
+
+    var v = Vec2{ x = 5, y = 6 }
+    print("bump gives {bump(v)}, v.x is still {v.x}")
+    var w = add(v, Vec2{ x = 1, y = 1 })
+    print("add: {w} then {add(w, w).x}")
+
+    var copy = p
+    copy.name = "Copy"
+    print("{p.name} {copy.name}")
+
+    var d = Dir.North
+    for i in 0..5 {
+        d = turn_right(d)
+        print("turn {i}: {d}")
+    }
+    if d == .East && d != Dir.West {
+        print("facing east")
+    }
+
+    var s: State
+    match s {
+        .Idle, .Jump => print("idle or jumping")
+        .Walk => {
+            print("walking")
+        }
+    }
+
+    var ok = p.hp > 0
+    match ok {
+        true => print("ok")
+        false => print("down")
+    }
+
+    for n in 0..5 {
+        print("{n}: {size(n)}")
+    }
+}

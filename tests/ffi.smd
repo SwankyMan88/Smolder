@@ -1,0 +1,103 @@
+// Calling a DLL: every kind of argument and result. The DLL is built
+// from tests/ffi/ffi_test.c into lib/ffi_test.dll by build.bat.
+
+Color :: extern struct {
+    r: u8
+    g: u8
+    b: u8
+    a: u8 = 255
+}
+
+Vec2 :: extern struct {
+    x: f32
+    y: f32
+}
+
+Rect :: extern struct {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+Tex :: extern struct {
+    id: u32
+    w: i32
+    h: i32
+    mips: i32
+    format: i32
+}
+
+Cam :: extern struct {
+    offset: Vec2
+    target: Vec2
+    rot: f32
+    zoom: f32 = 1
+}
+
+DLL :: "ffi_test.dll"
+
+add_i32 :: extern "ffi_test.dll" fn(a: i32, b: i32) -> i32
+neg :: extern "ffi_test.dll" "neg_i32" fn(a: i32) -> i32
+low_byte :: extern "ffi_test.dll" fn(a: i32) -> u8
+to_i16 :: extern "ffi_test.dll" fn(a: i32) -> i16
+big_u32 :: extern "ffi_test.dll" fn() -> u32
+add_i64 :: extern "ffi_test.dll" fn(a: int, b: int) -> int
+is_even :: extern "ffi_test.dll" fn(a: i32) -> bool
+half :: extern "ffi_test.dll" fn(x: f64) -> f64
+scale_f32 :: extern "ffi_test.dll" fn(x: f32, s: f32) -> f32
+mixed :: extern "ffi_test.dll" fn(a: i32, b: f64, c: f32, d: i32) -> f64
+seven :: extern "ffi_test.dll" fn(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32) -> i64
+float_stack :: extern "ffi_test.dll" fn(a: f64, b: f64, c: f64, d: f64, e: f64, f: f32) -> f64
+text_len :: extern "ffi_test.dll" fn(s: str) -> i32
+greeting :: extern "ffi_test.dll" fn() -> str
+make_color :: extern "ffi_test.dll" fn(r: i32, g: i32, b: i32) -> Color
+color_sum :: extern "ffi_test.dll" fn(c: Color) -> i32
+brighter :: extern "ffi_test.dll" fn(c: Color, n: i32) -> Color
+vec2 :: extern "ffi_test.dll" fn(x: f32, y: f32) -> Vec2
+vec2_len2 :: extern "ffi_test.dll" fn(v: Vec2) -> f32
+grow :: extern "ffi_test.dll" fn(r: Rect, by: f32) -> Rect
+rect_area :: extern "ffi_test.dll" fn(r: Rect) -> f32
+load_tex :: extern "ffi_test.dll" fn(w: i32, h: i32) -> Tex
+tex_pixels :: extern "ffi_test.dll" fn(t: Tex) -> i32
+cam_check :: extern "ffi_test.dll" fn(c: Cam) -> f32
+
+main :: fn() {
+    print("ints: {add_i32(40, 2)} {neg(5)} {neg(-9)} {low_byte(300)} {to_i16(70000)} {big_u32()}")
+    print("i64: {add_i64(5000000000, 1)}, bool: {is_even(4)} {is_even(7)}")
+    print("floats: {half(5)} {scale_f32(1.5, 4)} {mixed(1, 0.5, 0.25, 2)}")
+    print("stack args: {seven(1, 1, 1, 1, 1, 1, 1)} {float_stack(1, 2, 3, 4, 5, 0.5)}")
+    print("strings: {text_len("smolder")} {text_len("")} [{greeting()}] {greeting().len}")
+
+    var c = make_color(10, 20, 30)
+    print("color {c}, sum {color_sum(c)}, brighter {brighter(c, 5)}")
+    c.g = 200
+    c.a -= 55
+    print("changed {c}, sum {color_sum(c)}, literal {color_sum(Color{ r = 1 })}")
+
+    var v = vec2(3, 4)
+    print("vec2 {v}, len2 {vec2_len2(v)}, {vec2_len2(Vec2{ x = 0.5, y = 0.5 })}")
+
+    var r = Rect{ x = 10, y = 10, w = 4, h = 2 }
+    var g = grow(r, 1)
+    print("rect {r} grown {g} area {rect_area(g)}")
+
+    var t = load_tex(64, 32)
+    print("tex {t}, pixels {tex_pixels(t)}")
+
+    var cam = Cam{ offset = Vec2{ x = 1, y = 2 }, rot = 0.5 }
+    cam.target.x = 10
+    print("cam {cam}, check {cam_check(cam)}")
+
+    // extern structs work in lists and as fields of other values
+    var colors: []Color
+    for i in 0..3 {
+        colors.add(make_color(i, i * 2, i * 3))
+    }
+    var total = 0
+    for col in colors {
+        col.r += 100
+        total += color_sum(col)
+    }
+    print("colors {colors} total {total}")
+}

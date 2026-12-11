@@ -1,0 +1,33 @@
+// Runtime speed check: recursion, loops, math.
+
+fib :: fn(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+// Count primes below n by trial division.
+primes :: fn(n: int) {
+    var count = 0
+    for i in 2..n {
+        var p = true
+        var d = 2
+        while d * d <= i {
+            if i % d == 0 {
+                p = false
+                break
+            }
+            d += 1
+        }
+        if p {
+            count += 1
+        }
+    }
+    count
+}
+
+main :: fn() {
+    print("fib(32) = {fib(32)}")
+    print("primes below 2000000: {primes(2000000)}")
+}

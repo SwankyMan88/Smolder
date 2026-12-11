@@ -1,0 +1,702 @@
+# Smolder syntax (draft)
+
+Status: the design below is agreed. Not all of it is built yet.
+
+Name: Smolder (called Ember until 2026-12-10). File extension: `.smd`.
+
+Decided (2026-12-10):
+- Parameter types are required; return types are inferred.
+- A `match` that misses a case is a compile error.
+- No semicolons.
+- No garbage collector: `new`/`free`, `defer`, and a `temp` allocator.
+
+Working today:
+- Functions with parameters and return values, recursion.
+- Constants (`MAX_HP :: 100`), worked out while compiling.
+- `var`, `=`, `+=` `-=` `*=` `/=`.
+- Types `int`, `bool`, `str`.
+- Math `+ - * / %`, comparisons, `&& || !`.
+- `if` / `else if` / `else`, `while`, `for i in a..b` and `a..=b`,
+  `break`, `continue`, `return`.
+- `print(x)` for any value, and string interpolation inside `print`.
+- `main :: fn() -> int` sets the program's exit code.
+- Structs with field defaults, struct literals, nested structs,
+  passing and returning structs (they are copied).
+- Methods (`self: ^T` can change the value, `self: T` gets a copy)
+  and functions on a type (`Player.new(...)`).
+- Enums, `.Name` when the enum is known, and `match` on enums, ints
+  and bools, with several cases per arm (`.A, .B =>`).
+- `print` of structs and enums: `Player{hp = 100, name = "Bob"}`.
+- Global variables (`var` outside any function).
+- Game helpers: `frame`, keys, `draw`, colors, `random`, timing
+  (see "Games" below).
+- `write(x)`: like `print` without the new line. `exit(code)`.
+- `\e` in strings (the escape character, for terminal codes).
+
+- Lists `[]T`, arrays `[N]T`, `for x in list`, `defer`, `free(list)`.
+- `"{...}"` strings kept in variables, lists and fields; `s.len`.
+- Runtime errors (bad index, empty `pop()`, division by zero) stop
+  the program with `file:line:col: error: ...` and exit code 1.
+
+- `f64` decimals, math (`sqrt`, `sin`, `cos`, `round`, ...), `PI`,
+  `delta_time()` and `random_f64()` for smooth games.
+
+- Imports: programs in several files (`name :: import "file"`).
+- Strings: `==`, `+`, `'a'`, `s[i]`, slice, find, split, trim, lines,
+  `to_int`/`to_f64`, and `match` on strings.
+- Typed input (`read_line`) and files (`read_file`, `write_file`, ...).
+
+- Calling DLLs (`extern`), `extern struct`, and raylib for a real
+  window, images and sound. `--window` builds without a console.
+- A profiler: `smolder run --profile`, and timings in VS Code.
+
+- Pointers: `^T`, `new(T)`, `p^`, `nil`, `free(p)`, for linked
+  lists, trees and shared values.
+
+Not built yet: `f32` in Smolder code, multiple return values,
+ordering strings with `<`.
+
+## Goals
+
+- Easy to read and easy to use.
+- Fast when run: static types, compiled straight to x86-64.
+- Libraries work: modules for our own code, and direct calls into any Windows DLL.
+
+## Hello world
+
+```
+main :: fn() {
+    print("Hello, world!")
+}
+```
+
+## Comments and statements
+
+```
+// line comment
+/* block comment */
+```
+
+There are no semicolons. A new line ends a statement, except when the line
+ends with an operator, `,`, `(`, `[` or `{`.
+
+```
+var total = a +
+    b
+```
+
+## Declarations: `::` and `var`
+
+`::` is for things fixed at compile time: constants, functions, structs,
+enums and imports. `var` is for values that live and change at run time.
+
+```
+MAX_HP :: 100              // constant, inlined at compile time
+GRAVITY :: 9.81
+
+var hp = MAX_HP            // type inferred: int
+var speed: f64 = 2.5       // type written out
+var name: str              // no value: starts as zero ("")
+```
+
+### Global variables
+
+A `var` outside any function is a global: every function can read and
+change it.
+
+```
+var score = 0
+var player: Player          // a struct's defaults
+
+add_score :: fn(n: int) {
+    score += n
+}
+```
+
+Rules:
+- Globals get their starting values in order, before `main` runs. A
+  starting value can use constants, functions, and the globals above
+  it (using a global below it is an error).
+- A starting value can call functions. If such a function reads the
+  global being set up, that global needs its type written:
+  `var a: int = f()`.
+- A local variable cannot have the same name as a global (no
+  shadowing), but it can reuse a built-in name like `frame` or
+  `random`.
+- Globals cost nothing in the .exe file: they live in a section that
+  Windows fills with zeros when the program starts.
+
+## Types
+
+| Type | Meaning |
+|------|---------|
+| `int` | 64-bit signed integer (default for whole numbers) |
+| `i8` `i16` `i32` `i64` | signed integers |
+| `u8` `u16` `u32` `u64` | unsigned integers |
+| `f64` | decimal number, 64-bit (`2.5`, `1.5e3`) |
+| `f32` | planned |
+| `bool` | `true` / `false` |
+| `str` | text (UTF-8 bytes plus a length) |
+| `[4]int` | fixed-size array |
+| `[]int` | growable list |
+| `^Player` | pointer |
+
+### Decimals (f64)
+
+```
+var x = 2.5                  // f64
+var speed: f64 = 3           // a whole number becomes 3.0 here
+x = x * 2 + speed            // so does a whole number next to an f64
+var n = 7
+var half = f64(n) / 2.0      // an int variable must be changed: f64(n)
+var whole = int(3.99)        // 3: int() cuts toward zero
+print(0.1 + 0.2)             // 0.3
+```
+
+Rules:
+- Ints and f64s never mix silently. A whole number written in the
+  code (`2`, `-3`, `WIDTH - 1`) becomes an f64 where one is needed;
+  it is worked out as an int first, so `WIDTH / 7` is a whole number.
+  Int variables need `f64(x)`.
+- `+ - * /` and comparisons work on f64; `%` is for ints only.
+- Dividing an f64 by zero gives `inf` (or `nan` for 0 / 0), not an
+  error. `nan` is equal to nothing, not even itself.
+- Printing shows up to 6 decimals without trailing zeros (`3.5`,
+  `0.333333`); very big or small numbers get an exponent (`1.5e20`).
+
+| Function | |
+|---|---|
+| `f64(x)`, `int(x)` | change type (`int()` cuts toward zero) |
+| `sqrt(x)` | square root |
+| `floor(x)`, `ceil(x)`, `round(x)` | round down, up, to nearest (halves away from zero) |
+| `abs(x)` | for ints and f64s |
+| `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` | for ints or f64s (all the same type) |
+| `sin(x)`, `cos(x)` | x in radians |
+| `PI` | 3.141592653589793 |
+| `random_f64()` | from 0 up to (not including) 1 |
+| `delta_time()` | seconds the last frame took: `x += speed * delta_time()` |
+
+## Functions
+
+Parameter types are required. The return type is inferred from the body,
+except for recursive functions, which must write it.
+The last expression in a function body is its result. `return` also works.
+
+`main` returns nothing unless it says `-> int`; then the value is the
+program's exit code.
+
+Loop variables (`for i in ...`) cannot be assigned to.
+
+```
+add :: fn(a: int, b: int) { a + b }
+
+clamp :: fn(x: int, lo: int, hi: int) -> int {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    x
+}
+```
+
+### Multiple return values
+
+```
+get_pos :: fn() -> (int, int) {
+    return 3, 4
+}
+
+var x, y = get_pos()
+var _, only_y = get_pos()   // _ ignores a value
+```
+
+## Strings
+
+Anything in `{ }` inside a string literal is evaluated and inserted.
+Write `{{` and `}}` for literal braces.
+
+```
+print("HP: {hp}/{MAX_HP}")
+var title = "Level {level}"        // kept: usable any time later
+var full = first + " " + last      // + joins strings
+if name == "Colin" { }             // == and != compare the text
+print(title.len)                   // length in bytes
+```
+
+Escapes: `\n` new line, `\t` tab, `\"` quote, `\\` backslash, `\e`
+escape (for terminal codes).
+
+Characters: `'a'` is the number of a character (97), an int. `s[i]` is
+the number of the character at index i. `char(97)` makes `"a"`.
+
+```
+if line[0] == '#' { }              // a comment line
+var upper = char(c - 'a' + 'A')
+```
+
+| Method | |
+|---|---|
+| `s.len` | length in bytes |
+| `s.slice(a, b)` | the part from a up to (not including) b |
+| `s.find(x)`, `s.find_from(x, i)` | where x is, or -1 |
+| `s.contains(x)`, `s.starts_with(x)`, `s.ends_with(x)` | |
+| `s.split(",")` | `"a,b".split(",")` is `["a", "b"]` |
+| `s.lines()` | the lines, without `\n` or `\r\n` |
+| `s.trim()` | without spaces and new lines at both ends |
+| `s.is_int()`, `s.to_int()` | `"42".to_int()` is 42; 0 if not a number |
+| `s.is_f64()`, `s.to_f64()` | `"2.5".to_f64()` is 2.5 |
+
+`match` works on strings (it needs an `else` arm):
+
+```
+match command {
+    "go", "walk" => move()
+    "quit" => break
+    else => print("unknown command")
+}
+```
+
+Rules:
+- Strings cannot be changed in place (`s[0] = 'x'` is an error); make
+  a new one with `+` or `"{...}"`.
+- `slice` makes no copy, and a bad index or slice stops the program
+  with an error naming the line.
+- Most string methods are written in Smolder, in the built-in library.
+
+## Typed input and files
+
+```
+write("Your name? ")
+var name = read_line()             // without the line ending
+if input_ended() { }               // no more input (Ctrl+Z, or the end of a file)
+
+write_file("save.txt", "level 3\n")    // true if it worked
+append_file("save.txt", "score 40\n")
+var text = read_file("save.txt")       // "" if it cannot be read
+for line in text.lines() { }
+file_exists("save.txt")
+delete_file("save.txt")
+```
+
+File names are relative to the folder the program runs in. `read_line`
+writes out any waiting output first, so a prompt made with `write`
+shows before the user types. See `examples/todo.smd`.
+
+## Lists and arrays
+
+`[]T` is a list that grows. `[N]T` is an array of exactly N values.
+
+```
+var stars: []Star                  // an empty list
+var nums = [5, 3, 8]               // a list of int
+nums.add(1)                        // at the end
+nums.insert(0, 9)                  // at index 0; later ones move up
+nums.remove(2)                     // later ones move down
+var last = nums.pop()              // take the last one off
+nums.clear()                       // empty it, keep its memory
+free(nums)                         // empty it, give its memory back
+print(nums.len)
+
+var grid: [3][3]int                // arrays start as zeros
+grid[1][2] = 5
+var row: [3]int = [1, 2, 3]
+
+for s in stars {                   // s is the element itself:
+    s.y += 1                       // this changes the list
+}
+for s, i in stars { }              // with its index
+```
+
+Rules:
+- Indexes start at 0 and are checked: a bad index stops the program
+  with an error naming the line.
+- **Lists are shared, like in Python.** `var b = a` and passing a list
+  to a function give the same list, so `spawn(stars)` can add to the
+  caller's list. Struct fields that are lists are shared the same way
+  when the struct is copied.
+- **Arrays are values, like structs:** `var b = a` copies them.
+- `[a, b]` makes a list, or an array when an array type is expected.
+- Do not add to or remove from a list while a `for x in` loop runs over
+  it; use an index loop (`while i < list.len`) for that.
+- Printing shows `[1, 2, 3]`.
+
+## Control flow
+
+```
+if hp <= 0 {
+    print("dead")
+} else if hp < 20 {
+    print("low")
+} else {
+    print("ok")
+}
+
+while hp > 0 {
+    hp -= 1
+}
+
+for i in 0..10 { }          // 0 to 9
+for i in 0..=10 { }         // 0 to 10
+for enemy in enemies { }
+for enemy, i in enemies { } // with index
+
+break
+continue
+```
+
+## Structs
+
+Fields can have default values. Fields with no default start as zero.
+
+```
+Player :: struct {
+    hp = 100
+    name = "Bob"
+    speed: f64 = 2.5
+    pos: Vec2
+}
+
+var p = Player{ name = "Colin" }   // hp = 100, speed = 2.5
+p.hp -= 10
+var q: Player                      // all defaults
+```
+
+Fields in a literal can be split by `,` or by new lines. A field
+default must be a simple value (a number, string, bool, enum member
+or constant).
+
+Structs are values: `var b = a` copies, and a function gets its own
+copy of a struct argument.
+
+In the head of `if`, `while`, `for` and `match`, the `{` starts the
+block, so a struct literal there needs `( )`:
+`if (Vec2{ x = 1 }).x == p.x { ... }`.
+
+### Methods
+
+`self: ^Player` lets the method change the player. `self: Player`
+gets a copy. A function on a type without `self` is called on the
+type's name.
+
+```
+Player.heal :: fn(self: ^Player, n: int) {
+    self.hp += n
+}
+
+Player.new :: fn(name: str) {
+    Player{ name = name }
+}
+
+var p = Player.new("Colin")
+p.heal(5)
+```
+
+## Pointers
+
+A `^Player` points to a `Player` kept on the heap. Copying a pointer
+does not copy the player: both point to the same one. Use them for
+values that link to each other (lists of nodes, trees) or that
+several places share.
+
+```
+Node :: struct {
+    value: int
+    next: ^Node          // starts as nil
+}
+
+var a = new(Node)                // a Node with its defaults
+var b = new(Node{value = 5})     // that value, on the heap
+a.next = b                       // fields work through the pointer
+print(a.next.value)              // 5
+
+var n = new(int)
+n^ = 7                           // p^ is the value itself
+n^ += 1
+var copy = b^                    // a copy of the whole Node
+
+if a.next != nil { ... }
+free(a)                          // give it back; a becomes nil
+```
+
+Rules:
+- `new(T)` and `new(T{...})` make a value on the heap and give its
+  pointer. `free(p)` gives the memory back and sets `p` to nil
+  (other pointers to it must not be used after that). Lists inside
+  it are not freed: free them first.
+- `nil` is a pointer to nothing, and the starting value of every
+  pointer. It needs a known pointer type: `var p: ^Node = nil`, not
+  `var p = nil`.
+- Using a nil pointer (`p.x`, `p^`, a method) stops the program with
+  `error: the pointer is nil`.
+- Pointers can be compared with `==` and `!=`. `print` shows `nil`
+  or the type, like `^Node` (not the value, since nodes can point in
+  a circle).
+- A method's `self: ^T` works on pointers too: `p.heal(5)`.
+
+Choices made (2026-12-10, while Colin was away, to confirm):
+- `p^` for the value, as in Odin, matching the `^T` type.
+- No `&x` (address of a variable) for now: a pointer to a local
+  variable would go bad when its function returns. Pointers only
+  come from `new`.
+- The nil check costs one test per use. A method's `self` is checked
+  once at the call instead, so methods stay as fast as before.
+
+## Enums and match
+
+`match` must cover every case, or it is a compile error.
+`else` covers the rest on purpose.
+
+```
+State :: enum { Idle, Walk, Jump }
+
+var s = State.Idle
+
+match s {
+    .Idle => print("idle")
+    .Walk => print("walking")
+    .Jump => print("jumping")
+}
+
+match s {
+    .Jump => print("jumping")
+    else => print("on the ground")
+}
+```
+
+`.Walk` works wherever the enum is already known: in a `match` on
+it, after `==`, when assigning, and for typed variables, fields and
+arguments. Elsewhere, write `State.Walk`.
+
+An arm can list several cases (`.Idle, .Walk => ...`) and can be one
+statement or a `{ }` block. `match` also works on `int` (it needs
+`else`) and `bool`.
+
+## Games
+
+Built in, for little console games. See `examples/catch.smd`.
+
+```
+main :: fn() {
+    hide_cursor()
+    var x = 10
+    while frame(30) {             // 30 frames a second; Escape ends it
+        if key_down("left") {
+            x -= 1
+        }
+        clear()
+        color("yellow")
+        draw(x, 5, "@")           // column, row, then any value
+        draw(0, 0, "frame {frame_count()}, took {frame_ms()} ms")
+    }
+}
+```
+
+| Function | What it does |
+|---|---|
+| `frame(fps) -> bool` | Shows what was drawn, waits until the next frame is due, and returns false once Escape is pressed. |
+| `frame_ms()` | How long the last frame took, in milliseconds (for moving things at a steady speed). |
+| `frame_count()` | How many frames have started. |
+| `time_ms()` | Milliseconds since the program started. |
+| `sleep(ms)` | Wait. |
+| `key_down("left")` | True while the key is held down. |
+| `key_pressed("space")` | True once each time the key goes down. |
+| `random(lo, hi)` | A random int from lo to hi, both included. |
+| `clear()` | Clear the screen. |
+| `draw(x, y, value)` | Write a value (or a `"{...}"` string) at column x, row y. (0, 0) is the top left. |
+| `cursor(x, y)` | Move the cursor. |
+| `write(value)` | Write with no new line. |
+| `color("red")`, `background("blue")` | Colors: black, red, green, yellow, blue, magenta, cyan, white, gray, `bright_` + a color, and `reset`. |
+| `hide_cursor()`, `show_cursor()` | |
+| `exit(code)` | End the program now. |
+
+Key names: a letter or digit (`"a"`, `"7"`), `left`, `right`, `up`,
+`down`, `space`, `enter`, `escape`, `tab`, `backspace`, `shift`,
+`ctrl`, `alt`, `f1` to `f12`. Key and color names must be written in
+quotes in the call, so a typo is caught by the compiler.
+
+Choices made (2026-12-10, while Colin was away; easy to change):
+- `frame` returns false when Escape is pressed, so the simplest game
+  loop can always be closed.
+- Keys are read with Windows' `GetAsyncKeyState`, which sees keys
+  even when another window has focus.
+- Drawing uses terminal codes, which work in Windows Terminal, the
+  VS Code terminal and (after the program turns them on) the old
+  console. Colors reset and the cursor comes back when the program
+  ends.
+- `frame_ms()` is whole milliseconds; `delta_time()` gives the same
+  as an f64 in seconds.
+- `print` writes its line at once; `write` and `draw` collect output
+  until the next `print`, `frame`, `sleep` or the end of the program,
+  so a frame appears all at once without flicker.
+
+## Profiling: where does the time go?
+
+Press the Profile button (the pulse icon next to Run, or Ctrl+F5) in
+VS Code, or run `smolder run --profile game.smd`. The program runs as
+usual; when it ends:
+
+- each function's line shows `33.1 ms self (88.5%) · 33.1 ms total ·
+  200 calls`, and the three slowest are highlighted,
+- the Output panel ("Smolder Profile") lists every function, slowest
+  first,
+- on the command line, the slowest dozen are printed.
+
+*self* is time in the function itself; *total* includes what it calls
+(counted once for recursive functions). Calls into DLLs are timed on
+their own, so in a raylib game you can see how much is drawing and how
+much is `end_drawing` waiting for the next frame. Built-in functions
+like `sin` and `split` are listed too.
+
+How it works: with `--profile`, the compiler adds a few instructions
+at the start and end of each function that read the CPU's tick
+counter. Normal builds have none of this. The timing itself adds a
+little to very small functions that are called millions of times.
+Results are written to `game.profile` next to the program; editing a
+file removes its timings, and "Smolder: Clear Profile" removes them all.
+
+## defer
+
+Runs when the current block ends, also through `return`, `break` and
+`continue`. Several defers run last first. A deferred statement cannot
+itself return, break or continue.
+
+```
+var hits: []int
+defer free(hits)
+```
+
+## Modules
+
+One file is one module. `name :: import "path"` gives the file's
+names under `name.`:
+
+```
+shapes :: import "lib/shapes"      // lib/shapes.smd next to this file
+
+main :: fn() {
+    var r = shapes.Rect{ w = 3, h = 4 }     // types
+    var big: shapes.Rect = shapes.unit(5)   // functions
+    print(shapes.SIDES, shapes.Kind.Wide)   // constants, enums
+    shapes.made += 1                        // globals
+}
+```
+
+Rules:
+- The file is looked for next to the file that imports it, then in a
+  `lib` folder next to `smolder.exe`. `.smd` can be left out.
+- Names starting with `_` are private to their file.
+- A file imported by several files is loaded once. Files may import
+  each other.
+- An imported file's globals are set up before the globals of the
+  file that imports it.
+- An imported file may have its own `main`; only the main of the file
+  you compile runs.
+- Methods come with their type: `r.area()` works on an imported `Rect`.
+
+## Calling Windows DLLs
+
+Any function in any DLL can be called. The compiler adds it to the
+.exe's import table, so no linker or .lib files are needed.
+
+```
+beep :: extern "kernel32.dll" "Beep" fn(freq: u32, ms: u32) -> bool
+message_box :: extern "user32.dll" "MessageBoxA" fn(window: u64, text: str, title: str, kind: u32) -> i32
+
+main :: fn() {
+    beep(440, 200)
+    message_box(0, "Hello from Smolder", "Smolder", 0)
+}
+```
+
+`name :: extern "file.dll" "Symbol" fn(...) -> T`. The symbol is the
+function's name in the DLL; leave it out when it is the same as `name`.
+
+Types in extern functions are C types. Smolder changes values on the
+way in and out:
+
+| C | write | Smolder value |
+|---|---|---|
+| `int`, `unsigned`, `short`, `char`... | `i32`, `u32`, `i16`, `u8`, `i64`, `u64`... | `int` |
+| `float`, `double` | `f32`, `f64` | `f64` |
+| `bool` | `bool` | `bool` |
+| `const char*` | `str` | `str` (a 0-terminated copy is passed) |
+| a struct | an `extern struct` | that struct |
+| a pointer to raylib's own data | `u64` | `int` |
+
+`extern struct` lays its fields out exactly as C does, so it can go
+to and from C by value:
+
+```
+Color :: extern struct {
+    r: u8
+    g: u8
+    b: u8
+    a: u8 = 255
+}
+```
+
+In Smolder code an extern struct works like any struct: fields, literals,
+printing, lists.
+
+Rules:
+- Calls follow the Windows x64 rules: structs of 1, 2, 4 or 8 bytes in
+  a register, bigger ones by the address of a copy, f32 and f64 in SSE
+  registers, more than 4 arguments on the stack.
+- A DLL that is in the `lib` folder next to `smolder.exe` is copied next
+  to the .exe when you build, where Windows looks for it.
+- Not yet: passing Smolder pointers to C, callbacks, and C functions with a
+  variable number of arguments (like printf).
+
+## raylib: a real window, images, sound
+
+`lib/raylib.smd` wraps raylib 6.2 (`lib/raylib.dll`, zlib license).
+
+```
+rl :: import "raylib"
+
+main :: fn() {
+    rl.init_window(800, 450, "My game")
+    rl.set_target_fps(60)
+    var x = 400.0
+    while !rl.window_should_close() {
+        if rl.is_key_down(rl.KEY_RIGHT) {
+            x += 300 * rl.get_frame_time()
+        }
+        rl.begin_drawing()
+        rl.clear_background(rl.BLACK)
+        rl.draw_circle(int(x), 225, 20, rl.GOLD)
+        rl.draw_text("Hello", 10, 10, 20, rl.WHITE)
+        rl.end_drawing()
+    }
+    rl.close_window()
+}
+```
+
+- Names are raylib's in Smolder style: `DrawCircle` is `rl.draw_circle`.
+  See `lib/raylib.smd` for the full list: window, drawing, text, images
+  (`load_texture`, `draw_texture`...), sound and music, keys and mouse,
+  collisions, 2D camera.
+- Colors: `rl.RED`, `rl.SKYBLUE`... or `rl.rgb(r, g, b)`. Keys:
+  `rl.KEY_LEFT`, `rl.KEY_SPACE`..., letters are `'A'` to `'Z'`.
+- Build with `--window` (`smolder --window game.smd`) so no console window
+  opens next to the game.
+- See `examples/window.smd`, and `examples/breakout.smd` for a whole
+  game (P turns on an autopilot that plays it).
+
+## Memory
+
+No garbage collector.
+
+- Lists get their memory from Windows and grow by doubling.
+  `free(list)` gives it back; the list is then empty but still usable.
+  `defer free(list)` frees it at the end of the block.
+- A `"{...}"` string made at run time is kept until the program ends.
+  Printing, `write` and `draw` with `"{...}"` use no memory at all.
+- `new(T)` makes a single value on the heap; `free(p)` gives it back
+  (see "Pointers").
+
+Choice made (2026-12-10, while Colin was away): the plan was a `temp`
+allocator cleared every frame for `"{...}"` strings. That would make a
+string kept across frames (a title made before the game loop, a
+message shown for a while) quietly turn into garbage. Strings are
+kept for the whole program instead. The cost is a little memory per
+string made: building one string every frame of a game is about 2 MB
+an hour. A `temp` allocator can still come later as an option.

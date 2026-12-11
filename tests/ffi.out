@@ -1,0 +1,13 @@
+ints: 42 -5 9 44 4464 4000000000
+i64: 5000000001, bool: true false
+floats: 2.5 6 3.75
+stack args: 28 15.5
+strings: 7 0 [hello from C] 12
+color Color{r = 10, g = 20, b = 30, a = 255}, sum 315, brighter Color{r = 15, g = 25, b = 35, a = 255}
+changed Color{r = 10, g = 200, b = 30, a = 200}, sum 440, literal 256
+vec2 Vec2{x = 3, y = 4}, len2 25, 0.5
+rect Rect{x = 10, y = 10, w = 4, h = 2} grown Rect{x = 9, y = 9, w = 6, h = 4} area 24
+tex Tex{id = 77, w = 64, h = 32, mips = 1, format = 7}, pixels 2125
+cam Cam{offset = Vec2{x = 1, y = 2}, target = Vec2{x = 10, y = 0}, rot = 0.5, zoom = 1}, check 14.5
+colors [Color{r = 100, g = 0, b = 0, a = 255}, Color{r = 101, g = 2, b = 3, a = 255}, Color{r = 102, g = 4, b = 6, a = 255}] total 1083
+exit 0

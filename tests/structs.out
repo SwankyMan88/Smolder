@@ -1,0 +1,24 @@
+Player{name = "Colin", hp = 100, pos = Vec2{x = 1, y = 2}, state = Idle, alive = true}
+Colin has 100 hp at (1, 2)
+Colin: hp 70, state Walk, pos Vec2{x = 4, y = 1}
+healed: 100
+alive: false, state: idle
+Player{name = "Bob", hp = 7, pos = Vec2{x = 0, y = 14}, state = Idle, alive = true}
+Ann is jumping, hp 100
+bump gives 105, v.x is still 5
+add: Vec2{x = 6, y = 7} then 12
+Colin Copy
+turn 0: East
+turn 1: South
+turn 2: West
+turn 3: North
+turn 4: East
+facing east
+idle or jumping
+down
+0: none
+1: few
+2: few
+3: few
+4: many
+exit 0

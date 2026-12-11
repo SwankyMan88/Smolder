@@ -1,0 +1,27 @@
+1 2: true true false false false true
+2 2: false true false true true false
+-3 -7: false false true true false true
+true true: and=true or=true not=false
+  both
+  either
+true false: and=false or=true not=false
+  either
+false true: and=false or=true not=true
+  either
+  only y
+false false: and=false or=false not=true
+  neither
+  said a
+  said c
+right
+0: 13579
+1: 13579
+2: 13579
+4: 13579
+collatz(10) takes 6 steps
+k = -2, k*k = 4, -k = 2
+k = -1, k*k = 1, -k = 1
+k = 0, k*k = 0, -k = 0
+k = 1, k*k = 1, -k = -1
+k = 2, k*k = 4, -k = -2
+exit 0

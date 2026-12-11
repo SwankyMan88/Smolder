@@ -1,0 +1,11 @@
+What is your name? How old are you? Hello Colin, next year you will be 42.
+3 numbers, total 35, ended: true
+reading again after the end gives []
+saved: true, exists: true
+[Score{name = "Colin", points = 30}, Score{name = "Ann", points = 45}]
+text: [Colin,30
+Ann,45
+]
+deleted: true, exists now: false
+missing file reads as [], exists false
+exit 0

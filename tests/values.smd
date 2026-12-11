@@ -1,0 +1,52 @@
+// Edge values, strings, constants and return types.
+
+BIG :: 0x7fffffffffffffff
+SMALL :: -BIG - 1
+GREETING :: "hi"
+ON :: !false && 3 > 2
+
+pick :: fn(s: str, b: bool) -> str {
+    if b {
+        return s
+    }
+    "other"
+}
+
+countdown :: fn(n: int) {
+    if n == 0 {
+        return
+    }
+    print(n)
+    countdown(n - 1)
+}
+
+mix :: fn(a: int, s: str, b: bool, c: int) {
+    print("{a} [{s}] {b} {c}")
+}
+
+main :: fn() -> int {
+    print("{BIG} {SMALL} {0} {-5} {BIG + 1}")
+    print("{1000000 * 1000000} {-7 / 2} {-7 % 2} {7 / -2} {100000 * 3}")
+    var big = 3000000000
+    print("{big} {big * -2} {big + big}")
+
+    var s: str
+    var t = GREETING
+    print("[{s}] {t} {ON} {pick("mine", true)} {pick("mine", false)}")
+
+    var x = 10
+    x += 5
+    x -= 20
+    x *= -3
+    x /= 4
+    print("x = {x}")
+
+    var a = 1
+    var b = 2
+    mix(a, "two", a < b, b)
+    mix(a + b, t, !ON, -a)
+
+    countdown(3)
+    print("braces {{ok}} tab:\tend")
+    3
+}

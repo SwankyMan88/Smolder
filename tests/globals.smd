@@ -1,0 +1,102 @@
+// Global variables, and the built-in game helpers (with output that
+// is the same every run).
+
+Vec2 :: struct {
+    x = 1
+    y = 2
+}
+
+Mode :: enum { Menu, Play, Over }
+
+var score = 0
+var lives = 3
+var name = "player"
+var pos: Vec2
+var mode = Mode.Menu
+var big = 5000000000
+var start = make_start()
+var doubled = lives * 2
+
+make_start :: fn() {
+    print("setting up start (runs before main)")
+    Vec2{ x = 10, y = 20 }
+}
+
+add_score :: fn(n: int) {
+    score += n
+    if score >= 100 {
+        lives += 1
+        score -= 100
+    }
+}
+
+// Changes a global and returns a value.
+bump :: fn() {
+    score += 1000
+    1
+}
+
+Vec2.move :: fn(self: ^Vec2, dx: int, dy: int) {
+    self.x += dx
+    self.y += dy
+}
+
+main :: fn() {
+    print("{score} {lives} {name} {pos} {mode} {big} {start} {doubled}")
+
+    add_score(60)
+    add_score(70)
+    print("score {score}, lives {lives}")
+
+    name = "Colin"
+    mode = .Play
+    pos.move(3, 4)
+    pos.x *= 10
+    start = Vec2{ x = -1 }
+    print("{name} {mode} {pos} {start}")
+
+    // The left side is read before the call on the right changes it.
+    score = 5
+    var r = score + bump()
+    print("r = {r}, score = {score}")
+
+    var count = 0
+    for i in 0..1000 {
+        count += 1
+        score -= 1
+    }
+    print("count {count}, score {score}")
+
+    // Built-in helpers
+    var ok = true
+    for i in 0..1000 {
+        var v = random(1, 6)
+        if v < 1 || v > 6 {
+            ok = false
+        }
+    }
+    print("random stays in 1..6: {ok}, random(4, 4) = {random(4, 4)}")
+
+    var t0 = time_ms()
+    var frames = 0
+    while frame(100) {
+        frames += 1
+        if frames == 5 {
+            break
+        }
+    }
+    print("5 frames at 100 fps took at least 30 ms: {time_ms() - t0 >= 30}")
+    print("frame_count {frame_count()}, frame_ms in range: {frame_ms() >= 5 && frame_ms() < 200}")
+
+    write("no new line, ")
+    write(42)
+    write(" then ")
+    print("one")
+
+    color("red")
+    write("red")
+    color("reset")
+    background("bright_blue")
+    draw(2, 3, "at 2,3 hp {lives}")
+    print("")
+}

@@ -1,0 +1,12 @@
+* text=auto
+
+# cmd needs CRLF in batch files.
+*.bat text eol=crlf
+
+# Test input and expected output are compared byte for byte.
+*.out -text
+*.in -text
+
+*.dll binary
+*.ico binary
+*.png binary

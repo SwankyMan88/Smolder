@@ -1,0 +1,10 @@
+main :: fn() {
+    var frame = 0
+    while true {
+        frame += 1
+        print("frame {frame}")
+        if frame == 100 {
+            break
+        }
+    }
+}

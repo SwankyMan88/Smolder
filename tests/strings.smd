@@ -1,0 +1,86 @@
+// Strings: comparing, joining, characters, slicing, searching,
+// splitting and turning text into numbers.
+
+Cmd :: struct {
+    name = ""
+    count = 0
+}
+
+parse :: fn(line: str) -> Cmd {
+    var words = line.trim().split(" ")
+    var c = Cmd{ name = words[0] }
+    if words.len > 1 && words[1].is_int() {
+        c.count = words[1].to_int()
+    }
+    c
+}
+
+run :: fn(c: Cmd) {
+    match c.name {
+        "go", "walk" => print("  moving {c.count} steps")
+        "look" => print("  you see a door")
+        "" => print("  (nothing typed)")
+        else => print("  unknown command '{c.name}'")
+    }
+}
+
+shout :: fn(s: str) {
+    // Upper case, one character at a time.
+    var out = ""
+    for i in 0..s.len {
+        var ch = s[i]
+        if ch >= 'a' && ch <= 'z' {
+            out = out + char(ch - 'a' + 'A')
+        } else {
+            out = out + s.slice(i, i + 1)
+        }
+    }
+    out
+}
+
+main :: fn() {
+    var a = "ember"
+    var b = "emb" + "er"
+    print("{a == b} {a != b} {a == "Ember"} {"" == ""} {a.len}")
+    if a == b && b != "x" {
+        print("equal strings compare equal")
+    }
+
+    print("first char {a[0]} is 'e': {a[0] == 'e'}, last {a[a.len - 1]}")
+    print("slice [{a.slice(1, 4)}] [{a.slice(0, 0)}] [{a.slice(5, 5)}]")
+
+    var s = "the quick brown fox"
+    print("find {s.find("quick")} {s.find("cat")} {s.find_from("o", 13)}")
+    print("contains {s.contains("brown")} starts {s.starts_with("the")} ends {s.ends_with("fox")} {s.ends_with("dog")}")
+    print(s.split(" "))
+    print("a,,b,".split(","))
+    print("[{"   padded text \t\n".trim()}]")
+    print("line one\r\nline two\nline three\n".lines())
+
+    var nums = ["42", "-7", " +3 ", "4x", "", "-", "2.5"]
+    for n in nums {
+        print("'{n}': is_int {n.is_int()} -> {n.to_int()}, is_f64 {n.is_f64()} -> {n.to_f64()}")
+    }
+    print("{"1e3".to_f64()} {"-0.125".to_f64()} {"3.".is_f64()} {".5".to_f64()} {"1e".is_f64()}")
+
+    var total = 0
+    for part in "10,20,30,40".split(",") {
+        total += part.to_int()
+    }
+    print("total {total}")
+
+    for line in ["go 3", "look", "  walk 10  ", "dance", ""] {
+        print("> {line}")
+        run(parse(line))
+    }
+
+    print(shout("Hello, ember 2!"))
+    var joined = ""
+    for w in ["a", "b", "c"] {
+        joined = joined + w + "-"
+    }
+    print(joined)
+
+    // Runtime error: a slice outside the string
+    print(a.slice(2, 9))
+}

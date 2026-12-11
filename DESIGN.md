@@ -1,0 +1,101 @@
+# Smolder design: speed and size
+
+Goal (2026-12-10): the smallest .exe files we can make, a compiler
+that builds large programs much faster than C or C++ compilers, and
+fast programs.
+
+## Where we are
+
+Measured on this PC. Compile time is for the whole build, writing the
+.exe included. There is no separate link step.
+
+| | Smolder | gcc -O0 | gcc -O2 |
+|---|---|---|---|
+| hello world .exe | 1,024 bytes | ~50 KB+ | ~50 KB+ |
+| compile 450,000 lines | 0.6 s | | |
+| fib(36), recursion | 102 ms (was 131) | 97 ms | 50 ms |
+| 400M-step loop | 222 ms (was 440) | 506 ms | 317 ms |
+| game: f64 physics, 1,000 balls x 20,000 steps | 157 ms (was 191) | 146 ms | 54 ms |
+| sieve: 20M-item list of bool | 518 ms (was 594) | 267 ms | 161 ms |
+| print 20,000 lines | 32 ms | | |
+
+"was" is before variables were kept in registers (2026-12-10).
+
+Where the rest of the gap to gcc -O2 is:
+- Calls: arguments go through the stack, and every function sets up
+  a frame. (game: 20 million method calls)
+- Expressions: every value passes through rax, and every f64 goes in
+  and out of an SSE register for each operation.
+- Lists of bool take 8 bytes per item instead of 1. (sieve)
+
+`smolder file.smd --stats` shows the size of each part of the .exe and
+how many functions were used.
+
+Run `tests\run.bat` after every change. It checks that the output
+of each program is unchanged.
+
+## Why Smolder can compile fast (design rules)
+
+These are rules for the language. They keep compiling fast no matter
+how big a program gets.
+
+1. **No headers, no textual `#include`.** C and C++ re-read the same
+   headers for every file. Smolder reads each module once.
+2. **Declarations can be in any order.** No forward declarations and
+   no need to read files twice.
+3. **Generics stay simple.** No C++-style templates that can run code
+   at compile time without limit.
+4. **No separate linker.** The compiler writes the .exe directly.
+5. **Every stage is linear.** Each stage looks at each token or node
+   a fixed number of times. Never add a step that is slower than
+   linear in program size.
+6. **Modules can be checked and compiled in parallel.** A module's
+   public interface is known from its declarations alone.
+
+## Plan
+
+Ordered by value for effort. Each step is measured before and after.
+
+### Size of the .exe
+
+- [x] One section for code and read-only data (saves 512 bytes).
+- [x] Shortest instruction forms (8-bit offsets and immediates).
+- [x] Only emit functions that are reachable from `main`. This matters
+      once libraries exist: unused library code costs nothing.
+- [x] Global variables take no space in the file (zero-filled section).
+- [ ] Leave out `sub rsp, 0` in functions with no locals (7 bytes each).
+- [ ] Short jumps (2 bytes instead of 5-6) where the target is close.
+- [ ] Share runtime helpers; never inline big helpers.
+- [ ] Optional `--tiny` mode: smaller-than-standard PE alignment
+      (~400 byte hello world). Not the default, because antivirus
+      programs often flag unusual .exe layouts.
+
+### Compile speed
+
+- [ ] Benchmark file and timer built in: `smolder --time big.smd`.
+- [ ] Arena allocation for AST nodes (one big block, no `new` each).
+- [ ] Intern names: compare numbers, not strings, in the checker.
+- [ ] Replace `std::map` lookups with flat hash tables.
+- [ ] Generate code for functions on several threads, then join.
+- [ ] Cache compiled modules so unchanged libraries are not rebuilt.
+
+### Speed of the output
+
+- [x] Use numbers and variables straight from instructions.
+- [x] Conditions jump directly on the comparison.
+- [x] Loops test at the bottom (one jump per pass).
+- [x] Keep the most used simple variables in registers (rbx, r12-r15),
+      loop variables first.
+- [ ] Pass the first 4 arguments in registers.
+- [ ] Keep f64 values in SSE registers across operations.
+- [ ] Store bool list items as 1 byte.
+- [ ] Skip the frame setup in small functions that need none.
+- [x] Buffer output: one write per `print` line (and one per game
+      frame), not one per piece.
+- [ ] Inline small functions.
+- [ ] Turn `x / 8`, `x * 8` into shifts where safe.
+- [ ] Release mode `smolder -O`: extra optimizations that cost
+      compile time. The default build stays fast.
+
+The default build will always favour compile speed. `-O` is where
+slower optimizations go, so day-to-day builds stay instant.

@@ -1,0 +1,20 @@
+// Saving and loading a list of lines, used by examples/todo.smd.
+
+// One item per line. Gives an empty list if the file is not there.
+load :: fn(path: str) -> []str {
+    var items: []str
+    for line in read_file(path).lines() {
+        if line.trim() != "" {
+            items.add(line)
+        }
+    }
+    items
+}
+
+save :: fn(path: str, items: []str) -> bool {
+    var text = ""
+    for item in items {
+        text = text + item + "\n"
+    }
+    write_file(path, text)
+}

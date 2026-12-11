@@ -1,0 +1,26 @@
+Hello, Colin! (1/2)
+Hello, Colin! (2/2)
+HP: 70/100  low: false
+HP: 40/100  low: true
+HP: 10/100  low: true
+HP: 0/100  low: true
+2 + 3 = 5
+fib(20) = 6765
+-7 / 2 = -3, -7 % 2 = -1
+sum of even numbers up to 10: 30
+1
+2
+Fizz
+4
+Buzz
+Fizz
+7
+8
+Fizz
+Buzz
+11
+Fizz
+13
+14
+FizzBuzz
+exit 0

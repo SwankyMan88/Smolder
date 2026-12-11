@@ -1,0 +1,114 @@
+// Catch the falling stars!
+// Move with the arrow keys (or A and D). Escape quits.
+// The more you catch, the more stars fall at once.
+
+WIDTH :: 40
+HEIGHT :: 18
+PADDLE :: 2  // the paddle reaches this far each side of its middle
+
+State :: enum { Playing, Over }
+
+Star :: struct {
+    x = 0
+    y = 0
+    speed = 1  // rows per step
+}
+
+var player = WIDTH / 2
+var score = 0
+var lives = 3
+var state = State.Playing
+var steps = 0
+var stars: []Star
+var message = ""
+
+new_star :: fn() {
+    Star{ x = random(1, WIDTH - 2), y = -random(0, 8), speed = random(1, 2) }
+}
+
+update :: fn() {
+    if (key_down("left") || key_down("a")) && player > PADDLE {
+        player -= 1
+    }
+    if (key_down("right") || key_down("d")) && player < WIDTH - 1 - PADDLE {
+        player += 1
+    }
+
+    // Stars move every third frame; one more star for every 5 caught.
+    steps += 1
+    if steps % 3 != 0 {
+        return
+    }
+    while stars.len < 2 + score / 5 {
+        stars.add(new_star())
+    }
+    var i = 0
+    while i < stars.len {
+        var s = stars[i]
+        s.y += s.speed
+        if s.y < HEIGHT - 1 {
+            stars[i] = s
+            i += 1
+            continue
+        }
+        // At the bottom: caught or missed. Either way it goes.
+        if s.x >= player - PADDLE && s.x <= player + PADDLE {
+            score += 1
+            message = "Caught one! {score} so far"
+        } else {
+            lives -= 1
+            message = "Missed! {lives} lives left"
+        }
+        stars.remove(i)
+    }
+    if lives <= 0 {
+        state = .Over
+    }
+}
+
+show :: fn() {
+    clear()
+    color("yellow")
+    for s in stars {
+        if s.y >= 0 {
+            draw(s.x, s.y, "*")
+        }
+    }
+
+    color("green")
+    draw(player - PADDLE, HEIGHT - 1, "=====")
+
+    color("gray")
+    for x in 0..WIDTH {
+        draw(x, HEIGHT, "-")
+    }
+    color("white")
+    draw(0, HEIGHT + 1, "Score {score}   Lives {lives}   Stars {stars.len}   Esc quits")
+    color("cyan")
+    draw(0, HEIGHT + 2, message)
+}
+
+game_over :: fn() {
+    clear()
+    color("bright_red")
+    draw(WIDTH / 2 - 5, HEIGHT / 2, "GAME OVER")
+    color("white")
+    draw(WIDTH / 2 - 9, HEIGHT / 2 + 2, "Score {score}. Esc quits.")
+}
+
+main :: fn() {
+    hide_cursor()
+    while frame(30) {
+        match state {
+            .Playing => {
+                update()
+                show()
+            }
+            .Over => game_over()
+        }
+    }
+
+    clear()
+    color("reset")
+    print("Thanks for playing! Score: {score}")
+}
