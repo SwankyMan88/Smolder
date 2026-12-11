@@ -608,7 +608,8 @@ enum ExprKind {
     E_LIST,       // [a, b, c]
     E_LEN,        // x.len, once the checker knows x has a length
     E_DEREF,      // p^: the value a pointer points to
-    E_NIL         // nil, until the checker knows which pointer type
+    E_NIL,        // nil, until the checker knows which pointer type
+    E_IF          // if c { a } else { b }: lhs = c, rhs = a, args[0] = b
 };
 
 struct Expr {
@@ -1323,9 +1324,48 @@ struct Parser {
             e->kind = E_FLOAT;
             e->num = f64_bits(strtod(k.text.c_str(), nullptr));
             return e;
+        case T_IF:
+            take();
+            return parse_if_expr(e);
         default:
             fail(k.pos, "expected a value, found " + show(k));
         }
+    }
+
+    // if c { a } else { b }, used as a value. Each branch is one value;
+    // 'else if' chains work, and 'else' is required.
+    Expr* parse_if_expr(Expr* e) {
+        e->kind = E_IF;
+        e->lhs = parse_head();
+        e->rhs = branch_value();
+        size_t j = i;
+        while (t[j].kind == T_NEWLINE) j++;
+        if (t[j].kind != T_ELSE)
+            fail(cur().pos, "an 'if' used as a value needs an 'else' (which value otherwise?)");
+        i = j;
+        take();
+        if (at(T_IF)) {
+            Expr* in = new Expr;
+            in->pos = take().pos;
+            e->args.push_back(parse_if_expr(in));
+        } else {
+            e->args.push_back(branch_value());
+        }
+        return e;
+    }
+
+    // { value } of an if used as a value.
+    Expr* branch_value() {
+        expect(T_LBRACE, "'{'");
+        skip_lines();
+        if (at(T_RBRACE)) fail(cur().pos, "this branch needs a value");
+        Expr* v = parse_inner();
+        skip_lines();
+        if (!at(T_RBRACE))
+            fail(cur().pos, "a branch of an 'if' used as a value holds one value; "
+                            "use an if statement for more");
+        take();
+        return v;
     }
 
     static int64_t to_int(const Token& k) {
@@ -2154,12 +2194,9 @@ struct Checker {
 
         // The last value in a function is its result. main only returns
         // a value (the exit code) when it says '-> int'.
+        // An if/else at the end gives a value from each branch.
         bool tail_ok = f->name != "main" || f->ret_written != TY_NONE;
         block(f->body, tail_ok);
-        if (!f->body.empty() && f->body.back()->tail) {
-            Expr* e = f->body.back()->e;
-            rets.push_back({e->pos, e->type});
-        }
 
         Type t = f->ret_written;
         if (t == TY_NONE) t = rets.empty() ? TY_VOID : rets[0].second;
@@ -2264,12 +2301,16 @@ struct Checker {
             Expr* e = s->e;
             if (e->kind == E_CALL) {
                 e->type = call(e, true);
-                if (last && e->type != TY_VOID) s->tail = true;
+                if (last && e->type != TY_VOID) {
+                    s->tail = true;
+                    rets.push_back({e->pos, e->type});
+                }
                 break;
             }
             expr(e, last ? cur->ret_written : TY_NONE);
             if (!last) fail(e->pos, "this value is not used");
             s->tail = true;
+            rets.push_back({e->pos, e->type});
             break;
         }
         case S_VAR: {
@@ -2318,11 +2359,15 @@ struct Checker {
             need_type(s->e, et, target->type, "'" + target->text + "'");
             break;
         }
-        case S_IF:
+        case S_IF: {
+            // Last in a function, with an else: each branch's last value
+            // is the function's result.
+            bool tail = last && !s->els.empty();
             cond(s->e);
-            block(s->body);
-            block(s->els);
+            block(s->body, tail);
+            block(s->els, tail);
             break;
+        }
         case S_WHILE:
             cond(s->e);
             loops++;
@@ -2510,6 +2555,30 @@ struct Checker {
             break;
         }
         case E_UNARY: t = unary_type(e, expr(e->lhs)); break;
+        case E_IF: {
+            Type c = expr(e->lhs);
+            if (c != TY_BOOL) fail(e->lhs->pos, "the condition of 'if' must be a bool, got " + type_name(c));
+            Expr* x = e->rhs;
+            Expr* y = e->args[0];
+            Type a = x->kind == E_DOTNAME || x->kind == E_NIL ? TY_NONE : expr(x, want);
+            Type b = expr(y, want ? want : a);
+            if (!a) a = expr(x, want ? want : b);
+            need_value(x, a);
+            need_value(y, b);
+            // if c { 1 } else { 2.5 }: the whole number becomes an f64.
+            if (a == TY_INT && b == TY_F64 && int_const(x)) {
+                const_to_f64(x);
+                a = TY_F64;
+            } else if (a == TY_F64 && b == TY_INT && int_const(y)) {
+                const_to_f64(y);
+                b = TY_F64;
+            }
+            if (a != b)
+                fail(e->pos, "both branches of this 'if' must give the same type, got " +
+                             type_name(a) + " and " + type_name(b));
+            t = a;
+            break;
+        }
         case E_BINARY: {
             // The left side's type helps the right side: s == .Walk
             Type l, r;
@@ -6050,9 +6119,13 @@ struct Gen {
     void block(const std::vector<Stmt*>& list) {
         defers.push_back({});
         for (Stmt* s : list) stmt(s);
-        if (!leaves(list)) {
+        if (!leaves(list) && !defers.back().empty()) {
+            // A value the block ends with must outlive its defers.
+            bool keep = list.back()->tail;
             std::vector<Stmt*> mine = defers.back();
+            if (keep) save_result();
             run_defers(mine);
+            if (keep) load_result();
         }
         defers.pop_back();
     }
@@ -6426,6 +6499,16 @@ struct Gen {
             ptr_value(e->lhs);
             load_at(RAX, 0, e->type);
             break;
+        case E_IF: {
+            int other = a.label(), end = a.label();
+            cond_jump(e->lhs, false, other);
+            expr(e->rhs);
+            a.jmp(end);
+            a.bind(other);
+            expr(e->args[0]);
+            a.bind(end);
+            break;
+        }
         case E_DOTNAME:
         case E_NIL:
             break;  // the checker turns these into E_ENUMVAL and E_INT

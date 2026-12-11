@@ -29,6 +29,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `std::fstream`, `std::getline` | `read_file`, `write_file`, `read_line` | ✅ |
 | bounds-checked access (`.at()`) | every index is checked | ✅ always on |
 | bitwise `& \| ^ ~ << >>`, `0b` literals | `& \| ~ << >>`, `0b1010` (`~` is xor too) | ✅ |
+| `c ? a : b` | `if c { a } else { b }` | ✅ |
 
 ## What's missing
 
@@ -38,7 +39,7 @@ work on one, open an issue first so we can agree on the syntax.
 |---|---|---|
 | Small integer types in normal code (`uint8_t`, `int32_t`, `float`) | 🟡 | `u8`, `i32`, `f32` and friends only work in `extern` code. |
 | Multiple return values (`std::tuple`, structured bindings) | 🟡 | Syntax is designed (`var x, y = f()`), not built yet. |
-| `if` / `match` as an expression (`?:`) | ❌ | `var x = if a { 1 } else { 2 }` |
+| `match` as an expression | ❌ | `if` already works as one: `var x = if a { 1 } else { 2 }` |
 | Function pointers | ❌ | `var f = my_fn` isn't allowed yet. |
 | Lambdas and closures | ❌ | `fn(x: int) { x * 2 }` as a value. |
 | Templates / generics | ❌ | Biggest gap. Lists are generic, user code can't be. |
@@ -88,8 +89,8 @@ work on one, open an issue first so we can agree on the syntax.
 
 ## Suggested order
 
-1. ~~Bitwise operators~~ (done), `f32` / small ints in normal code,
-   `if` as an expression: small, widely useful.
+1. ~~Bitwise operators~~ (done), ~~`if` as an expression~~ (done),
+   `f32` / small ints in normal code: small, widely useful.
 2. Multiple return values (already designed).
 3. Hash map and `sort` in the built-in library.
 4. Function pointers, then closures.

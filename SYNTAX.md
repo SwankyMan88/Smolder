@@ -18,6 +18,7 @@ Working today:
 - Math `+ - * / %`, comparisons, `&& || !`.
 - Bits: `& | ~ << >>`, `~x`, `&= |= ~= <<= >>= %=`, and `0b1010`
   (see "Bits" below).
+- `if` as a value: `var x = if a { 1 } else { 2 }`.
 - `if` / `else if` / `else`, `while`, `for i in a..b` and `a..=b`,
   `break`, `continue`, `return`.
 - `print(x)` for any value, and string interpolation inside `print`.
@@ -377,6 +378,34 @@ for enemy, i in enemies { } // with index
 
 break
 continue
+```
+
+### `if` as a value
+
+`if` can give a value, like `?:` in C. Each branch holds one value,
+and the `else` is required.
+
+```
+var label = if hp > 50 { "fine" } else { "hurt" }
+var dir = if x > 0 { 1 } else if x < 0 { -1 } else { 0 }
+print("you are {if alive { "alive" } else { "gone" }}")
+```
+
+Only the branch taken runs. Both branches must give the same type (a
+whole number joins an f64: `if a { 2 } else { 3.5 }` is an f64).
+
+An `if` / `else` at the end of a function gives the function's result,
+and those branches can be whole blocks:
+
+```
+grade :: fn(score: int) {
+    if score >= 90 {
+        "A"
+    } else {
+        var gap = 90 - score
+        "{gap} points to an A"
+    }
+}
 ```
 
 ## Structs

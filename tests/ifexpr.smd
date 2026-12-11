@@ -1,0 +1,95 @@
+// 'if' used as a value.
+
+Mood :: enum { Happy, Sad, Angry }
+
+Box :: struct {
+    w = 1
+    h = 1
+}
+
+magnitude :: fn(x: int) {
+    return if x < 0 { -x } else { x }
+}
+
+sign :: fn(x: int) -> int {
+    return if x > 0 { 1 } else if x < 0 { -1 } else { 0 }
+}
+
+// An if/else at the end of a function gives its result.
+grade :: fn(score: int) {
+    if score >= 90 {
+        "A"
+    } else if score >= 75 {
+        var bonus = score - 75
+        "B+{bonus}"
+    } else {
+        "C"
+    }
+}
+
+// The result survives defers.
+size :: fn(wide: bool) {
+    defer print("size done")
+    if wide {
+        defer print("wide done")
+        Box{ w = 30, h = 2 }
+    } else {
+        Box{}
+    }
+}
+
+fact :: fn(n: int) -> int {
+    if n <= 1 { 1 } else { n * fact(n - 1) }
+}
+
+pick :: fn(n: int) -> int {
+    print("pick {n}")
+    n
+}
+
+main :: fn() {
+    var hp = 30
+    var label = if hp > 50 { "fine" } else { "hurt" }
+    print(label)
+    print(magnitude(-7))
+    print(magnitude(7))
+    print(sign(-3))
+    print(sign(0))
+    print(sign(9))
+
+    // only the branch taken runs
+    var v = if hp > 10 { pick(1) } else { pick(2) }
+    print(v)
+
+    // a whole number joins an f64
+    var speed = if hp < 50 { 2 } else { 3.5 }
+    print(speed)
+
+    // enums and structs
+    var m: Mood = if hp < 10 { .Sad } else { .Happy }
+    print(m)
+    var big = hp > 20
+    var b = if big { Box{ w = 10, h = 20 } } else { Box{} }
+    print(b.w * b.h)
+
+    // inside other expressions, over several lines
+    var total = 100 + if big {
+        5
+    } else {
+        0
+    }
+    print(total)
+    print("hp is {if hp % 2 == 0 { "even" } else { "odd" }}")
+
+    var lines = [1, 2, 3]
+    var n = if lines.len > 2 { lines[2] } else { 0 }
+    print(n)
+
+    print(grade(95))
+    print(grade(80))
+    print(grade(10))
+    var s = size(true)
+    print(s.w * s.h)
+    print(size(false).w)
+    print(fact(10))
+}
