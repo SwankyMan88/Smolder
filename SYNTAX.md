@@ -64,6 +64,7 @@ Working today:
 
 - `list.sort()`, and `<` `<=` `>` `>=` on strings.
 - Functions as values: `var f = double`, `fn(int) -> int` types.
+- Hash maps: `map[str]int`, `m[k]`, `has`, `remove`, `for k, v in m`.
 
 Not built yet: `u64`.
 
@@ -437,6 +438,51 @@ Rules:
 - Do not add to or remove from a list while a `for x in` loop runs over
   it; use an index loop (`while i < list.len`) for that.
 - Printing shows `[1, 2, 3]`.
+
+## Maps
+
+`map[K]V` holds values found by a key: a hash map, like Python's dict
+or C++'s `unordered_map`.
+
+```
+var ages: map[str]int              // an empty map
+ages["Ada"] = 36                   // add or change
+print(ages["Ada"])                 // 36
+print(ages["nobody"])              // 0: a missing key reads as the zero value
+if ages.has("Ada") { }
+ages.remove("Ada")
+print(ages.len)
+ages.clear()
+
+for name, age in ages {            // in the order the keys were added
+    print("{name} is {age}")
+}
+for name in ages { }               // just the keys
+
+var counts: map[str]int
+for w in text.split(" ") {
+    counts[w] += 1                 // counting words: a new key starts at 0
+}
+
+var stock: map[int]Item
+stock[7].count += 1                // change a field in place
+var groups: map[str][]int
+groups["odd"].add(3)               // a new key gets an empty list
+```
+
+Rules:
+- Keys can be ints (of any size), strings, enums or bools; values can
+  be anything.
+- **Maps are shared, like lists:** `var b = a` and passing a map to a
+  function give the same map.
+- Reading a missing key does not add it; writing to it, changing a
+  field of it or calling a list method on it does.
+- Removing a key moves the last-added entry into its place, so the
+  order of a `for` loop can change after a remove.
+- Do not add or remove keys inside a `for` loop over the same map.
+- The map needs to be in a variable (or a field) for `m[k]`, not the
+  result of a call.
+- Printing a whole map is not supported yet; loop over it instead.
 
 ## Control flow
 

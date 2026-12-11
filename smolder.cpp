@@ -421,6 +421,7 @@ struct TypeInfo {
     bool unsig = false;                 // K_INT: u8, u16, u32
     std::vector<TypeInfo*> params;      // K_FN: parameter types
     TypeInfo* ret = nullptr;            // K_FN: result type
+    TypeInfo* key = nullptr;            // a map: the key type (elem is the value type)
 
     TypeInfo(Kind k, const std::string& n, int s, int b = 64, bool u = false)
         : kind(k), name(n), slots(s), bits(b), unsig(u) {}
@@ -584,6 +585,7 @@ struct TypeExpr {
     bool fn = false;               // fn(A, B) -> R: a function value
     std::vector<TypeExpr*> params;
     TypeExpr* ret = nullptr;
+    TypeExpr* key = nullptr;       // map[K]V: K (and elem is V)
 };
 
 struct Stmt;
@@ -643,11 +645,21 @@ struct StructDecl {
     int c_bytes = 0;        // its size and alignment in C
     int c_align = 1;
     bool tuple = false;     // several values, like (int, str): fields "0", "1", ...
+    bool map = false;       // map[K]V: lists of keys, values and hash slots
 };
 
 static bool is_tuple(Type t) {
     return t && t->kind == K_STRUCT && t->st->tuple;
 }
+
+// A map is a struct of three lists, so copies share the same entries,
+// like lists do: (keys) []K, (vals) []V, and (slots) []int, the hash
+// table (each slot holds an entry's index + 1, or 0 if empty).
+static bool is_map(Type t) {
+    return t && t->kind == K_STRUCT && t->st->map;
+}
+
+enum { MAP_KEYS, MAP_VALS, MAP_SLOTS };
 
 struct EnumDecl {
     std::string name;
@@ -670,7 +682,8 @@ enum ExprKind {
     E_NIL,        // nil, until the checker knows which pointer type
     E_IF,         // if c { a } else { b }: lhs = c, rhs = a, args[0] = b
     E_TUPLE,      // a, b: several values, until the checker makes it a struct literal
-    E_FNREF       // a function used as a value: fn
+    E_FNREF,      // a function used as a value: fn
+    E_MAPAT       // m[k]: lhs = m, rhs = k; fn finds (num 0) or makes (num 1) the entry
 };
 
 struct Expr {
@@ -700,7 +713,8 @@ struct Expr {
 };
 
 // List methods: list.add(x) and so on.
-enum { LOP_NONE, LOP_ADD, LOP_INSERT, LOP_REMOVE, LOP_POP, LOP_CLEAR, LOP_SLICE };
+enum { LOP_NONE, LOP_ADD, LOP_INSERT, LOP_REMOVE, LOP_POP, LOP_CLEAR, LOP_SLICE,
+       LOP_MAPDEL, LOP_MAPCLEAR };
 
 enum StmtKind {
     S_EXPR, S_VAR, S_ASSIGN, S_IF, S_WHILE, S_FOR, S_MATCH,
@@ -942,6 +956,15 @@ struct Parser {
                 te->count = parse_inner();
                 expect(T_RBRACK, "']' after the array size");
             }
+            te->elem = parse_type();
+            return te;
+        }
+        if (at(T_IDENT) && cur().text == "map" && t[i + 1].kind == T_LBRACK) {
+            // map[K]V
+            take();
+            take();
+            te->key = parse_type();
+            expect(T_RBRACK, "']' after the key type");
             te->elem = parse_type();
             return te;
         }
@@ -1951,8 +1974,121 @@ struct Checker {
         return t;
     }
 
+    // map[K]V: one type for each key and value type.
+    std::map<std::pair<Type, Type>, Type> maps;
+
+    Type map_of(Type k, Type v, Pos pos) {
+        if (!is_int(k) && k->kind != K_ENUM && k != TY_BOOL && k != TY_STR)
+            fail(pos, "map keys must be ints, strings, enums or bools, not " + k->name);
+        Type& t = maps[{k, v}];
+        if (t) return t;
+        if (v->kind == K_STRUCT) layout(v->st);
+        StructDecl* s = new StructDecl;
+        s->map = true;
+        s->name = "map[" + k->name + "]" + v->name;
+        Type lists[] = {list_of(k), list_of(v), list_of(TY_INT)};
+        const char* names[] = {"(keys)", "(vals)", "(slots)"};
+        for (int j = 0; j < 3; j++) {
+            Field* f = new Field;
+            f->name = names[j];
+            f->type = lists[j];
+            f->off = 8 * j;
+            s->fields.push_back(f);
+        }
+        s->state = 2;
+        t = new TypeInfo(K_STRUCT, s->name, 3);
+        t->st = s;
+        t->key = k;
+        t->elem = v;
+        s->type = t;
+        return t;
+    }
+
+    // The built-in library function for this map's keys: _smolder_map_<what>_int or _str.
+    Fn* map_fn(Type mt, const std::string& what) {
+        Fn* g = fns.get("_smolder_map_" + what + (mt->key == TY_STR ? "_str" : "_int"));
+        cur->calls.push_back(g);
+        check_fn(g);
+        return g;
+    }
+
+    // m.(keys), m.(vals) or m.(slots), already checked.
+    static Expr* map_field(Expr* m, int k) {
+        Expr* f = new Expr;
+        f->kind = E_FIELD;
+        f->pos = m->pos;
+        f->lhs = m;
+        f->field = m->type->st->fields[k];
+        f->text = f->field->name;
+        f->type = f->field->type;
+        return f;
+    }
+
+    // m[k]: find the entry when reading; see make_entry for writing.
+    Type map_index(Expr* e, Type mt) {
+        if (!addressable(e->lhs))
+            fail(e->lhs->pos, "keep the map in a variable before using [ ] on it");
+        Type kt = expr(e->rhs, mt->key);
+        need_value(e->rhs, kt);
+        need_type(e->rhs, kt, mt->key, "the key");
+        e->kind = E_MAPAT;
+        e->num = 0;
+        e->fn = map_fn(mt, "find");
+        e->args = {map_field(e->lhs, MAP_KEYS), map_field(e->lhs, MAP_SLOTS), e->rhs};
+        return mt->elem;
+    }
+
+    // m[k] = v, m[k].x += 1, m[k].add(x): the entry is made if missing.
+    void make_entry(Expr* x) {
+        while (x) {
+            if (x->kind == E_MAPAT) {
+                if (x->num == 0) {
+                    x->num = 1;
+                    x->fn = map_fn(x->lhs->type, "put");
+                }
+                return;
+            }
+            if (x->kind != E_FIELD && x->kind != E_INDEX) return;
+            if (x->kind == E_FIELD && x->lhs->type && x->lhs->type->kind == K_PTR) return;
+            x = x->lhs;
+        }
+    }
+
+    // m.has(k), m.remove(k), m.clear()
+    Type map_call(Expr* e, Type mt) {
+        const std::string& n = e->lhs->text;
+        Expr* m = e->lhs->lhs;
+        auto key = [&]() {
+            arg_count(e, 1);
+            Type kt = expr(e->args[0], mt->key);
+            need_value(e->args[0], kt);
+            need_type(e->args[0], kt, mt->key, "the key");
+            return e->args[0];
+        };
+        if (n == "has") {
+            Expr* k = key();
+            Fn* g = map_fn(mt, "has");
+            return internal_call(e, g->name, {map_field(m, MAP_KEYS), map_field(m, MAP_SLOTS), k});
+        }
+        if (!addressable(m)) fail(m->pos, "keep the map in a variable to change it");
+        if (n == "remove") {
+            Expr* k = key();
+            e->fn = map_fn(mt, "del");
+            e->args = {map_field(m, MAP_KEYS), map_field(m, MAP_SLOTS), k};
+            e->list_op = LOP_MAPDEL;
+        } else if (n == "clear") {
+            arg_count(e, 0);
+            e->list_op = LOP_MAPCLEAR;
+        } else {
+            fail(e->lhs->pos, mt->name + " has no method '" + n + "' (maps have has, remove, clear and len)");
+        }
+        e->self = m;
+        return TY_VOID;
+    }
+
     Type resolve(TypeExpr* te, bool allow_ptr = false) {
         if (!te) return TY_NONE;
+        if (te->key) return map_of(resolve(te->key), resolve(te->elem), te->pos);
         if (te->fn) {
             std::vector<Type> ps;
             for (TypeExpr* x : te->params) ps.push_back(resolve(x));
@@ -2599,7 +2735,7 @@ struct Checker {
     // Can this be assigned to, or have its address taken?
     static bool addressable(Expr* e) {
         if (e->kind == E_NAME) return e->var != nullptr;
-        if (e->kind == E_DEREF) return true;
+        if (e->kind == E_DEREF || e->kind == E_MAPAT) return true;
         if (e->kind == E_FIELD) return e->lhs->type->kind == K_PTR || addressable(e->lhs);
         if (e->kind == E_INDEX) {
             if (e->lhs->type == TY_STR) return false;  // strings cannot be changed
@@ -2672,11 +2808,12 @@ struct Checker {
                 expr(target);
             } else if (target->kind == E_FIELD || target->kind == E_INDEX) {
                 expr(target);
+                make_entry(target);  // m[k] = v makes the entry
                 bool global = target->kind == E_NAME && target->var;  // math.score
                 if (target->kind == E_INDEX && target->lhs->type == TY_STR)
                     fail(target->pos, "strings cannot be changed; make a new one, like a + b");
-                if (!global && ((target->kind != E_FIELD && target->kind != E_INDEX) ||
-                                !addressable(target)))
+                if (!global && ((target->kind != E_FIELD && target->kind != E_INDEX &&
+                                 target->kind != E_MAPAT) || !addressable(target)))
                     fail(target->pos, "only variables, their fields and list items can be assigned to");
             } else {
                 fail(target->pos, "only variables and their fields can be assigned to");
@@ -2747,6 +2884,10 @@ struct Checker {
     // for x in list: x is the element itself, so changing x changes it.
     void for_each(Stmt* s) {
         Type ct = expr(s->e);
+        if (is_map(ct)) {
+            for_map(s);
+            return;
+        }
         if (ct->kind != K_LIST && ct->kind != K_ARRAY)
             fail(s->e->pos, "a for loop goes over a range, a list or an array, not " + type_name(ct));
         size_t mark = vis.size();
@@ -2763,6 +2904,52 @@ struct Checker {
         loops--;
         vis.resize(mark);
     }
+
+    // for k, v in m: becomes a loop over the entries,
+    //     for (i) in 0..m.len { var k = m.(keys)[(i)]  var v = m.(vals)[(i)]  ... }
+    // k and v are copies, in the order the keys were added.
+    void for_map(Stmt* s) {
+        Expr* m = s->e;
+        if (!addressable(m)) fail(m->pos, "keep the map in a variable to loop over it");
+        Var* at = new Var;
+        at->name = "(entry " + std::to_string(++entry_count) + ")";
+        at->pos = s->pos;
+        auto item = [&](Var* v, int k) {
+            Expr* i = new Expr;
+            i->kind = E_NAME;
+            i->pos = v->pos;
+            i->text = at->name;
+            Expr* x = new Expr;
+            x->kind = E_INDEX;
+            x->pos = v->pos;
+            x->lhs = map_field(m, k);
+            x->rhs = i;
+            Stmt* d = new Stmt;
+            d->kind = S_VAR;
+            d->pos = v->pos;
+            d->var = v;
+            d->e = x;
+            return d;
+        };
+        std::vector<Stmt*> head = {item(s->var, MAP_KEYS)};
+        if (s->var2) head.push_back(item(s->var2, MAP_VALS));
+        s->body.insert(s->body.begin(), head.begin(), head.end());
+        Expr* zero = new Expr;
+        zero->kind = E_INT;
+        zero->pos = s->pos;
+        Expr* len = new Expr;
+        len->kind = E_LEN;
+        len->pos = s->pos;
+        len->lhs = map_field(m, MAP_KEYS);
+        len->type = TY_INT;
+        s->var = at;
+        s->var2 = nullptr;
+        s->each = false;
+        s->e = zero;
+        s->e2 = len;
+        stmt(s, false);  // now a range loop
+    }
+    int entry_count = 0;
 
     // A deferred statement runs on the way out of a block, so it cannot
     // jump out itself (a break inside a loop of its own is fine).
@@ -2846,11 +3033,12 @@ struct Checker {
         case E_STR: t = TY_STR; break;
         case E_ENUMVAL: t = e->type; break;
         case E_FNREF: t = e->type; break;  // already checked
+        case E_MAPAT: t = e->type; break;
         case E_INTERP:
             (void)interp_ok;
             for (Expr* part : e->args) {
                 need_value(part, expr(part));
-                printed(part->type);
+                printed(part->type, part->pos);
             }
             t = TY_STR;
             break;
@@ -3053,6 +3241,13 @@ struct Checker {
             e->kind = E_LEN;
             return TY_INT;
         }
+        if (e->text == "len" && is_map(bt)) {
+            e->kind = E_LEN;  // the length of its keys list
+            e->lhs = map_field(e->lhs, MAP_KEYS);
+            return TY_INT;
+        }
+        if (is_map(bt) && e->text[0] != '(')  // (keys) and friends are made by the compiler
+            fail(e->pos, bt->name + " has no field '" + e->text + "'; use m[key]");
         Type st = bt->kind == K_PTR ? bt->elem : bt;
         if (Field* f = find_field(st, e->text)) {
             e->field = f;
@@ -3066,6 +3261,7 @@ struct Checker {
 
     Type index(Expr* e) {
         Type bt = expr(e->lhs);
+        if (is_map(bt)) return map_index(e, bt);
         if (bt == TY_STR) {  // s[i]: the number of the character at i
             Type it = expr(e->rhs);
             if (it != TY_INT) fail(e->rhs->pos, "an index must be an int, got " + type_name(it));
@@ -3213,12 +3409,13 @@ struct Checker {
 
     // A value of type t is printed: printing an f64 inside it needs
     // the f64 writer from the built-in library.
-    void printed(Type t) {
+    void printed(Type t, Pos at = Pos{}) {
         if (!t) return;
+        if (is_map(t)) fail(at, "a map cannot be printed yet; print its entries with 'for k, v in m'");
         if (is_float(t)) writes_f64 = true;
-        if (t->kind == K_LIST || t->kind == K_ARRAY) printed(t->elem);
+        if (t->kind == K_LIST || t->kind == K_ARRAY) printed(t->elem, at);
         if (t->kind == K_STRUCT)
-            for (Field* f : t->st->fields) printed(f->type);
+            for (Field* f : t->st->fields) printed(f->type, at);
     }
 
     void arg_count(Expr* e, size_t n) {
@@ -3285,7 +3482,7 @@ struct Checker {
         if (n == "print" || n == "write") {
             arg_count(e, 1);
             need_value(e->args[0], expr(e->args[0], TY_NONE, true));
-            printed(e->args[0]->type);
+            printed(e->args[0]->type, e->args[0]->pos);
             return TY_VOID;
         }
 
@@ -3294,7 +3491,7 @@ struct Checker {
             int_arg(e->args[0], "x");
             int_arg(e->args[1], "y");
             need_value(e->args[2], expr(e->args[2], TY_NONE, true));
-            printed(e->args[2]->type);
+            printed(e->args[2]->type, e->args[2]->pos);
             e->fn = fns["cursor"];  // draw moves the cursor, then writes
             cur->calls.push_back(e->fn);
             return TY_VOID;
@@ -3478,7 +3675,11 @@ struct Checker {
                 // value.name(...): a method; the value becomes 'self'.
                 Expr* b = c->lhs;
                 Type bt = expr(b);
-                if (bt->kind == K_LIST) return list_call(e, bt);
+                if (bt->kind == K_LIST) {
+                    make_entry(b);  // m[k].add(x) makes m[k] if missing
+                    return list_call(e, bt);
+                }
+                if (is_map(bt)) return map_call(e, bt);
                 if (bt == TY_STR && c->text == "slice") {
                     arg_count(e, 2);
                     int_arg(e->args[0], "the start");
@@ -3506,6 +3707,7 @@ struct Checker {
                                  g->name + "(...)");
                 }
                 bool want_ptr = pt->kind == K_PTR, have_ptr = bt->kind == K_PTR;
+                if (want_ptr && !have_ptr) make_entry(b);
                 if (want_ptr && !have_ptr && !addressable(b))
                     fail(b->pos, "'" + g->name + "' can change its value, so call it on a variable");
                 e->self = b;
@@ -4717,9 +4919,140 @@ _smolder_sift_T :: fn(list: []T, lo: int, root: int, n: int) {
 }
 )SMOLDER";
 
+// Maps: the hash table for keys of type KEY (int or str). Values are
+// kept by the compiled code, in the same order as the keys. slots has
+// a power-of-two size; a slot holds an entry's index + 1, or 0 if it is
+// empty, and a key goes in the first free slot from its hash on.
+static const char* map_src = R"SMOLDER(
+_smolder_map_find_KEY :: fn(keys: []KEY, slots: []int, key: KEY) -> int {
+    if slots.len == 0 {
+        return -1
+    }
+    var mask = slots.len - 1
+    var i = _smolder_hash_KEY(key) & mask
+    while true {
+        var s = slots[i]
+        if s == 0 {
+            return -1
+        }
+        if keys[s - 1] == key {
+            return s - 1
+        }
+        i = (i + 1) & mask
+    }
+    return -1
+}
+
+_smolder_map_has_KEY :: fn(keys: []KEY, slots: []int, key: KEY) -> bool {
+    _smolder_map_find_KEY(keys, slots, key) >= 0
+}
+
+// The index of key's entry, added at the end if it is new.
+_smolder_map_put_KEY :: fn(keys: []KEY, slots: []int, key: KEY) -> int {
+    var found = _smolder_map_find_KEY(keys, slots, key)
+    if found >= 0 {
+        return found
+    }
+    keys.add(key)
+    var n = keys.len
+    if n * 4 > slots.len * 3 {
+        // Over 3/4 full: twice the slots, and every key placed again.
+        var size = 8
+        while size * 3 < n * 4 {
+            size = size * 2
+        }
+        slots.clear()
+        for j in 0..size * 2 {
+            slots.add(0)
+        }
+        for e in 0..n {
+            _smolder_map_place_KEY(keys, slots, e)
+        }
+    } else {
+        _smolder_map_place_KEY(keys, slots, n - 1)
+    }
+    n - 1
+}
+
+_smolder_map_place_KEY :: fn(keys: []KEY, slots: []int, e: int) {
+    var mask = slots.len - 1
+    var i = _smolder_hash_KEY(keys[e]) & mask
+    while slots[i] != 0 {
+        i = (i + 1) & mask
+    }
+    slots[i] = e + 1
+}
+
+// Take key out. The last entry moves into its place (the compiled code
+// moves the value the same way). Returns the index, or -1 if missing.
+_smolder_map_del_KEY :: fn(keys: []KEY, slots: []int, key: KEY) -> int {
+    if slots.len == 0 {
+        return -1
+    }
+    var mask = slots.len - 1
+    var i = _smolder_hash_KEY(key) & mask
+    while slots[i] != 0 && keys[slots[i] - 1] != key {
+        i = (i + 1) & mask
+    }
+    if slots[i] == 0 {
+        return -1
+    }
+    var e = slots[i] - 1
+    // Empty the slot, then place the keys after it again, so no search
+    // stops early at the gap.
+    slots[i] = 0
+    var j = (i + 1) & mask
+    while slots[j] != 0 {
+        var s = slots[j]
+        slots[j] = 0
+        var h = _smolder_hash_KEY(keys[s - 1]) & mask
+        while slots[h] != 0 {
+            h = (h + 1) & mask
+        }
+        slots[h] = s
+        j = (j + 1) & mask
+    }
+    var last = keys.len - 1
+    if e != last {
+        var k = _smolder_hash_KEY(keys[last]) & mask
+        while slots[k] != last + 1 {
+            k = (k + 1) & mask
+        }
+        slots[k] = e + 1
+        keys[e] = keys[last]
+    }
+    keys.pop()
+    e
+}
+)SMOLDER";
+
+static const char* hash_src = R"SMOLDER(
+// Mix the bits so that keys like 1, 2, 3 spread over the table.
+_smolder_hash_int :: fn(k: int) -> int {
+    var h = k * 0x9E3779B97F4A7C15
+    h ~ (h >> 32)
+}
+
+// FNV-1a.
+_smolder_hash_str :: fn(s: str) -> int {
+    var h = 0xCBF29CE484222325
+    for i in 0..s.len {
+        h = (h ~ s[i]) * 0x100000001B3
+    }
+    h ~ (h >> 32)
+}
+)SMOLDER";
+
 // The built-in library, with the sort functions for each item type.
 static std::string prelude_text() {
     std::string out = prelude_src;
+    out += hash_src;
+    for (const char* t : {"int", "str"}) {
+        std::string s = map_src;
+        for (size_t at = 0; (at = s.find("KEY", at)) != std::string::npos; at += strlen(t))
+            s.replace(at, 3, t);
+        out += s;
+    }
     for (const char* t : {"int", "f64", "str"}) {
         std::string s = sort_src;
         for (size_t at = 0; (at = s.find("_T", at)) != std::string::npos; at += 2)
@@ -6351,10 +6684,67 @@ struct Gen {
         case E_DEREF:
             ptr_value(e->lhs);
             break;
+        case E_MAPAT:
+            map_at(e);
+            break;
         default:
             expr(e);  // a struct or array value: rax is its address
             break;
         }
+    }
+
+    // rax = list number k (MAP_KEYS, ...) of the map m.
+    void map_list(Expr* m, int k) {
+        addr_of(m);
+        a.load(RAX, RAX, 8 * k);
+    }
+
+    // m[k]: rax = the address of the value. Reading a missing key gives
+    // the address of a zero value; writing (e->num 1) adds the entry.
+    void map_at(Expr* e) {
+        Type vt = e->type;
+        int n = slots(vt), esz = 8 * n;
+        call_fn(e->fn, nullptr, e->args);  // rax = the entry's index, or -1
+        Loc idx = local(8);
+        a.store(RBP, idx.d, RAX);
+        int have = a.label(), done = a.label();
+        if (e->num == 0) {
+            a.test(RAX);
+            a.jcc(CC_NS, have);
+            Loc z = local(esz);
+            init_value(vt, RBP, z.d);
+            a.lea(RAX, RBP, z.d);
+            a.jmp(done);
+        } else {
+            // A new key was added at the end of the keys: add its value.
+            used_lists = true;
+            map_list(e->lhs, MAP_VALS);
+            a.mov(RCX, RAX);
+            a.load(RAX, RBP, idx.d);
+            a.op_mem(OM_CMP, RAX, RCX, 8);
+            a.jcc(CC_L, have);
+            a.mov_imm(RDX, esz);
+            a.call(rt_list_add);  // rax = the new value's place
+            if (!needs_init(vt)) {
+                for (int k = 0; k < n; k++) a.store_imm(RAX, 8 * k, 0);
+            } else {
+                Loc at = local(8), z = local(esz);
+                a.store(RBP, at.d, RAX);
+                init_value(vt, RBP, z.d);
+                a.load(RCX, RBP, at.d);
+                for (int k = 0; k < n; k++) {
+                    a.load(RAX, RBP, z.d + 8 * k);
+                    a.store(RCX, 8 * k, RAX);
+                }
+            }
+        }
+        a.bind(have);
+        map_list(e->lhs, MAP_VALS);
+        a.load(RCX, RAX, 0);  // the values' data
+        a.load(RAX, RBP, idx.d);
+        if (esz != 1) a.imul_imm(RAX, RAX, esz);
+        a.op(OP_ADD, RAX, RCX);
+        a.bind(done);
     }
 
     // rax = the address of element e->rhs of list or array e->lhs,
@@ -6467,7 +6857,7 @@ struct Gen {
 
     static bool has_call(Expr* e) {
         if (!e) return false;
-        if (e->kind == E_CALL || e->kind == E_LIST || e->kind == E_INTERP) return true;
+        if (e->kind == E_CALL || e->kind == E_LIST || e->kind == E_INTERP || e->kind == E_MAPAT) return true;
         if (has_call(e->lhs) || has_call(e->rhs)) return true;
         for (Expr* x : e->args)
             if (has_call(x)) return true;
@@ -7127,6 +7517,10 @@ struct Gen {
         case E_FNREF:
             a.lea_label(RAX, e->fn->label);
             break;
+        case E_MAPAT:
+            map_at(e);
+            load_at(RAX, 0, e->type);
+            break;
         case E_DOTNAME:
         case E_NIL:
         case E_TUPLE:
@@ -7596,6 +7990,42 @@ struct Gen {
             expr(e->self);
             a.store_imm(RAX, 8, 0);
             break;
+        case LOP_MAPCLEAR:
+            for (int k = 0; k < 3; k++) {
+                map_list(e->self, k);
+                a.store_imm(RAX, 8, 0);
+            }
+            break;
+        case LOP_MAPDEL: {
+            // The keys and slots are done in the library; here the last
+            // value moves into the removed one's place, as the last key did.
+            int skip = a.label();
+            call_fn(e->fn, nullptr, e->args);  // rax = the removed index, or -1
+            a.test(RAX);
+            a.jcc(CC_NS ^ 1, skip);  // negative: not found
+            Loc idx = local(8);
+            a.store(RBP, idx.d, RAX);
+            map_list(e->self, MAP_VALS);
+            a.load(RDX, RAX, 8);
+            a.imm(IM_SUB, RDX, 1);
+            a.store(RAX, 8, RDX);        // one value fewer
+            a.load(R8, RBP, idx.d);
+            a.op(OP_CMP, R8, RDX);
+            a.jcc(CC_E, skip);           // it was the last one
+            a.load(RCX, RAX, 0);         // the values' data
+            if (esz != 1) {
+                a.imul_imm(RDX, RDX, esz);
+                a.imul_imm(R8, R8, esz);
+            }
+            a.op(OP_ADD, RDX, RCX);      // the last value
+            a.op(OP_ADD, R8, RCX);       // the removed one
+            for (int k = 0; k < slots(el); k++) {
+                a.load(R9, RDX, 8 * k);
+                a.store(R8, 8 * k, R9);
+            }
+            a.bind(skip);
+            break;
+        }
 
         default:
             break;

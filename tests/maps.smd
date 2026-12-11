@@ -1,0 +1,107 @@
+// map[K]V: hash maps.
+
+Item :: struct {
+    name = ""
+    count = 0
+}
+
+Color :: enum { Red, Green, Blue }
+
+count_words :: fn(text: str) -> map[str]int {
+    var counts: map[str]int
+    for w in text.split(" ") {
+        counts[w] += 1
+    }
+    counts
+}
+
+main :: fn() {
+    var ages: map[str]int
+    ages["Ada"] = 36
+    ages["Linus"] = 21
+    ages["Grace"] = 85
+    print(ages["Ada"])
+    print(ages["nobody"])        // a missing key reads as zero
+    print(ages.len)
+    print(ages.has("Grace"))
+    print(ages.has("nobody"))
+    ages["Ada"] = 37
+    print(ages["Ada"])
+    print(ages.len)
+
+    for name, age in ages {
+        print("{name} is {age}")
+    }
+
+    ages.remove("Linus")
+    print(ages.has("Linus"))
+    print(ages.len)
+    for name, age in ages {
+        print("{name}: {age}")
+    }
+    ages.remove("nobody")         // nothing happens
+
+    // counting, and maps given back from functions
+    var counts = count_words("the cat and the hat and the bat")
+    print(counts["the"])
+    print(counts["and"])
+    print(counts["cat"])
+
+    // int keys, struct values, changing a field in place
+    var stock: map[int]Item
+    stock[7] = Item{ name = "rope", count = 2 }
+    stock[7].count += 5
+    stock[12].name = "torch"      // made with its defaults, then changed
+    print(stock[7])
+    print(stock[12])
+    print(stock.len)
+
+    // lists as values
+    var groups: map[str][]int
+    groups["odd"].add(1)
+    groups["odd"].add(3)
+    groups["even"].add(2)
+    print(groups["odd"])
+    print(groups["even"].len)
+
+    // enum keys, f64 values
+    var weight: map[Color]f64
+    weight[.Red] = 1.5
+    weight[.Blue] += 2.25
+    for c, w in weight {
+        print("{c} {w}")
+    }
+
+    // copies share the entries, like lists
+    var other = ages
+    other["Zed"] = 1
+    print(ages.has("Zed"))
+
+    // many keys: growing, and removing half
+    var big: map[int]int
+    for i in 0..100000 {
+        big[i * 7] = i
+    }
+    print(big.len)
+    print(big[700])
+    for i in 0..50000 {
+        big.remove(i * 14)
+    }
+    print(big.len)
+    var ok = true
+    for i in 0..100000 {
+        var want = i % 2 == 1
+        if big.has(i * 7) != want {
+            ok = false
+        }
+        if want && big[i * 7] != i {
+            ok = false
+        }
+    }
+    print(ok)
+
+    big.clear()
+    print(big.len)
+    big[1] = 1
+    print(big[1])
+}

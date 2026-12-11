@@ -204,7 +204,7 @@
         "types": {
             "comment": "Add new built-in types to this list.",
             "name": "support.type.primitive.smolder",
-            "match": "\\b(int|bool|str|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64)\\b"
+            "match": "\\b(int|bool|str|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64)\\b|\\bmap(?=\\[)"
         },
         "constants": {
             "patterns": [

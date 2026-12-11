@@ -67,7 +67,8 @@ work on one, open an issue first so we can agree on the syntax.
 
 | C++ | In Smolder | Notes |
 |---|---|---|
-| `std::unordered_map`, `std::map` | ❌ | A hash map is the most wanted library type. |
+| `std::unordered_map` | ✅ | `map[K]V` with int, str, enum or bool keys; about 2.5× the time of g++ -O2 on 1M inserts and 2M lookups. |
+| `std::map` (sorted keys) | ❌ | `map` keeps the order keys were added; sort the keys to walk them in order. |
 | `std::sort` | ✅ | `list.sort()` for numbers and strings (introsort: never slow). |
 | `std::find`, the rest of `<algorithm>`, custom sort orders | ❌ | Custom orders need function pointers. |
 | `std::set` | ❌ | |
@@ -98,7 +99,7 @@ work on one, open an issue first so we can agree on the syntax.
    ints~~ (all done; packing small values into 1, 2 or 4 bytes is next
    for them).
 2. ~~Multiple return values~~ (done).
-3. Hash map and ~~`sort`~~ (done) in the built-in library.
+3. ~~Hash map~~ and ~~`sort`~~ (both done).
 4. ~~Function pointers~~ (done), then closures.
 5. Enums with data (tagged unions).
 6. Generics.
