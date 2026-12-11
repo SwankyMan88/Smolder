@@ -1912,6 +1912,9 @@ struct Checker {
             {"_smolder_prof_value", 2, TY_INT},
             {"_smolder_prof_path", 0, TY_STR},
             {"_smolder_cmdline", 0, TY_STR},
+            {"_smolder_alloc", 1, TY_INT},
+            {"_smolder_free", 1, TY_VOID},
+            {"_smolder_cstr", 1, TY_STR},
         };
         for (const Intrinsic& x : list)
             if (n == x.name) return &x;
@@ -4992,6 +4995,47 @@ args :: fn() -> []str {
     }
     out
 }
+
+_smolder_find_first :: extern "KERNEL32.dll" "FindFirstFileA" fn(pattern: str, data: i64) -> i64
+_smolder_find_next :: extern "KERNEL32.dll" "FindNextFileA" fn(h: i64, data: i64) -> i32
+_smolder_find_close :: extern "KERNEL32.dll" "FindClose" fn(h: i64) -> i32
+_smolder_make_dir :: extern "KERNEL32.dll" "CreateDirectoryA" fn(path: str, security: i64) -> i32
+_smolder_remove_dir :: extern "KERNEL32.dll" "RemoveDirectoryA" fn(path: str) -> i32
+_smolder_attrs :: extern "KERNEL32.dll" "GetFileAttributesA" fn(path: str) -> u32
+
+// The names in a folder (files and folders, without . and ..), sorted.
+list_dir :: fn(path: str) -> []str {
+    var out: []str
+    var data = _smolder_alloc(320)  // WIN32_FIND_DATAA; the name is at 44
+    var h = _smolder_find_first(path + "\\*", data)
+    if h != -1 {
+        while true {
+            var name = "{_smolder_cstr(data + 44)}"
+            if name != "." && name != ".." {
+                out.add(name)
+            }
+            if _smolder_find_next(h, data) == 0 {
+                break
+            }
+        }
+        _smolder_find_close(h)
+    }
+    _smolder_free(data)
+    out.sort()
+    out
+}
+
+// True if path is a folder.
+is_dir :: fn(path: str) -> bool {
+    var a = _smolder_attrs(path)
+    a != 0xFFFFFFFF && a & 16 != 0
+}
+
+// Make a folder; true if it worked (false if it is already there).
+make_dir :: fn(path: str) -> bool { _smolder_make_dir(path, 0) != 0 }
+
+// Remove an empty folder; true if it worked.
+remove_dir :: fn(path: str) -> bool { _smolder_remove_dir(path) != 0 }
 
 _smolder_log2 :: fn(n: int) -> int {
     var k = 0
@@ -8411,6 +8455,25 @@ struct Gen {
         } else if (n == "_smolder_cmdline") {
             used_cmdline = true;
             a.call(rt_cmdline);
+        } else if (n == "_smolder_alloc" || n == "_smolder_free") {
+            used_heap = true;
+            expr(e->args[0]);
+            a.mov(RCX, RAX);
+            a.call(n == "_smolder_alloc" ? rt_alloc : rt_free);
+        } else if (n == "_smolder_cstr") {
+            // rax = the address of 0-terminated text; rdx = its length
+            expr(e->args[0]);
+            int loop = a.label(), end = a.label();
+            a.mov(RCX, RAX);
+            a.bind(loop);
+            a.load8(RDX, RCX, 0);
+            a.test(RDX);
+            a.jcc(CC_E, end);
+            a.imm(IM_ADD, RCX, 1);
+            a.jmp(loop);
+            a.bind(end);
+            a.mov(RDX, RCX);
+            a.op(OP_SUB, RDX, RAX);
         } else if (n == "_smolder_read_chunk") {
             used_read = true;
             a.call(rt_read_chunk);

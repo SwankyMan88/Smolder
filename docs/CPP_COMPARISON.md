@@ -74,7 +74,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `std::set` | ❌ | |
 | `std::thread`, atomics, mutexes | ❌ | |
 | `std::chrono` dates and times | 🟡 | `time_ms()`, `delta_time()` only. |
-| `<filesystem>`: folders, listing files | 🟡 | Single files only. |
+| `<filesystem>`: folders, listing files | ✅ | `list_dir`, `make_dir`, `is_dir`, `remove_dir`. |
 | `<random>` with seeds | 🟡 | `random`, `random_f64`; no way to set the seed. |
 | Command-line arguments (`argc`, `argv`) | ✅ | `args()` gives a `[]str` of the words after the program's name. |
 | Environment variables, running other programs | ❌ | |

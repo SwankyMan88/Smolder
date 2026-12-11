@@ -1,0 +1,23 @@
+// Folders: make_dir, is_dir, list_dir, remove_dir.
+
+main :: fn() {
+    var dir = "smolder_test_folder"
+    print(make_dir(dir))
+    print(make_dir(dir))           // already there
+    print(is_dir(dir))
+    print(is_dir("no_such_folder"))
+    write_file(dir + "\\b.txt", "b")
+    write_file(dir + "\\a.txt", "a")
+    make_dir(dir + "\\inner")
+    print(list_dir(dir))
+    print(is_dir(dir + "\\inner"))
+    print(is_dir(dir + "\\a.txt"))
+    print(list_dir("no_such_folder"))
+
+    print(remove_dir(dir))         // not empty yet
+    delete_file(dir + "\\a.txt")
+    delete_file(dir + "\\b.txt")
+    remove_dir(dir + "\\inner")
+    print(remove_dir(dir))
+    print(is_dir(dir))
+}

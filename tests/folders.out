@@ -1,0 +1,12 @@
+true
+false
+true
+false
+["a.txt", "b.txt", "inner"]
+true
+false
+[]
+false
+true
+false
+exit 0

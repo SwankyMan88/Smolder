@@ -410,6 +410,15 @@ file_exists("save.txt")
 delete_file("save.txt")
 ```
 
+Folders:
+
+```
+make_dir("saves")                  // true if it was made
+if is_dir("saves") { }
+for name in list_dir("saves") { }  // files and folders, sorted, without . and ..
+remove_dir("saves")                // only when it is empty
+```
+
 Command-line arguments: `args()` gives the words typed after the
 program's name, as a `[]str`. `"Quoted words"` stay together.
 
