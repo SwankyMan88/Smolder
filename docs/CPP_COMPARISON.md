@@ -73,7 +73,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `std::sort` | ✅ | `list.sort()` for numbers and strings (introsort: never slow). |
 | `std::find`, the rest of `<algorithm>`, custom sort orders | ❌ | Custom orders need function pointers. |
 | `std::set` | ❌ | |
-| `std::thread`, atomics, mutexes | ❌ | |
+| `std::thread`, `std::mutex`, parallel loops | ✅ | `thread(fn() {...})`, `t.wait()`, `new_lock()`, `parallel_for`. No atomics yet. |
 | `std::chrono` dates and times | 🟡 | `time_ms()`, `delta_time()` only. |
 | `<filesystem>`: folders, listing files | ✅ | `list_dir`, `make_dir`, `is_dir`, `remove_dir`. |
 | `<random>` with seeds | 🟡 | `random`, `random_f64`; no way to set the seed. |

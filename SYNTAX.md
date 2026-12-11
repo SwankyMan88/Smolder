@@ -892,6 +892,44 @@ Choices made (2026-12-10, while Colin was away; easy to change):
   until the next `print`, `frame`, `sleep` or the end of the program,
   so a frame appears all at once without flicker.
 
+## Threads: using every core
+
+```
+var t = thread(fn() {
+    load_level()                   // runs at the same time as the rest
+})
+draw_loading_screen()
+t.wait()                           // until load_level is done
+
+// The easy way for games: split a loop over all the cores.
+parallel_for(balls.len, fn(i: int) {
+    balls[i].step(dt)
+})
+
+var l = new_lock()                 // one thread at a time
+l.lock()
+score += 1
+l.unlock()
+
+print(cores())                     // how many threads run at once (12 on a Ryzen 5 5500)
+```
+
+Rules:
+- A thread runs a `fn()` with no parameters; it can use the variables
+  around it (they are copied, so pass lists or maps to share results).
+- Threads may change **different items** of the same list freely. Two
+  threads changing the **same** thing (a variable, an item, or adding to
+  a list) need a lock around it.
+- `print`, `write` and building `"{...}"` strings are safe on any
+  thread: each print comes out whole.
+- `parallel_for(count, body)` calls `body(i)` for every `i` in `0..count`,
+  split over the cores, and returns when all are done. Each item should
+  not depend on the others.
+- `random()`, the frame timer and the profiler are not made for threads
+  yet; use them on the main thread.
+- Waiting for a thread inside a `print(...)` (or a `"{...}"` string) can
+  hang the program: finish the work first, then print.
+
 ## Profiling: where does the time go?
 
 Press the Profile button (the pulse icon next to Run, or Ctrl+F5) in

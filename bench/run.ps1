@@ -21,3 +21,8 @@ foreach ($b in 'fib', 'loop', 'game', 'sieve') {
     "  gcc -O0  " + (best "$tmp\$b-O0.exe")
     "  gcc -O2  " + (best "$tmp\$b-O2.exe")
 }
+
+# The physics benchmark split over all the cores with parallel_for.
+& .\smolder.exe "bench\game_threads.smd" -o "$tmp\game_threads.exe" | Out-Null
+"game on all cores"
+"  smolder  " + (best "$tmp\game_threads.exe")

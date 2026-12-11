@@ -1,0 +1,77 @@
+// Threads: thread, wait, locks, parallel_for, and strings built on
+// many threads at once.
+
+work :: fn(n: int) -> int {
+    var s = 0
+    for i in 0..n {
+        s += i % 7
+    }
+    s
+}
+
+main :: fn() {
+    print(cores() >= 1)
+
+    // each thread fills its own item
+    var results = [0, 0, 0, 0]
+    var ts: []Thread
+    for k in 0..4 {
+        ts.add(thread(fn() {
+            results[k] = work(1000000 + k)
+        }))
+    }
+    for t in ts {
+        t.wait()
+    }
+    print(results)
+
+    // a shared counter, kept right with a lock
+    var count = [0]
+    var l = new_lock()
+    var more: []Thread
+    for k in 0..8 {
+        more.add(thread(fn() {
+            for i in 0..10000 {
+                l.lock()
+                count[0] += 1
+                l.unlock()
+            }
+        }))
+    }
+    for t in more {
+        t.wait()
+    }
+    print(count[0])
+
+    // strings built on all cores at once
+    var names: []str
+    for i in 0..2000 {
+        names.add("")
+    }
+    parallel_for(2000, fn(i: int) {
+        names[i] = "item {i} of {2000}"
+    })
+    var ok = true
+    for s, i in names {
+        if s != "item {i} of 2000" {
+            ok = false
+        }
+    }
+    print(ok)
+
+    // parallel_for gives every index exactly once
+    var hits: []u8
+    for i in 0..100000 {
+        hits.add(0)
+    }
+    parallel_for(100000, fn(i: int) {
+        hits[i] += 1
+    })
+    var once = true
+    for h in hits {
+        if h != 1 {
+            once = false
+        }
+    }
+    print(once)
+}

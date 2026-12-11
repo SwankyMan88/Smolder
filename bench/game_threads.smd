@@ -1,0 +1,41 @@
+// The physics benchmark (game.smd), with the balls split over all the
+// cores. Same work: 1,000 balls x 20,000 steps.
+
+Ball :: struct {
+    x = 0.0
+    y = 0.0
+    vx = 0.0
+    vy = 0.0
+}
+
+Ball.step :: fn(self: ^Ball, dt: f64) {
+    self.vy += 9.81 * dt
+    self.x += self.vx * dt
+    self.y += self.vy * dt
+    if self.y > 100.0 {
+        self.y = 100.0
+        self.vy = -self.vy * 0.9
+    }
+    if self.x > 200.0 || self.x < 0.0 {
+        self.vx = -self.vx
+    }
+}
+
+main :: fn() {
+    var balls: []Ball
+    for i in 0..1000 {
+        balls.add(Ball{ x = f64(i % 200), vx = f64(i % 7) - 3.0 })
+    }
+    // Each ball's steps don't depend on the others, so every thread
+    // takes a share of the balls and runs all their steps.
+    parallel_for(balls.len, fn(i: int) {
+        for f in 0..20000 {
+            balls[i].step(0.016)
+        }
+    })
+    var s = 0.0
+    for b in balls {
+        s += b.y
+    }
+    print(int(s))
+}

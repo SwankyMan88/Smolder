@@ -2075,6 +2075,7 @@ struct Checker {
             {"_smolder_alloc", 1, TY_INT},
             {"_smolder_free", 1, TY_VOID},
             {"_smolder_cstr", 1, TY_STR},
+            {"_smolder_spawn", 1, TY_INT},
         };
         for (const Intrinsic& x : list)
             if (n == x.name) return &x;
@@ -4202,6 +4203,14 @@ struct Checker {
             return ptr_to(t);
         }
 
+        if (n == "_smolder_spawn") {
+            // _smolder_spawn(f): f is a fn() to run on a new thread.
+            arg_count(e, 1);
+            Type t = expr(e->args[0]);
+            if (t->kind != K_FN || !t->params.empty())
+                fail(e->args[0]->pos, "thread takes a fn with no parameters, like fn() { work() }");
+            return TY_INT;
+        }
         const Intrinsic* in = intrinsic(n);
         arg_count(e, (size_t)in->params);
         for (Expr* x : e->args) int_arg(x, "the argument of '" + n + "'");
@@ -5439,6 +5448,76 @@ sort_by :: fn<T>(list: []T, less: fn(T, T) -> bool) {
     free(tmp)
 }
 
+// ---- threads ----
+
+_smolder_wait_one :: extern "KERNEL32.dll" "WaitForSingleObject" fn(h: i64, ms: u32) -> u32
+_smolder_close :: extern "KERNEL32.dll" "CloseHandle" fn(h: i64) -> i32
+_smolder_cpu_count :: extern "KERNEL32.dll" "GetActiveProcessorCount" fn(group: u16) -> u32
+_smolder_lock_take :: extern "KERNEL32.dll" "AcquireSRWLockExclusive" fn(lock: i64)
+_smolder_lock_give :: extern "KERNEL32.dll" "ReleaseSRWLockExclusive" fn(lock: i64)
+
+// A thread: started with thread(fn() { ... }), finished with wait.
+Thread :: struct {
+    handle = 0
+}
+
+// Run f on a new thread, at the same time as the rest of the program.
+thread :: fn(f: fn()) -> Thread {
+    Thread{ handle = _smolder_spawn(f) }
+}
+
+// Wait until the thread has finished.
+Thread.wait :: fn(self: ^Thread) {
+    if self.handle != 0 {
+        _smolder_wait_one(self.handle, 0xFFFFFFFF)
+        _smolder_close(self.handle)
+        self.handle = 0
+    }
+}
+
+// How many threads this computer can run at once.
+cores :: fn() -> int { _smolder_cpu_count(0xFFFF) }
+
+// Lets one thread at a time into a part of the code:
+//     var l = new_lock()
+//     l.lock()   ...   l.unlock()
+// Copies of a Lock are the same lock.
+Lock :: struct {
+    at = 0
+}
+
+new_lock :: fn() -> Lock {
+    Lock{ at = _smolder_alloc(8) }  // the memory starts as zero, as Windows wants
+}
+
+Lock.lock :: fn(self: Lock) { _smolder_lock_take(self.at) }
+Lock.unlock :: fn(self: Lock) { _smolder_lock_give(self.at) }
+
+// body(i) for every i from 0 up to count, split over all the cores.
+// Each part runs on its own thread; this returns when all are done.
+parallel_for :: fn(count: int, body: fn(int)) {
+    var n = min(cores(), count)
+    if n <= 1 {
+        for i in 0..count {
+            body(i)
+        }
+        return
+    }
+    var threads: []Thread
+    for k in 0..n {
+        var lo = count * k / n
+        var hi = count * (k + 1) / n
+        threads.add(thread(fn() {
+            for i in lo..hi {
+                body(i)
+            }
+        }))
+    }
+    for t in threads {
+        t.wait()
+    }
+}
+
 // The words typed after the program's name, like ["level2", "fast"]
 // for 'game.exe level2 fast'. "Quoted words" can hold spaces.
 args :: fn() -> []str {
@@ -5991,6 +6070,8 @@ struct Gen {
         for (Fn* f : m.fns)
             if (f->prelude && f->owner_name.empty()) fns[f->name] = f;  // the library's
         find_reachable(init);
+        for (Fn* f : reach)
+            if (f->prelude && f->name == "thread") threads = true;
         if (profiling) prof_setup();
         for (Fn* f : reach) f->label = a.label();
         for (int* l : {&rt_write, &rt_direct, &rt_flush, &rt_int, &rt_exit,
@@ -6000,7 +6081,8 @@ struct Gen {
                        &rt_list_free, &rt_panic, &rt_build_add, &rt_build_end,
                        &rt_arena, &rt_str_eq, &rt_read_chunk, &rt_cstr, &rt_read_file,
                        &rt_write_file, &rt_append_file, &rt_file_exists, &rt_delete_file,
-                       &rt_cmdline, &init_label})
+                       &rt_cmdline, &rt_spawn, &rt_thread_start, &rt_glock, &rt_gunlock,
+                       &init_label})
             *l = a.label();
 
         out_len = p.add_bss(8);
@@ -6039,6 +6121,7 @@ struct Gen {
         for (auto& [t, label] : enum_writers) enum_writer(t, label);
         if (used_time) time_fns();
         if (used_cmdline) cmdline_fn();
+        if (threads) thread_fns();
         if (used_sleep) sleep_fn();
         if (used_keys) key_fns();
 
@@ -6913,6 +6996,98 @@ struct Gen {
         a.call_import("KERNEL32.dll", "QueryPerformanceCounter");
         a.load(RAX, RSP, 40);
         a.leave();
+        a.ret();
+    }
+
+    // ---- threads ----
+    //
+    // thread(f) starts f on a new thread (rt_spawn: rcx = f's record,
+    // rax = the thread's handle). The output buffer and the string area
+    // are shared, so in a program with threads, print and building a
+    // "{...}" string hold rt_glock, a lock the same thread may take again
+    // inside itself. rt_glock and rt_gunlock change no registers.
+
+    bool threads = false;
+    int rt_spawn = -1, rt_thread_start = -1, rt_glock = -1, rt_gunlock = -1;
+    u32 glock_owner = 0, glock_count = 0;
+
+    void lock_out() { if (threads) a.call(rt_glock); }
+    void unlock_out() { if (threads) a.call(rt_gunlock); }
+
+    void thread_fns() {
+        glock_owner = p.add_bss(8);
+        glock_count = p.add_bss(8);
+
+        // CreateThread(0, 0, rt_thread_start, record, 0, 0)
+        a.bind(rt_spawn);
+        frame_start(0);
+        a.mov(R9, RCX);
+        a.lea_label(R8, rt_thread_start);
+        a.zero(RDX);
+        a.zero(RCX);
+        a.store_imm(RSP, 32, 0);
+        a.store_imm(RSP, 40, 0);
+        a.call_import("KERNEL32.dll", "CreateThread");
+        a.leave();
+        a.ret();
+
+        // Windows starts a thread here with rcx = the fn's record. Keep
+        // what Windows expects kept (rdi, rsi, xmm6, xmm7), then call
+        // the fn as a fn value is called: its record pushed first.
+        a.bind(rt_thread_start);
+        a.push(RBP);
+        a.mov(RBP, RSP);
+        a.push(RDI);
+        a.push(RSI);
+        a.imm(IM_SUB, RSP, 48);
+        a.c.bytes({0xF3, 0x0F, 0x7F, 0x75, 0xD0});  // movdqu [rbp-48], xmm6
+        a.c.bytes({0xF3, 0x0F, 0x7F, 0x7D, 0xC0});  // movdqu [rbp-64], xmm7
+        a.imm(IM_AND, RSP, -16);
+        a.push(RCX);
+        a.load(RAX, RCX, 0);
+        a.call_reg(RAX);
+        a.c.bytes({0xF3, 0x0F, 0x6F, 0x75, 0xD0});  // movdqu xmm6, [rbp-48]
+        a.c.bytes({0xF3, 0x0F, 0x6F, 0x7D, 0xC0});  // movdqu xmm7, [rbp-64]
+        a.load(RDI, RBP, -8);
+        a.load(RSI, RBP, -16);
+        a.zero(RAX);
+        a.leave();
+        a.ret();
+
+        // The lock: owner = the thread id holding it (0 if free), count =
+        // how many times it took it.
+        int mine = a.label(), spin = a.label(), got = a.label();
+        a.bind(rt_glock);
+        a.push(RAX);
+        a.push(RCX);
+        a.c.bytes({0x65, 0x8B, 0x0C, 0x25, 0x48, 0x00, 0x00, 0x00});  // mov ecx, gs:[0x48] (thread id)
+        a.c.b(0x39);                                                   // cmp [owner], ecx
+        a.mem(RCX, GLOBAL, (int)glock_owner);
+        a.jcc(CC_E, mine);
+        a.bind(spin);
+        a.zero(RAX);
+        a.c.bytes({0xF0, 0x0F, 0xB1});                                 // lock cmpxchg [owner], ecx
+        a.mem(RCX, GLOBAL, (int)glock_owner);
+        a.jcc(CC_E, got);
+        a.c.bytes({0xF3, 0x90});                                       // pause
+        a.jmp(spin);
+        a.bind(got);
+        a.store_imm(GLOBAL, (int)glock_count, 1);
+        a.pop(RCX);
+        a.pop(RAX);
+        a.ret();
+        a.bind(mine);
+        a.mem_imm(IM_ADD, GLOBAL, (int)glock_count, 1);
+        a.pop(RCX);
+        a.pop(RAX);
+        a.ret();
+
+        int still = a.label();
+        a.bind(rt_gunlock);
+        a.mem_imm(IM_SUB, GLOBAL, (int)glock_count, 1);
+        a.jcc(CC_NE, still);
+        a.store_imm(GLOBAL, (int)glock_owner, 0);
+        a.bind(still);
         a.ret();
     }
 
@@ -8375,8 +8550,10 @@ struct Gen {
             break;
         case E_INTERP:
             used_build = true;
+            lock_out();
             write_value(e, "", true);
             a.call(rt_build_end);
+            unlock_out();
             break;
         case E_CALL:
             call(e);
@@ -8984,14 +9161,20 @@ struct Gen {
     void builtin(Expr* e) {
         const std::string& n = e->lhs->text;
         if (n == "print") {
+            lock_out();
             write_value(e->args[0], "\n");
             a.call(rt_flush);
+            unlock_out();
         } else if (n == "write") {
+            lock_out();
             write_value(e->args[0]);
+            unlock_out();
         } else if (n == "draw") {
             used_console = true;
+            lock_out();
             call_fn(e->fn, nullptr, {e->args[0], e->args[1]});
             write_value(e->args[2]);
+            unlock_out();
         } else if (n == "color" || n == "background") {
             used_console = true;
             write_text(e->text);
@@ -9033,12 +9216,14 @@ struct Gen {
             // A one-character string, in never-freed memory.
             used_build = true;
             expr(e->args[0]);
+            lock_out();
             a.push(RAX);
             a.mov_imm(RCX, 1);
             a.call(rt_arena);
             a.pop(RCX);
             a.store8(RAX, 0, RCX);
             a.mov_imm(RDX, 1);
+            unlock_out();
         } else if (n == "sqrt" || n == "floor" || n == "ceil") {
             expr(e->args[0]);
             a.movq_x(0, RAX);
@@ -9147,6 +9332,10 @@ struct Gen {
             a.lea(RDX, GLOBAL, (int)prof_base);
             a.op(OP_ADD, RAX, RDX);
             a.load(RAX, RAX, 0);
+        } else if (n == "_smolder_spawn") {
+            expr(e->args[0]);
+            a.mov(RCX, RAX);
+            a.call(rt_spawn);
         } else if (n == "_smolder_cmdline") {
             used_cmdline = true;
             a.call(rt_cmdline);
