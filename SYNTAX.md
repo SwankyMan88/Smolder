@@ -509,7 +509,7 @@ Rules:
 - Do not add or remove keys inside a `for` loop over the same map.
 - The map needs to be in a variable (or a field) for `m[k]`, not the
   result of a call.
-- Printing a whole map is not supported yet; loop over it instead.
+- Printing a map shows `{"Ada": 36, "Linus": 21}`.
 
 ## Control flow
 

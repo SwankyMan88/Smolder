@@ -3435,7 +3435,7 @@ struct Checker {
     // the f64 writer from the built-in library.
     void printed(Type t, Pos at = Pos{}) {
         if (!t) return;
-        if (is_map(t)) fail(at, "a map cannot be printed yet; print its entries with 'for k, v in m'");
+        (void)at;
         if (is_float(t)) writes_f64 = true;
         if (t->kind == K_LIST || t->kind == K_ARRAY) printed(t->elem, at);
         if (t->kind == K_STRUCT)
@@ -8417,7 +8417,8 @@ struct Gen {
             break;
         }
         case K_STRUCT:
-            write_struct(t);
+            if (is_map(t)) write_map(t);
+            else write_struct(t);
             break;
         case K_LIST:
         case K_ARRAY:
@@ -8508,6 +8509,45 @@ struct Gen {
         a.jmp(loop);
         a.bind(done);
         write_text("]");
+        a.imm(IM_ADD, RSP, 16);
+    }
+
+    // A map, rax = its address: {"Ada": 36, "Linus": 21}
+    void write_map(Type t) {
+        int loop = a.label(), done = a.label(), first = a.label();
+        a.push(RAX);      // [rsp + 8]: the map
+        a.push_imm(0);    // [rsp]: the index
+        write_text("{");
+        a.bind(loop);
+        a.load(RAX, RSP, 0);
+        a.load(RCX, RSP, 8);
+        a.load(RCX, RCX, 8 * MAP_KEYS);
+        a.op_mem(OM_CMP, RAX, RCX, 8);
+        a.jcc(CC_GE, done);
+        a.test(RAX);
+        a.jcc(CC_E, first);
+        write_text(", ");
+        a.bind(first);
+        // the key, then the value: item [rsp] of list k of the map
+        for (int k : {MAP_KEYS, MAP_VALS}) {
+            Type el = k == MAP_KEYS ? t->key : t->elem;
+            int esz = 8 * slots(el);
+            bool quote = el->kind == K_STR;
+            if (k == MAP_VALS) write_text(": ");
+            if (quote) write_text("\"");
+            a.load(RAX, RSP, 0);
+            if (esz != 1) a.imul_imm(RAX, RAX, esz);
+            a.load(RCX, RSP, 8);
+            a.load(RCX, RCX, 8 * k);
+            a.op_mem(OM_ADD, RAX, RCX, 0);
+            load_at(RAX, 0, el);
+            write(el);
+            if (quote) write_text("\"");
+        }
+        a.mem_imm(IM_ADD, RSP, 0, 1);
+        a.jmp(loop);
+        a.bind(done);
+        write_text("}");
         a.imm(IM_ADD, RSP, 16);
     }
 };

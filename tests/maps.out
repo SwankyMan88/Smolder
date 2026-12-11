@@ -29,4 +29,7 @@ true
 true
 0
 1
+{"Ada": 37, "Grace": 85, "Zed": 1}
+{7: Item{name = "rope", count = 7}, 12: Item{name = "torch", count = 0}}
+empty: {}
 exit 0

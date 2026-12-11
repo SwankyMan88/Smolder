@@ -104,4 +104,10 @@ main :: fn() {
     print(big.len)
     big[1] = 1
     print(big[1])
+
+    // printing
+    print(ages)
+    print(stock)
+    var empty: map[str]bool
+    print("empty: {empty}")
 }
