@@ -76,6 +76,9 @@ enum Tok {
     T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT,
     T_PLUS_EQ, T_MINUS_EQ, T_STAR_EQ, T_SLASH_EQ,
     T_ARROW, T_FAT_ARROW, T_CARET, T_NOT, T_AND, T_OR,
+    // bits: & | ~ << >>, and their x= forms (and %=)
+    T_AMP, T_PIPE, T_TILDE, T_SHL, T_SHR,
+    T_AMP_EQ, T_PIPE_EQ, T_TILDE_EQ, T_SHL_EQ, T_SHR_EQ, T_PERCENT_EQ,
 };
 
 struct Spelling {
@@ -94,11 +97,13 @@ static const Spelling keywords[] = {
 
 // Longest first, so "..=" wins over ".." and ".".
 static const Spelling puncts[] = {
-    {"..=", T_DOTDOTEQ},
+    {"..=", T_DOTDOTEQ}, {"<<=", T_SHL_EQ}, {">>=", T_SHR_EQ},
     {"::", T_COLON2}, {"..", T_DOTDOT}, {"->", T_ARROW}, {"=>", T_FAT_ARROW},
     {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE}, {">=", T_GE},
     {"+=", T_PLUS_EQ}, {"-=", T_MINUS_EQ}, {"*=", T_STAR_EQ},
-    {"/=", T_SLASH_EQ}, {"&&", T_AND}, {"||", T_OR},
+    {"/=", T_SLASH_EQ}, {"%=", T_PERCENT_EQ}, {"&=", T_AMP_EQ},
+    {"|=", T_PIPE_EQ}, {"~=", T_TILDE_EQ}, {"&&", T_AND}, {"||", T_OR},
+    {"<<", T_SHL}, {">>", T_SHR}, {"&", T_AMP}, {"|", T_PIPE}, {"~", T_TILDE},
     {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE},
     {"[", T_LBRACK}, {"]", T_RBRACK}, {",", T_COMMA}, {".", T_DOT},
     {":", T_COLON}, {"=", T_ASSIGN}, {"<", T_LT}, {">", T_GT},
@@ -182,6 +187,9 @@ struct Lexer {
         case T_SLASH: case T_PERCENT: case T_PLUS_EQ: case T_MINUS_EQ:
         case T_STAR_EQ: case T_SLASH_EQ: case T_ARROW: case T_FAT_ARROW:
         case T_NOT: case T_AND: case T_OR: case T_DOTDOT: case T_DOTDOTEQ:
+        case T_AMP: case T_PIPE: case T_TILDE: case T_SHL: case T_SHR:
+        case T_AMP_EQ: case T_PIPE_EQ: case T_TILDE_EQ: case T_SHL_EQ:
+        case T_SHR_EQ: case T_PERCENT_EQ:
             return true;
         default:
             return false;
@@ -213,6 +221,16 @@ struct Lexer {
                 if (d != '_') t += d;
             }
             if (t.size() == 2) fail(p, "expected hex digits after 0x");
+        } else if (peek() == '0' && (peek(1) == 'b' || peek(1) == 'B')) {
+            next();
+            next();
+            t = "0b";
+            while (peek() == '0' || peek() == '1' || peek() == '_') {
+                char d = next();
+                if (d != '_') t += d;
+            }
+            if (t.size() == 2) fail(p, "expected 0s and 1s after 0b");
+            if (is_digit(peek())) fail(pos, "only 0 and 1 can follow 0b");
         } else {
             digits(t);
             if (peek() == '.' && is_digit(peek(1))) {
@@ -1003,17 +1021,12 @@ struct Parser {
 
         Expr* e = parse_expr();
         Tok op = cur().kind;
-        if (op == T_ASSIGN || op == T_PLUS_EQ || op == T_MINUS_EQ ||
-            op == T_STAR_EQ || op == T_SLASH_EQ) {
+        Tok bop = assign_op(op);
+        if (op == T_ASSIGN || bop != T_EOF) {
             Pos opos = take().pos;
             Expr* v = parse_expr();
             // x += v becomes x = x + v
-            if (op != T_ASSIGN) {
-                Tok bop = op == T_PLUS_EQ ? T_PLUS
-                        : op == T_MINUS_EQ ? T_MINUS
-                        : op == T_STAR_EQ ? T_STAR : T_SLASH;
-                v = binary(bop, e, v, opos);
-            }
+            if (op != T_ASSIGN) v = binary(bop, e, v, opos);
             s->kind = S_ASSIGN;
             s->e2 = e;
             s->e = v;
@@ -1115,14 +1128,33 @@ struct Parser {
         take();
     }
 
-    // Binding strength of binary operators; 0 means not one.
+    // The operator in x op= v, or T_EOF if op is not one of these.
+    static Tok assign_op(Tok op) {
+        switch (op) {
+        case T_PLUS_EQ: return T_PLUS;
+        case T_MINUS_EQ: return T_MINUS;
+        case T_STAR_EQ: return T_STAR;
+        case T_SLASH_EQ: return T_SLASH;
+        case T_PERCENT_EQ: return T_PERCENT;
+        case T_AMP_EQ: return T_AMP;
+        case T_PIPE_EQ: return T_PIPE;
+        case T_TILDE_EQ: return T_TILDE;
+        case T_SHL_EQ: return T_SHL;
+        case T_SHR_EQ: return T_SHR;
+        default: return T_EOF;
+        }
+    }
+
+    // Binding strength of binary operators; 0 means not one. Like Go,
+    // & and the shifts bind like *, and | and ~ like +, so
+    // 'flags & MASK == 0' means '(flags & MASK) == 0'.
     static int prec(Tok k) {
         switch (k) {
         case T_OR: return 1;
         case T_AND: return 2;
         case T_EQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: return 3;
-        case T_PLUS: case T_MINUS: return 4;
-        case T_STAR: case T_SLASH: case T_PERCENT: return 5;
+        case T_PLUS: case T_MINUS: case T_PIPE: case T_TILDE: return 4;
+        case T_STAR: case T_SLASH: case T_PERCENT: case T_AMP: case T_SHL: case T_SHR: return 5;
         default: return 0;
         }
     }
@@ -1152,7 +1184,7 @@ struct Parser {
     }
 
     Expr* parse_unary() {
-        if (at(T_MINUS) || at(T_NOT)) {
+        if (at(T_MINUS) || at(T_NOT) || at(T_TILDE)) {
             Token& k = take();
             Expr* e = new Expr;
             e->kind = E_UNARY;
@@ -1298,8 +1330,9 @@ struct Parser {
 
     static int64_t to_int(const Token& k) {
         const std::string& s = k.text;
-        bool hex = s.size() > 2 && s[1] == 'x';
-        u64 base = hex ? 16 : 10;
+        bool bin = s.size() > 2 && s[1] == 'b';
+        bool hex = (s.size() > 2 && s[1] == 'x') || bin;  // 0x and 0b: all 64 bits
+        u64 base = bin ? 2 : hex ? 16 : 10;
         u64 v = 0;
         for (size_t j = hex ? 2 : 0; j < s.size(); j++) {
             char c = (char)tolower((unsigned char)s[j]);
@@ -1947,6 +1980,7 @@ struct Checker {
             unary_type(e, v.type);
             if (v.type == TY_F64) v.num = f64_bits(-bits_f64(v.num));
             else if (e->op == T_MINUS) v.num = (int64_t)(0 - (u64)v.num);
+            else if (e->op == T_TILDE) v.num = ~v.num;
             else v.num = !v.num;
             return v;
         }
@@ -1979,6 +2013,11 @@ struct Checker {
             case T_GE: n = a >= b; break;
             case T_AND: n = a && b; break;
             case T_OR: n = a || b; break;
+            case T_AMP: n = a & b; break;
+            case T_PIPE: n = a | b; break;
+            case T_TILDE: n = a ^ b; break;
+            case T_SHL: n = (int64_t)((u64)a << (b & 63)); break;
+            case T_SHR: n = a >> (b & 63); break;
             default: break;
             }
             return {t, n, ""};
@@ -2046,6 +2085,10 @@ struct Checker {
             if (v != TY_INT && v != TY_F64) fail(e->pos, "'-' needs a number, got " + type_name(v));
             return v;
         }
+        if (e->op == T_TILDE) {
+            if (v != TY_INT) fail(e->pos, "'~' needs an int, got " + type_name(v));
+            return v;
+        }
         if (v != TY_BOOL) fail(e->pos, "'!' needs a bool, got " + type_name(v));
         return TY_BOOL;
     }
@@ -2059,7 +2102,13 @@ struct Checker {
         if ((l == TY_INT && r == TY_F64) || (l == TY_F64 && r == TY_INT))
             hint = "; change one with f64(x) or int(x)";
         switch (e->op) {
-        case T_PERCENT:
+        case T_PERCENT: case T_SHL: case T_SHR:
+            if (l != TY_INT || r != TY_INT) fail(e->pos, op + " needs two ints" + got);
+            return TY_INT;
+        case T_AMP: case T_PIPE: case T_TILDE:
+            if (l == TY_BOOL && r == TY_BOOL)
+                fail(e->pos, op + " is for the bits of ints; for bools use " +
+                     (e->op == T_AMP ? "&&" : e->op == T_PIPE ? "||" : "!="));
             if (l != TY_INT || r != TY_INT) fail(e->pos, op + " needs two ints" + got);
             return TY_INT;
         case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH:
@@ -3113,7 +3162,9 @@ enum Op2 {
 };
 
 // The same instructions in the "reg, r/m" form, used with memory.
-enum OpMem { OM_ADD = 0x03, OM_SUB = 0x2B, OM_CMP = 0x3B };
+enum OpMem {
+    OM_ADD = 0x03, OM_OR = 0x0B, OM_AND = 0x23, OM_SUB = 0x2B, OM_XOR = 0x33, OM_CMP = 0x3B
+};
 
 // The /digit of instructions with an immediate (opcode 0x81 / 0x83).
 enum OpImm { IM_ADD = 0, IM_OR = 1, IM_AND = 4, IM_SUB = 5, IM_XOR = 6, IM_CMP = 7 };
@@ -3282,6 +3333,21 @@ struct Asm {
     }
 
     void cqo() { c.bytes({0x48, 0x99}); }  // sign-extend rax into rdx
+
+    // shl (4) or sar (7) r by cl
+    void shift_cl(int digit, int r) {
+        rex(1, 0, r);
+        c.b(0xD3);
+        modrm(digit, r);
+    }
+
+    // shl (4) or sar (7) r by n
+    void shift_imm(int digit, int r, int n) {
+        rex(1, 0, r);
+        c.b(0xC1);
+        modrm(digit, r);
+        c.b((u8)(n & 63));
+    }
 
     // al = condition; then rax = al
     void setcc(int cc) {
@@ -5844,6 +5910,26 @@ struct Gen {
             if (op == T_PERCENT) a.mov(RAX, RDX);
             break;
         }
+        case T_AMP: case T_PIPE: case T_TILDE: {
+            int im = op == T_AMP ? IM_AND : op == T_PIPE ? IM_OR : IM_XOR;
+            int om = op == T_AMP ? OM_AND : op == T_PIPE ? OM_OR : OM_XOR;
+            int rr = op == T_AMP ? OP_AND : op == T_PIPE ? OP_OR : OP_XOR;
+            if (o.kind == IN_IMM) a.imm(im, RAX, o.v);
+            else if (o.kind == IN_MEM) a.op_mem(om, RAX, o.l.base, o.l.d);
+            else a.op(rr, RAX, o.r);
+            break;
+        }
+        case T_SHL: case T_SHR: {
+            // Only the low 6 bits of the count are used, as x86 does.
+            int digit = op == T_SHL ? 4 : 7;  // shl, sar
+            if (o.kind == IN_IMM) {
+                a.shift_imm(digit, RAX, o.v);
+            } else {
+                load_operand(RCX, o);
+                a.shift_cl(digit, RAX);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -6330,6 +6416,7 @@ struct Gen {
             expr(e->lhs);
             if (e->type == TY_F64) a.bit_op(7, RAX, 63);  // flip the sign bit
             else if (e->op == T_MINUS) a.f7(3, RAX);     // neg rax
+            else if (e->op == T_TILDE) a.f7(2, RAX);     // not rax
             else a.imm(IM_XOR, RAX, 1);                  // flip a bool
             break;
         case E_BINARY:

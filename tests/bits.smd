@@ -1,0 +1,81 @@
+// Bit operators: & | ~ << >>, ~x, and their x= forms.
+
+FLAG_A :: 1 << 0
+FLAG_B :: 1 << 1
+FLAG_C :: 1 << 2
+ALL :: FLAG_A | FLAG_B | FLAG_C
+MASK :: ~0 << 4
+
+var g = 0xF0
+
+hash :: fn(s: str) -> int {
+    var h = 5381
+    for i in 0..s.len {
+        h = ((h << 5) + h) ~ s[i]
+    }
+    h & 0xFFFFFFFF
+}
+
+count_bits :: fn(x: int) -> int {
+    var n = 0
+    var v = x
+    while v != 0 {
+        n += v & 1
+        v = v >> 1
+    }
+    n
+}
+
+main :: fn() {
+    print(6 & 3)
+    print(6 | 3)
+    print(6 ~ 3)
+    print(~5)
+    print(1 << 10)
+    print(-16 >> 2)
+    print(ALL)
+    print(MASK)
+
+    // the same with variables, so nothing is worked out while compiling
+    var a = 12
+    var b = 10
+    var s = 3
+    print(a & b)
+    print(a | b)
+    print(a ~ b)
+    print(~a)
+    print(a << s)
+    print(a >> 2)
+    print(g & a)
+    print(a & g)
+
+    // & binds tighter than ==, like Go
+    var flags = FLAG_A | FLAG_C
+    if flags & FLAG_B == 0 {
+        print("no B")
+    }
+    if flags & FLAG_C != 0 {
+        print("has C")
+    }
+    print(1 + 2 << 3)
+
+    var x = 1
+    x <<= 4
+    x |= 3
+    x &= 0x1E
+    x ~= 0xFF
+    x >>= 1
+    x %= 50
+    print(x)
+
+    print(count_bits(255))
+    print(count_bits(0x5555))
+    print(hash("smolder"))
+
+    var big = 1 << 62
+    print(big >> 61)
+    print(big << 1 < 0)
+
+    print(0b1010 | 0b0101)
+    print(0b1111_0000 >> 4)
+}

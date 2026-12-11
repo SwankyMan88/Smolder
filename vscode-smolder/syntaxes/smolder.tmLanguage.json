@@ -223,7 +223,7 @@
             "patterns": [
                 {
                     "name": "constant.numeric.hex.smolder",
-                    "match": "\\b0[xX][0-9A-Fa-f_]+\\b"
+                    "match": "\\b0([xX][0-9A-Fa-f_]+|[bB][01_]+)\\b"
                 },
                 {
                     "name": "constant.numeric.float.smolder",
@@ -259,16 +259,20 @@
                     "match": "->|=>"
                 },
                 {
+                    "name": "keyword.operator.logical.smolder",
+                    "match": "&&|\\|\\||!(?!=)"
+                },
+                {
+                    "name": "keyword.operator.bitwise.smolder",
+                    "match": "(<<|>>|[&|~])=?"
+                },
+                {
                     "name": "keyword.operator.comparison.smolder",
                     "match": "==|!=|<=|>=|<|>"
                 },
                 {
-                    "name": "keyword.operator.logical.smolder",
-                    "match": "&&|\\|\\||!"
-                },
-                {
                     "name": "keyword.operator.assignment.smolder",
-                    "match": "[-+*/]?="
+                    "match": "[-+*/%]?="
                 },
                 {
                     "name": "keyword.operator.arithmetic.smolder",

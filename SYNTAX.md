@@ -16,6 +16,8 @@ Working today:
 - `var`, `=`, `+=` `-=` `*=` `/=`.
 - Types `int`, `bool`, `str`.
 - Math `+ - * / %`, comparisons, `&& || !`.
+- Bits: `& | ~ << >>`, `~x`, `&= |= ~= <<= >>= %=`, and `0b1010`
+  (see "Bits" below).
 - `if` / `else if` / `else`, `while`, `for i in a..b` and `a..=b`,
   `break`, `continue`, `return`.
 - `print(x)` for any value, and string interpolation inside `print`.
@@ -175,6 +177,41 @@ Rules:
 | `PI` | 3.141592653589793 |
 | `random_f64()` | from 0 up to (not including) 1 |
 | `delta_time()` | seconds the last frame took: `x += speed * delta_time()` |
+
+### Bits
+
+For flags, masks, hashing and pixel colors. They work on ints.
+
+```
+FLAG_FLY :: 1 << 0
+FLAG_SWIM :: 1 << 1
+
+var flags = FLAG_FLY | FLAG_SWIM      // or: set bits
+flags &= ~FLAG_SWIM                   // and, not: clear a bit
+if flags & FLAG_FLY != 0 { }          // is a bit set?
+var mixed = a ~ b                     // exclusive or
+var big = x << 4                      // shift left (x * 16)
+var small = x >> 4                    // shift right, keeps the sign
+var mask = 0b1111_0000                // binary; 0xF0 is hex
+```
+
+| Operator | |
+|---|---|
+| `a & b` | and |
+| `a \| b` | or |
+| `a ~ b` | exclusive or (xor) |
+| `~a` | flip every bit (not) |
+| `a << n`, `a >> n` | shift left, shift right |
+
+Rules:
+- `~` is both xor and not, as in Odin; `^` already means "pointer".
+- Like Go, `&`, `<<` and `>>` bind like `*`, and `|` and `~` like `+`.
+  So `flags & FLAG_FLY != 0` means `(flags & FLAG_FLY) != 0`, unlike C.
+- `>>` keeps the sign: `-16 >> 2` is `-4`.
+- Only the lowest 6 bits of a shift count are used (`1 << 64` is `1`),
+  as the processor does.
+- For bools, use `&&`, `||` and `!=`; `&` and `|` on bools are errors.
+- `_` can split long numbers: `1_000_000`, `0xFF_FF`, `0b1010_0101`.
 
 ## Functions
 
