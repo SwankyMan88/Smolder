@@ -5517,29 +5517,72 @@ new_lock :: fn() -> Lock {
 Lock.lock :: fn(self: Lock) { _smolder_lock_take(self.at) }
 Lock.unlock :: fn(self: Lock) { _smolder_lock_give(self.at) }
 
+_smolder_new_event :: extern "KERNEL32.dll" "CreateEventA" fn(attrs: i64, manual: i32, start: i32, name: i64) -> i64
+_smolder_set_event :: extern "KERNEL32.dll" "SetEvent" fn(h: i64) -> i32
+
+// parallel_for's helpers: one thread per core but one, started the
+// first time and then kept, each waiting for its 'go' event.
+var _smolder_pool_go: []int
+var _smolder_pool_done: []int
+var _smolder_pool_body: fn(int)
+var _smolder_pool_count = 0
+var _smolder_pool_parts = 0
+var _smolder_pool_busy = false
+
+_smolder_pool_start :: fn() {
+    var n = cores() - 1
+    for k in 0..n {
+        _smolder_pool_go.add(_smolder_new_event(0, 0, 0, 0))
+        _smolder_pool_done.add(_smolder_new_event(0, 0, 0, 0))
+    }
+    for k in 0..n {
+        thread(fn() {
+            while true {
+                _smolder_wait_one(_smolder_pool_go[k], 0xFFFFFFFF)
+                _smolder_pool_part(k + 1)
+                _smolder_set_event(_smolder_pool_done[k])
+            }
+        })
+    }
+}
+
+// Run part 'part' of the current parallel_for.
+_smolder_pool_part :: fn(part: int) {
+    var lo = _smolder_pool_count * part / _smolder_pool_parts
+    var hi = _smolder_pool_count * (part + 1) / _smolder_pool_parts
+    var body = _smolder_pool_body
+    for i in lo..hi {
+        body(i)
+    }
+}
+
 // body(i) for every i from 0 up to count, split over all the cores.
-// Each part runs on its own thread; this returns when all are done.
+// Returns when all are done. The helper threads are started once and
+// kept, so calling this every frame costs almost nothing. A parallel_for
+// inside another (or two at once) runs its loop on one thread.
 parallel_for :: fn(count: int, body: fn(int)) {
-    var n = min(cores(), count)
-    if n <= 1 {
+    if _smolder_pool_go.len == 0 && !_smolder_pool_busy {
+        _smolder_pool_start()
+    }
+    var parts = min(_smolder_pool_go.len + 1, count)
+    if parts <= 1 || _smolder_pool_busy {
         for i in 0..count {
             body(i)
         }
         return
     }
-    var threads: []Thread
-    for k in 0..n {
-        var lo = count * k / n
-        var hi = count * (k + 1) / n
-        threads.add(thread(fn() {
-            for i in lo..hi {
-                body(i)
-            }
-        }))
+    _smolder_pool_busy = true
+    _smolder_pool_body = body
+    _smolder_pool_count = count
+    _smolder_pool_parts = parts
+    for k in 0..parts - 1 {
+        _smolder_set_event(_smolder_pool_go[k])
     }
-    for t in threads {
-        t.wait()
+    _smolder_pool_part(0)
+    for k in 0..parts - 1 {
+        _smolder_wait_one(_smolder_pool_done[k], 0xFFFFFFFF)
     }
+    _smolder_pool_busy = false
 }
 
 // The words typed after the program's name, like ["level2", "fast"]
