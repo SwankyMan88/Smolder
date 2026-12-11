@@ -66,6 +66,7 @@ Working today:
 - Functions as values: `var f = double`, `fn(int) -> int` types.
 - Hash maps: `map[str]int`, `m[k]`, `has`, `remove`, `for k, v in m`.
 - Functions written inline: `apply(fn(x: int) { x * 2 }, 5)`.
+- Command-line arguments: `args()`.
 
 Not built yet: `u64`.
 
@@ -408,6 +409,19 @@ for line in text.lines() { }
 file_exists("save.txt")
 delete_file("save.txt")
 ```
+
+Command-line arguments: `args()` gives the words typed after the
+program's name, as a `[]str`. `"Quoted words"` stay together.
+
+```
+// game.exe level2 "hard mode"   or   smolder run game.smd level2 "hard mode"
+for word in args() {
+    print(word)                    // level2, then hard mode
+}
+```
+
+Options for the compiler go before the file name (`smolder run
+--profile game.smd`); words after it go to the program.
 
 File names are relative to the folder the program runs in. `read_line`
 writes out any waiting output first, so a prompt made with `write`

@@ -1,0 +1,10 @@
+// args(): the words after the program's name. The test runner gives
+// none, so this checks the empty case; try: smolder run tests\args.smd a "b c".
+
+main :: fn() {
+    var a = args()
+    print(a.len)
+    for w, i in a {
+        print("{i}: [{w}]")
+    }
+}

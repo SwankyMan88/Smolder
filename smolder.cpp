@@ -1873,6 +1873,7 @@ struct Checker {
             {"_smolder_prof_names", 0, TY_STR},
             {"_smolder_prof_value", 2, TY_INT},
             {"_smolder_prof_path", 0, TY_STR},
+            {"_smolder_cmdline", 0, TY_STR},
         };
         for (const Intrinsic& x : list)
             if (n == x.name) return &x;
@@ -4831,6 +4832,49 @@ _smolder_str_cmp :: fn(a: str, b: str) -> int {
     a.len - b.len
 }
 
+// The words typed after the program's name, like ["level2", "fast"]
+// for 'game.exe level2 fast'. "Quoted words" can hold spaces.
+args :: fn() -> []str {
+    var line = _smolder_cmdline()
+    var out: []str
+    var i = 0
+    var first = true
+    while i < line.len {
+        while i < line.len && (line[i] == 32 || line[i] == 9) {
+            i += 1
+        }
+        if i >= line.len {
+            break
+        }
+        var word = ""
+        while i < line.len && line[i] != 32 && line[i] != 9 {
+            var start = i
+            if line[i] == 34 {
+                i += 1
+                start = i
+                while i < line.len && line[i] != 34 {
+                    i += 1
+                }
+                word = word + line.slice(start, i)
+                if i < line.len {
+                    i += 1
+                }
+            } else {
+                while i < line.len && line[i] != 32 && line[i] != 9 && line[i] != 34 {
+                    i += 1
+                }
+                word = word + line.slice(start, i)
+            }
+        }
+        if first {
+            first = false  // the program's own name
+        } else {
+            out.add(word)
+        }
+    }
+    out
+}
+
 _smolder_log2 :: fn(n: int) -> int {
     var k = 0
     var v = n
@@ -5201,7 +5245,8 @@ struct Gen {
     }
 
     // Features used, found while generating.
-    bool used_time = false, used_sleep = false, used_keys = false;
+    bool used_time = false, used_sleep = false, used_keys = false, used_cmdline = false;
+    int rt_cmdline = -1;
     bool used_console = false, used_utf8 = false, used_int = false;
     bool used_lists = false, used_panic = false, used_build = false, used_heap = false;
     bool used_str_eq = false, used_read = false, used_files = false, used_cstr = false;
@@ -5303,7 +5348,7 @@ struct Gen {
                        &rt_list_free, &rt_panic, &rt_build_add, &rt_build_end,
                        &rt_arena, &rt_str_eq, &rt_read_chunk, &rt_cstr, &rt_read_file,
                        &rt_write_file, &rt_append_file, &rt_file_exists, &rt_delete_file,
-                       &init_label})
+                       &rt_cmdline, &init_label})
             *l = a.label();
 
         out_len = p.add_bss(8);
@@ -5341,6 +5386,7 @@ struct Gen {
         if (used_int) int_fn();
         for (auto& [t, label] : enum_writers) enum_writer(t, label);
         if (used_time) time_fns();
+        if (used_cmdline) cmdline_fn();
         if (used_sleep) sleep_fn();
         if (used_keys) key_fns();
 
@@ -6214,6 +6260,26 @@ struct Gen {
         a.lea(RCX, RSP, 40);
         a.call_import("KERNEL32.dll", "QueryPerformanceCounter");
         a.load(RAX, RSP, 40);
+        a.leave();
+        a.ret();
+    }
+
+    // rax, rdx = the command line, as Windows gives it (program name first).
+    void cmdline_fn() {
+        a.bind(rt_cmdline);
+        frame_start(0);
+        a.call_import("KERNEL32.dll", "GetCommandLineA");
+        int loop = a.label(), end = a.label();
+        a.mov(RCX, RAX);
+        a.bind(loop);
+        a.load8(RDX, RCX, 0);
+        a.test(RDX);
+        a.jcc(CC_E, end);
+        a.imm(IM_ADD, RCX, 1);
+        a.jmp(loop);
+        a.bind(end);
+        a.mov(RDX, RCX);
+        a.op(OP_SUB, RDX, RAX);  // the length
         a.leave();
         a.ret();
     }
@@ -8221,6 +8287,9 @@ struct Gen {
             a.lea(RDX, GLOBAL, (int)prof_base);
             a.op(OP_ADD, RAX, RDX);
             a.load(RAX, RAX, 0);
+        } else if (n == "_smolder_cmdline") {
+            used_cmdline = true;
+            a.call(rt_cmdline);
         } else if (n == "_smolder_read_chunk") {
             used_read = true;
             a.call(rt_read_chunk);
@@ -8813,7 +8882,8 @@ static void usage() {
     fprintf(stderr,
             "Smolder compiler\n"
             "usage: smolder <file.smd> [-o out.exe]   build an .exe\n"
-            "       smolder run <file.smd>             build and run it\n"
+            "       smolder run <file.smd> [words]     build and run it; the words go to\n"
+            "                                          the program (see args())\n"
             "options: --stats                        show what is in the .exe\n"
             "         --window                       no console window (for raylib games)\n"
             "         --profile                      time every function while it runs;\n"
@@ -8827,6 +8897,7 @@ int main(int argc, char** argv) {
     bool gui = false;
     bool profile = false;
     std::string src, out;
+    std::vector<std::string> prog_args;
 
     for (size_t k = 0; k < args.size(); k++) {
         const std::string& x = args[k];
@@ -8845,6 +8916,11 @@ int main(int argc, char** argv) {
             return 0;
         } else if (src.empty() && x[0] != '-') {
             src = x;
+            if (run) {
+                // smolder run game.smd a b: a and b are for the program.
+                prog_args.assign(args.begin() + k + 1, args.end());
+                break;
+            }
         } else {
             usage();
             return 1;
@@ -8913,7 +8989,15 @@ int main(int argc, char** argv) {
     }
 
     fflush(stdout);
-    intptr_t code = _spawnl(_P_WAIT, out.c_str(), out.c_str(), (char*)nullptr);
+    // Quoted, so names with spaces stay one word for the program.
+    std::vector<std::string> words = {out};
+    for (const std::string& x : prog_args) words.push_back(x);
+    for (std::string& w : words)
+        if (w.empty() || w.find_first_of(" \t") != std::string::npos) w = "\"" + w + "\"";
+    std::vector<const char*> child;
+    for (const std::string& w : words) child.push_back(w.c_str());
+    child.push_back(nullptr);
+    intptr_t code = _spawnv(_P_WAIT, out.c_str(), child.data());
     if (profile && code != -1) print_profile(prof_path);
     if (code == -1) {
         fprintf(stderr, "error: cannot run %s\n", out.c_str());
