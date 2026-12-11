@@ -1,0 +1,71 @@
+// fns written inline that use the variables around them (closures).
+
+Pos :: struct {
+    x = 0
+    y = 0
+}
+
+make_adder :: fn(n: int) -> fn(int) -> int {
+    fn(x: int) { x + n }
+}
+
+make_greeter :: fn(greeting: str, mark: str) -> fn(str) -> str {
+    fn(name: str) { "{greeting}, {name}{mark}" }
+}
+
+apply :: fn(f: fn(int) -> int, x: int) -> int { f(x) }
+
+keep :: fn(list: []int, test: fn(int) -> bool) -> []int {
+    var out: []int
+    for x in list {
+        if test(x) {
+            out.add(x)
+        }
+    }
+    out
+}
+
+main :: fn() {
+    var add5 = make_adder(5)
+    var add10 = make_adder(10)
+    print(add5(1))
+    print(add10(1))
+    print(apply(add5, 100))
+
+    var hi = make_greeter("Hello", "!")
+    print(hi("Ada"))
+
+    var limit = 3
+    print(keep([1, 2, 3, 4, 5], fn(x: int) { x > limit }))
+
+    // values are copied when the fn is made
+    var count = 1
+    var show = fn() -> int { count * 100 }
+    count = 2
+    print(show())
+
+    // structs, f64s and lists (a list copy is the same list)
+    var origin = Pos{ x = 3, y = 4 }
+    var scale = 1.5
+    var seen: []int
+    var dist = fn(p: Pos) -> f64 {
+        seen.add(p.x)
+        f64((p.x - origin.x) + (p.y - origin.y)) * scale
+    }
+    print(dist(Pos{ x = 5, y = 8 }))
+    print(dist(Pos{ x = 4, y = 4 }))
+    print(seen)
+
+    // a loop variable
+    var fs: []fn() -> int
+    for i in 0..3 {
+        fs.add(fn() -> int { i * i })
+    }
+    for f in fs {
+        print(f())
+    }
+
+    // plain functions are still equal to themselves
+    var a = apply
+    print(a == apply)
+}

@@ -338,8 +338,22 @@ var t = Timer{ on_done = fn(s: int) { print("done after {s}s") } }
 ```
 
 It is written like any function, with parameter types, and its last
-value is its result. For now it can use its parameters, globals and
-constants, but not the local variables around it.
+value is its result. It can use the variables around it (a closure):
+
+```
+make_adder :: fn(n: int) -> fn(int) -> int {
+    fn(x: int) { x + n }
+}
+var add5 = make_adder(5)
+print(add5(1))                     // 6
+var limit = 3
+var big = keep(nums, fn(x: int) { x > limit })
+```
+
+The variables it uses are **copied when the fn is made**: changing
+`limit` afterwards does not change the fn, and changing the copy inside
+does not change `limit`. A list, a map or a pointer copy still points
+to the same data, so the fn can add to an outer list.
 
 ## Strings
 

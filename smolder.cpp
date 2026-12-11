@@ -766,6 +766,12 @@ struct Fn {
     int state = 0;   // checker: 0 not done, 1 working on it, 2 done
     int label = -1;  // set by the code generator
     bool prelude = false;      // part of the built-in library
+    // A fn written inline: the variables around it, and the ones it uses
+    // (outer variable, its copy inside). The copies are made when the fn
+    // value is made, and kept in its record: {code, copies...}.
+    bool lambda = false;
+    std::vector<Var*> outer;
+    std::vector<std::pair<Var*, Var*>> captures;
     std::vector<Fn*> calls;    // functions this one calls
 
     // extern "dll" fn: a function in a DLL, called the Windows way.
@@ -1576,6 +1582,7 @@ struct Parser {
             f->body = parse_block();
             f->name = "fn on line " + std::to_string(k.pos.line) + ":" + std::to_string(k.pos.col);
             f->prelude = in_prelude;
+            f->lambda = true;
             mod->fns.push_back(f);
             e->kind = E_NAME;
             e->text = f->name;
@@ -1848,7 +1855,8 @@ struct Checker {
 
         for (Const* c : m.consts) eval_const(c);
         for (Stmt* s : m.globals) check_global(s->var);
-        for (Fn* f : m.fns) check_fn(f);
+        for (Fn* f : m.fns)
+            if (!f->lambda) check_fn(f);  // a fn written inline is checked where it is
         file = 0;
         if (writes_f64) init_fn.calls.push_back(fns["_smolder_write_float"]);
 
@@ -1970,6 +1978,21 @@ struct Checker {
     Var* lookup(const std::string& n, Pos at, bool qualified = false) {
         if (!qualified)
             if (Var* v = find_var(n)) return v;
+        if (!qualified && cur && cur->lambda) {
+            // A variable from around a fn written inline: it gets a copy.
+            for (auto& c : cur->captures)
+                if (c.second->name == n) return c.second;
+            for (auto it = cur->outer.rbegin(); it != cur->outer.rend(); ++it) {
+                if ((*it)->name != n) continue;
+                Var* in = new Var;
+                in->name = n;
+                in->pos = at;
+                in->type = (*it)->type;
+                cur->captures.push_back({*it, in});
+                vis.push_back(in);
+                return in;
+            }
+        }
         Var* g = globals.get(n);
         if (!g || hidden(n)) return nullptr;
         // Globals are set up in order, so a starting value can only use
@@ -3317,10 +3340,6 @@ struct Checker {
         if (types.count(n)) fail(e->pos, "'" + n + "' is a type, not a value");
         if (builtin(n)) fail(e->pos, "'" + n + "' is built in; call it with ()");
         if (Fn* g = fns.get(n); g && !hidden(n)) return fn_value(e, g);
-        if (cur && cur->name.rfind("fn on line ", 0) == 0) {
-            fail(e->pos, "unknown name '" + n + "'; a fn written inline cannot use the variables "
-                         "around it yet, only its parameters, globals and constants");
-        }
         fail(e->pos, "unknown name '" + n + "'");
     }
 
@@ -3328,6 +3347,10 @@ struct Checker {
     Type fn_value(Expr* e, Fn* g) {
         if (g->ext) fail(e->pos, "extern functions cannot be used as values yet; wrap it in a function");
         if (g->owner) fail(e->pos, "methods cannot be used as values yet; wrap it in a function");
+        if (g->lambda && g->state == 0) {
+            g->outer = vis;  // it may use these
+            check_fn(g);
+        }
         Type ret = g->ret_written;
         if (!ret) {
             check_fn(g);
@@ -6609,6 +6632,26 @@ struct Gen {
         for (Var* p : f->params)
             if (p->reg >= 0) a.load(p->reg, RBP, p->addr);
 
+        // A fn written inline: copy the variables it uses out of its
+        // record, which the caller pushed above the arguments.
+        int rec_off = returns_block(f) ? 24 : 16;
+        for (Var* p : f->params) rec_off += 8 * slots(p->type);
+        for (auto& c : f->captures) {
+            Var* in = c.second;
+            Type t = in->type;
+            if (in->reg < 0) in->addr = alloc(8 * slots(t));
+        }
+        int coff = 8;
+        for (auto& c : f->captures) {
+            Var* in = c.second;
+            Type t = in->type;
+            a.load(RCX, RBP, rec_off);
+            load_at(RCX, coff, t);
+            if (in->reg >= 0) a.mov(in->reg, RAX);
+            else store_at(RBP, in->addr, t);
+            coff += 8 * slots(t);
+        }
+
         // Profiling: note the start tick and become the running function.
         bool timing = profiling && prof_index.count(f);
         int prof_start = 0, prof_child = 0, prof_saved = 0;
@@ -7768,7 +7811,7 @@ struct Gen {
             break;
         }
         case E_FNREF:
-            a.lea_label(RAX, e->fn->label);
+            fn_record(e->fn);
             break;
         case E_MAPAT:
             map_at(e);
@@ -8095,8 +8138,46 @@ struct Gen {
         if (pushed) a.imm(IM_ADD, RSP, 8 * pushed);
     }
 
-    // Call a function value: the callee is worked out first, then the
-    // arguments are pushed as for a direct call.
+    // A function value is the address of its record: {code, copies of the
+    // variables it uses}. A plain function's record is one global slot,
+    // so the same function always gives the same value.
+    std::map<Fn*, u32> fn_records;
+
+    void fn_record(Fn* g) {
+        if (g->captures.empty()) {
+            if (!fn_records.count(g)) fn_records[g] = p.add_bss(8);
+            u32 at = fn_records[g];
+            a.lea_label(RCX, g->label);
+            a.store(GLOBAL, (int)at, RCX);
+            a.lea(RAX, GLOBAL, (int)at);
+            return;
+        }
+        int size = 8;
+        for (auto& c : g->captures) size += 8 * slots(c.first->type);
+        used_heap = true;
+        a.mov_imm(RCX, size);
+        a.call(rt_alloc);
+        Loc rec = local(8);
+        a.store(RBP, rec.d, RAX);
+        a.lea_label(RCX, g->label);
+        a.store(RAX, 0, RCX);
+        int off = 8;
+        for (auto& c : g->captures) {
+            Expr name;
+            name.kind = E_NAME;
+            name.var = c.first;
+            name.type = c.first->type;
+            expr(&name);
+            a.load(RCX, RBP, rec.d);
+            store_at(RCX, off, c.first->type);
+            off += 8 * slots(c.first->type);
+        }
+        a.load(RAX, RBP, rec.d);
+    }
+
+    // Call a function value: the callee is worked out first. Its record
+    // is pushed before the arguments, where only a fn that uses copies
+    // looks for it; then the arguments go as for a direct call.
     void call_value(Expr* e) {
         Type ft = e->lhs->type;
         expr(e->lhs);
@@ -8109,7 +8190,8 @@ struct Gen {
         a.store(RBP, slot, RAX);
         bool sret = is_block(ft->ret);
         int ret_at = sret ? alloc(8 * slots(ft->ret)) : 0;
-        int pushed = 0;
+        a.push(RAX);
+        int pushed = 1;
         for (Expr* x : e->args) pushed += push_value(x);
         if (sret) {
             a.lea(RAX, RBP, ret_at);
@@ -8117,8 +8199,9 @@ struct Gen {
             pushed++;
         }
         a.load(RAX, RBP, slot);
+        a.load(RAX, RAX, 0);
         a.call_reg(RAX);
-        if (pushed) a.imm(IM_ADD, RSP, 8 * pushed);
+        a.imm(IM_ADD, RSP, 8 * pushed);
     }
 
     void call(Expr* e) {

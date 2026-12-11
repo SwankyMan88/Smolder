@@ -35,7 +35,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `int8_t` ... `uint32_t`, `float` | `i8` ... `u32`, `f32`, with wrapping like C | ✅ |
 | `a < b` on `std::string` | `<` `<=` `>` `>=` on `str` | ✅ |
 | Function pointers, `std::function` | `var f = double`, type `fn(int) -> int` | ✅ |
-| Lambdas without captures (`[](int x) { ... }`) | `fn(x: int) { x * 2 }` | ✅ |
+| Lambdas and closures (`[=](int x) { ... }`) | `fn(x: int) { x + n }`, capturing by copy | ✅ |
 
 ## What's missing
 
@@ -45,7 +45,6 @@ work on one, open an issue first so we can agree on the syntax.
 |---|---|---|
 | `uint64_t` | ❌ | `u64` is planned; `int` is a signed 64-bit integer. |
 | Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8` still uses 8 bytes per item. |
-| Closures (lambdas that capture locals, `[&]`) | ❌ | Lambdas work but can't use the local variables around them yet. |
 | Methods as values (`&Player::heal`) | ❌ | Wrap them in a plain function for now. |
 | Templates / generics | ❌ | Biggest gap. Lists are generic, user code can't be. |
 | Function overloading | ➖ | One name, one function: easier to read and to search. |
