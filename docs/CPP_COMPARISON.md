@@ -45,7 +45,6 @@ work on one, open an issue first so we can agree on the syntax.
 |---|---|---|
 | `uint64_t` | ❌ | `u64` is planned; `int` is a signed 64-bit integer. |
 | Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8` still uses 8 bytes per item. |
-| `match` as an expression | ❌ | `if` already works as one: `var x = if a { 1 } else { 2 }` |
 | Closures (lambdas that capture locals, `[&]`) | ❌ | Lambdas work but can't use the local variables around them yet. |
 | Methods as values (`&Player::heal`) | ❌ | Wrap them in a plain function for now. |
 | Templates / generics | ❌ | Biggest gap. Lists are generic, user code can't be. |
@@ -57,7 +56,7 @@ work on one, open an issue first so we can agree on the syntax.
 | References (`T&`) | 🟡 | Lists are shared; `self: ^T` methods change the value. |
 | `const` variables and parameters | ❌ | Only compile-time `::` constants. |
 | Exceptions (`try` / `throw`) | ➖ | Plan: return an error value instead. |
-| `goto`, labeled `break` | ❌ | Labeled `break` would be useful in nested loops. |
+| `goto` | ➖ | Named loops cover its main use: `outer: for ...` and `break outer`. |
 | `static_assert`, compile-time functions | 🟡 | Constants are worked out at compile time; functions aren't run there. |
 | Namespaces | 🟡 | Each import is its own namespace (`mathx.add`). |
 | Character type `char` | 🟡 | `'a'` is an int; `char(97)` makes a string. |

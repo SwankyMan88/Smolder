@@ -535,6 +535,26 @@ break
 continue
 ```
 
+### Named loops
+
+A loop can have a name, so `break` and `continue` can leave or go on
+with an outer loop:
+
+```
+outer: for y in 0..10 {
+    for x in 0..10 {
+        if grid[y][x] == target {
+            break outer            // leaves both loops
+        }
+    }
+}
+rows: while more() {
+    for cell in row {
+        if cell.bad { continue rows }
+    }
+}
+```
+
 ### `if` as a value
 
 `if` can give a value, like `?:` in C. Each branch holds one value,
@@ -689,6 +709,23 @@ arguments. Elsewhere, write `State.Walk`.
 An arm can list several cases (`.Idle, .Walk => ...`) and can be one
 statement or a `{ }` block. `match` also works on `int` (it needs
 `else`) and `bool`.
+
+### `match` as a value
+
+Each arm gives one value. The same rules hold: every case must be
+covered, or there must be an `else`.
+
+```
+var step = match dir {
+    .Left => -1
+    .Right => 1
+    .Up, .Down => 0
+}
+var label = match n { 1 => "one", 2 => "two", else => "many" }
+```
+
+A `match` at the end of a function gives the function's result, and
+then its arms can be whole blocks.
 
 ## Games
 

@@ -1,0 +1,70 @@
+// match as a value, and named loops for break and continue.
+
+Dir :: enum { Up, Down, Left, Right }
+
+dx :: fn(d: Dir) -> int {
+    match d {
+        .Left => -1
+        .Right => 1
+        .Up, .Down => 0
+    }
+}
+
+name :: fn(n: int) {
+    match n {
+        1 => "one"
+        2 => "two"
+        else => "many"
+    }
+}
+
+main :: fn() {
+    var d = Dir.Left
+    var step = match d {
+        .Up, .Down => 0
+        .Left => -1
+        .Right => 1
+    }
+    print(step)
+    print(dx(.Right))
+    print("{name(1)} {name(2)} {name(7)}")
+    var cmd = "go"
+    var speed = match cmd { "run" => 3.5, "go" => 1, else => 0 }
+    print(speed)
+    var on = true
+    print(match on { true => "on", false => "off" })
+
+    // break and continue the outer loop
+    var found = -1
+    outer: for y in 0..10 {
+        for x in 0..10 {
+            if x * y == 42 {
+                found = y * 100 + x
+                break outer
+            }
+        }
+    }
+    print(found)
+
+    var count = 0
+    rows: for y in 0..5 {
+        for x in 0..5 {
+            if x > y {
+                continue rows
+            }
+            count += 1
+        }
+    }
+    print(count)
+
+    var n = 0
+    spin: while true {
+        while true {
+            n += 1
+            if n == 3 {
+                break spin
+            }
+        }
+    }
+    print(n)
+}

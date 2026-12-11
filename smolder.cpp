@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <tuple>
 #include <windows.h>
 #include <string>
@@ -683,7 +684,8 @@ enum ExprKind {
     E_IF,         // if c { a } else { b }: lhs = c, rhs = a, args[0] = b
     E_TUPLE,      // a, b: several values, until the checker makes it a struct literal
     E_FNREF,      // a function used as a value: fn
-    E_MAPAT       // m[k]: lhs = m, rhs = k; fn finds (num 0) or makes (num 1) the entry
+    E_MAPAT,      // m[k]: lhs = m, rhs = k; fn finds (num 0) or makes (num 1) the entry
+    E_MATCH       // match x { p => a }: lhs = x, args = values, pats = patterns per arm
 };
 
 struct Expr {
@@ -698,6 +700,7 @@ struct Expr {
     std::vector<std::string> names;  // E_STRUCTLIT field names
     std::vector<Pos> name_pos;
     std::string qual;         // E_STRUCTLIT math.Vec2{...}: "math"
+    std::vector<std::vector<Expr*>> pats;  // E_MATCH: each arm's patterns (none: else)
     int scope = -1;           // E_NAME math.x: look x up in this file
 
     // Set by the checker.
@@ -744,6 +747,7 @@ struct Stmt {
     bool incl = false;          // S_FOR: ..= includes the end
     bool tail = false;          // last value of a function: its result
     int unpack = 0;             // S_VAR of var a, b = ...: how many names
+    std::string label;          // outer: for ...: the loop's name; break outer: the target
     std::vector<Stmt*> body;    // S_IF then-part, S_WHILE, S_FOR, S_DEFER
     std::vector<Stmt*> els;     // S_IF else-part
     std::vector<Arm> arms;      // S_MATCH
@@ -1087,6 +1091,16 @@ struct Parser {
         Stmt* s = new Stmt;
         s->pos = cur().pos;
 
+        // outer: for ... { }  names a loop for 'break outer'.
+        if (at(T_IDENT) && t[i + 1].kind == T_COLON &&
+            (t[i + 2].kind == T_FOR || t[i + 2].kind == T_WHILE)) {
+            std::string label = take().text;
+            take();
+            Stmt* loop = parse_stmt();
+            loop->label = label;
+            return loop;
+        }
+
         switch (cur().kind) {
         case T_VAR:
             take();
@@ -1113,10 +1127,12 @@ struct Parser {
         case T_BREAK:
             take();
             s->kind = S_BREAK;
+            if (at(T_IDENT)) s->label = take().text;
             return s;
         case T_CONTINUE:
             take();
             s->kind = S_CONTINUE;
+            if (at(T_IDENT)) s->label = take().text;
             return s;
         case T_RETURN:
             take();
@@ -1529,6 +1545,28 @@ struct Parser {
         case T_IF:
             take();
             return parse_if_expr(e);
+        case T_MATCH: {
+            // match x { .A, .B => 1  else => 2 }: one value per arm
+            take();
+            e->kind = E_MATCH;
+            e->lhs = parse_head();
+            expect(T_LBRACE, "'{' after the match value");
+            skip_lines();
+            while (!at(T_RBRACE)) {
+                std::vector<Expr*> ps;
+                if (!accept(T_ELSE)) {
+                    do {
+                        ps.push_back(parse_expr());
+                    } while (accept(T_COMMA));
+                }
+                expect(T_FAT_ARROW, "'=>'");
+                e->pats.push_back(ps);
+                e->args.push_back(parse_inner());
+                end_item("arms");
+            }
+            take();
+            return e;
+        }
         case T_FN: {
             // fn(x: int) { x * 2 }: a function written inline. It becomes
             // a hidden function of its own, used as a value.
@@ -2854,7 +2892,9 @@ struct Checker {
         case S_WHILE:
             cond(s->e);
             loops++;
+            labels.push_back(s->label);
             block(s->body);
+            labels.pop_back();
             loops--;
             break;
         case S_FOR: {
@@ -2871,13 +2911,15 @@ struct Checker {
             s->var->mut = false;
             declare(s->var);
             loops++;
+            labels.push_back(s->label);
             block(s->body);
+            labels.pop_back();
             loops--;
             vis.resize(mark);
             break;
         }
         case S_MATCH:
-            match(s);
+            match(s, last);
             break;
         case S_DEFER:
             no_jumps(s->body, false);
@@ -2893,11 +2935,14 @@ struct Checker {
             break;
         }
         case S_BREAK:
-            if (!loops) fail(s->pos, "'break' is only allowed inside a loop");
+        case S_CONTINUE: {
+            const char* w = s->kind == S_BREAK ? "'break'" : "'continue'";
+            if (!loops) fail(s->pos, std::string(w) + " is only allowed inside a loop");
+            bool found = s->label.empty();
+            for (auto& l : labels) found = found || l == s->label;
+            if (!found) fail(s->pos, "no loop around here is called '" + s->label + "'");
             break;
-        case S_CONTINUE:
-            if (!loops) fail(s->pos, "'continue' is only allowed inside a loop");
-            break;
+        }
         }
     }
 
@@ -2920,7 +2965,9 @@ struct Checker {
             declare(s->var2);
         }
         loops++;
+        labels.push_back(s->label);
         block(s->body);
+        labels.pop_back();
         loops--;
         vis.resize(mark);
     }
@@ -2970,6 +3017,7 @@ struct Checker {
         stmt(s, false);  // now a range loop
     }
     int entry_count = 0;
+    std::vector<std::string> labels;  // names of the loops we are in ("" if none)
 
     // A deferred statement runs on the way out of a block, so it cannot
     // jump out itself (a break inside a loop of its own is fine).
@@ -2985,7 +3033,76 @@ struct Checker {
         }
     }
 
-    void match(Stmt* s) {
+    // match as a value: checked like a match statement, then made into
+    // if x == a || x == b { 1 } else if ... { } else { }
+    Type match_value(Expr* e, Type want) {
+        Expr* x = e->lhs;
+        Type t = expr(x);
+        if (!is_int(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
+            fail(x->pos, "match works on enums, ints, bools and strings, not " + type_name(t));
+        if (has_call(x)) fail(x->pos, "put this value in a variable first; a match used as a value looks at it once per arm");
+        std::set<int64_t> seen;
+        std::set<std::string> seen_text;
+        bool other = false;
+        for (size_t k = 0; k < e->pats.size(); k++) {
+            if (e->pats[k].empty()) {
+                if (k + 1 != e->pats.size()) fail(e->args[k]->pos, "'else' must be the last arm of a match");
+                other = true;
+            }
+            for (Expr* p : e->pats[k]) {
+                Val v = eval(p, t);
+                if (v.type != t)
+                    fail(p->pos, "this case is " + type_name(v.type) + ", but the match is on " + type_name(t));
+                bool dup = t == TY_STR ? !seen_text.insert(v.text).second : !seen.insert(v.num).second;
+                if (dup) fail(p->pos, "this case is already covered");
+            }
+        }
+        if (!other) {
+            size_t all = t == TY_BOOL ? 2 : t->kind == K_ENUM ? t->en->items.size() : 0;
+            if (all == 0) fail(e->pos, "a match on " + type_name(t) + " needs an 'else =>' arm");
+            if (seen.size() < all) fail(e->pos, "this match misses some cases (add them, or an 'else =>' arm)");
+        }
+        // Build the if chain from the last arm back. The last arm needs no
+        // test: every other case is covered before it.
+        Expr* chain = e->args.back();
+        for (size_t k = e->args.size() - 1; k-- > 0;) {
+            Expr* test = nullptr;
+            for (Expr* p : e->pats[k]) {
+                Expr* eq = binary_of(T_EQ, x, p, p->pos);
+                test = test ? binary_of(T_OR, test, eq, p->pos) : eq;
+            }
+            Expr* i = new Expr;
+            i->kind = E_IF;
+            i->pos = e->args[k]->pos;
+            i->lhs = test;
+            i->rhs = e->args[k];
+            i->args = {chain};
+            chain = i;
+        }
+        *e = *chain;
+        return expr(e, want);
+    }
+
+    static Expr* binary_of(Tok op, Expr* l, Expr* r, Pos p) {
+        Expr* e = new Expr;
+        e->kind = E_BINARY;
+        e->pos = p;
+        e->op = op;
+        e->lhs = l;
+        e->rhs = r;
+        return e;
+    }
+
+    static bool has_call(Expr* e) {
+        if (!e) return false;
+        if (e->kind == E_CALL || e->kind == E_LIST || e->kind == E_INTERP || e->kind == E_MAPAT) return true;
+        if (has_call(e->lhs) || has_call(e->rhs)) return true;
+        for (Expr* a : e->args)
+            if (has_call(a)) return true;
+        return false;
+    }
+
+    void match(Stmt* s, bool last = false) {
         Type t = expr(s->e);
         if (!is_int(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
             fail(s->e->pos, "match works on enums, ints, bools and strings, not " + type_name(t));
@@ -3017,7 +3134,7 @@ struct Checker {
                 seen[v.num] = p->pos;
                 arm.vals.push_back(v.num);
             }
-            block(arm.body);
+            block(arm.body, last);  // last in a function: each arm gives the result
         }
         if (other) return;
 
@@ -3054,6 +3171,7 @@ struct Checker {
         case E_ENUMVAL: t = e->type; break;
         case E_FNREF: t = e->type; break;  // already checked
         case E_MAPAT: t = e->type; break;
+        case E_MATCH: return match_value(e, want);
         case E_INTERP:
             (void)interp_ok;
             for (Expr* part : e->args) {
@@ -5256,7 +5374,7 @@ struct Gen {
     int ret_label = -1;
     int frame = 0;      // bytes of locals so far
     int ret_save = 0;   // frame slot that holds a return value while defers run
-    struct Loop { int cont, brk; size_t depth; };
+    struct Loop { int cont, brk; size_t depth; std::string label; };
     std::vector<Loop> loops;
     std::vector<std::vector<Stmt*>> defers;  // deferred statements, per open block
 
@@ -7277,7 +7395,7 @@ struct Gen {
             int top = a.label(), test = a.label(), end = a.label();
             a.jmp(test);
             a.bind(top);
-            loops.push_back({test, end, defers.size()});
+            loops.push_back({test, end, defers.size(), s->label});
             block(s->body);
             loops.pop_back();
             a.bind(test);
@@ -7305,13 +7423,15 @@ struct Gen {
             a.jmp(ret_label);
             break;
         case S_BREAK:
-            unwind(loops.back().depth);
-            a.jmp(loops.back().brk);
+        case S_CONTINUE: {
+            // break name: the loop with that label, else the innermost.
+            Loop l = loops.back();
+            for (Loop& x : loops)
+                if (!s->label.empty() && x.label == s->label) l = x;
+            unwind(l.depth);
+            a.jmp(s->kind == S_BREAK ? l.brk : l.cont);
             break;
-        case S_CONTINUE:
-            unwind(loops.back().depth);
-            a.jmp(loops.back().cont);
-            break;
+        }
         }
     }
 
@@ -7383,7 +7503,7 @@ struct Gen {
         int top = a.label(), next = a.label(), test = a.label(), done = a.label();
         a.jmp(test);
         a.bind(top);
-        loops.push_back({next, done, defers.size()});
+        loops.push_back({next, done, defers.size(), s->label});
         block(s->body);
         loops.pop_back();
         a.bind(next);
@@ -7427,7 +7547,7 @@ struct Gen {
             a.op_mem(OM_ADD, RAX, RBP, coll);
         }
         a.store(RBP, v->addr, RAX);
-        loops.push_back({next, done, defers.size()});
+        loops.push_back({next, done, defers.size(), s->label});
         block(s->body);
         loops.pop_back();
         a.bind(next);
@@ -7613,6 +7733,7 @@ struct Gen {
         case E_DOTNAME:
         case E_NIL:
         case E_TUPLE:
+        case E_MATCH:
             break;  // the checker turns these into E_ENUMVAL, E_INT and E_STRUCTLIT
         }
     }
