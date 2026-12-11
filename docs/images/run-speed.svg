@@ -1,32 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 420" width="760" height="420" font-family="Segoe UI, Helvetica, Arial, sans-serif">
   <rect width="760" height="420" rx="14" fill="#1e1f24"/>
   <text x="28" y="40" font-size="20" font-weight="700" fill="#ffffff">Run time of the finished program</text>
-  <text x="28" y="63" font-size="14" fill="#9aa3ad">Milliseconds, shorter is better. Smolder does no optimizing passes yet.</text>
+  <text x="28" y="63" font-size="14" fill="#9aa3ad">Milliseconds, shorter is better. Smolder has no optimizer pass yet.</text>
 
   <rect x="430" y="80" width="12" height="12" rx="2" fill="#f26b1d"/><text x="448" y="91" font-size="13" fill="#e6e6e6">Smolder</text>
-  <rect x="520" y="80" width="12" height="12" rx="2" fill="#8b95a1"/><text x="538" y="91" font-size="13" fill="#e6e6e6">g++ -O0</text>
-  <rect x="610" y="80" width="12" height="12" rx="2" fill="#4f5b66"/><text x="628" y="91" font-size="13" fill="#e6e6e6">g++ -O2</text>
+  <rect x="520" y="80" width="12" height="12" rx="2" fill="#8b95a1"/><text x="538" y="91" font-size="13" fill="#e6e6e6">gcc -O0</text>
+  <rect x="610" y="80" width="12" height="12" rx="2" fill="#4f5b66"/><text x="628" y="91" font-size="13" fill="#e6e6e6">gcc -O2</text>
 
-  <!-- 0.85 px per ms -->
+  <!-- 0.915 px per ms -->
   <text x="170" y="138" font-size="15" fill="#e6e6e6" text-anchor="end">400M-step loop</text>
-  <rect x="182" y="110" width="189" height="14" rx="3" fill="#f26b1d"/><text x="377" y="122" font-size="12" font-weight="700" fill="#ffb27a">222</text>
-  <rect x="182" y="127" width="430" height="14" rx="3" fill="#8b95a1"/><text x="618" y="139" font-size="12" fill="#e6e6e6">506</text>
-  <rect x="182" y="144" width="269" height="14" rx="3" fill="#4f5b66"/><text x="457" y="156" font-size="12" fill="#e6e6e6">317</text>
+  <rect x="182" y="110" width="178" height="14" rx="3" fill="#f26b1d"/><text x="366" y="122" font-size="12" font-weight="700" fill="#ffb27a">195</text>
+  <rect x="182" y="127" width="440" height="14" rx="3" fill="#8b95a1"/><text x="628" y="139" font-size="12" fill="#e6e6e6">481</text>
+  <rect x="182" y="144" width="264" height="14" rx="3" fill="#4f5b66"/><text x="452" y="156" font-size="12" fill="#e6e6e6">288</text>
 
   <text x="170" y="213" font-size="15" fill="#e6e6e6" text-anchor="end">fib(36)</text>
-  <rect x="182" y="185" width="87" height="14" rx="3" fill="#f26b1d"/><text x="275" y="197" font-size="12" font-weight="700" fill="#ffb27a">102</text>
-  <rect x="182" y="202" width="82" height="14" rx="3" fill="#8b95a1"/><text x="270" y="214" font-size="12" fill="#e6e6e6">97</text>
-  <rect x="182" y="219" width="43" height="14" rx="3" fill="#4f5b66"/><text x="231" y="231" font-size="12" fill="#e6e6e6">50</text>
+  <rect x="182" y="185" width="68" height="14" rx="3" fill="#f26b1d"/><text x="256" y="197" font-size="12" font-weight="700" fill="#ffb27a">74</text>
+  <rect x="182" y="202" width="65" height="14" rx="3" fill="#8b95a1"/><text x="253" y="214" font-size="12" fill="#e6e6e6">71</text>
+  <rect x="182" y="219" width="23" height="14" rx="3" fill="#4f5b66"/><text x="211" y="231" font-size="12" fill="#e6e6e6">25</text>
 
   <text x="170" y="288" font-size="15" fill="#e6e6e6" text-anchor="end">1,000 balls physics</text>
-  <rect x="182" y="260" width="133" height="14" rx="3" fill="#f26b1d"/><text x="321" y="272" font-size="12" font-weight="700" fill="#ffb27a">157</text>
-  <rect x="182" y="277" width="124" height="14" rx="3" fill="#8b95a1"/><text x="312" y="289" font-size="12" fill="#e6e6e6">146</text>
-  <rect x="182" y="294" width="46" height="14" rx="3" fill="#4f5b66"/><text x="234" y="306" font-size="12" fill="#e6e6e6">54</text>
+  <rect x="182" y="260" width="123" height="14" rx="3" fill="#f26b1d"/><text x="311" y="272" font-size="12" font-weight="700" fill="#ffb27a">134</text>
+  <rect x="182" y="277" width="104" height="14" rx="3" fill="#8b95a1"/><text x="292" y="289" font-size="12" fill="#e6e6e6">114</text>
+  <rect x="182" y="294" width="27" height="14" rx="3" fill="#4f5b66"/><text x="215" y="306" font-size="12" fill="#e6e6e6">29</text>
 
   <text x="170" y="363" font-size="15" fill="#e6e6e6" text-anchor="end">20M-item sieve</text>
-  <rect x="182" y="335" width="440" height="14" rx="3" fill="#f26b1d"/><text x="628" y="347" font-size="12" font-weight="700" fill="#ffb27a">518</text>
-  <rect x="182" y="352" width="227" height="14" rx="3" fill="#8b95a1"/><text x="415" y="364" font-size="12" fill="#e6e6e6">267</text>
-  <rect x="182" y="369" width="137" height="14" rx="3" fill="#4f5b66"/><text x="325" y="381" font-size="12" fill="#e6e6e6">161</text>
+  <rect x="182" y="335" width="180" height="14" rx="3" fill="#f26b1d"/><text x="368" y="347" font-size="12" font-weight="700" fill="#ffb27a">197</text>
+  <rect x="182" y="352" width="191" height="14" rx="3" fill="#8b95a1"/><text x="379" y="364" font-size="12" fill="#e6e6e6">209</text>
+  <rect x="182" y="369" width="89" height="14" rx="3" fill="#4f5b66"/><text x="277" y="381" font-size="12" fill="#e6e6e6">97</text>
 
-  <text x="28" y="406" font-size="12" fill="#6f7882">Same algorithm in each language. MinGW-w64 g++ 15.2, Windows 10.</text>
+  <text x="28" y="406" font-size="12" fill="#6f7882">Best of 3 runs, same algorithm in each language (bench/). MinGW-w64 gcc 15.2, Windows 10.</text>
 </svg>

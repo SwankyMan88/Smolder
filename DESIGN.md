@@ -13,20 +13,22 @@ Measured on this PC. Compile time is for the whole build, writing the
 |---|---|---|---|
 | hello world .exe | 1,024 bytes | ~50 KB+ | ~50 KB+ |
 | compile 450,000 lines | 0.6 s | | |
-| fib(36), recursion | 102 ms (was 131) | 97 ms | 50 ms |
-| 400M-step loop | 222 ms (was 440) | 506 ms | 317 ms |
-| game: f64 physics, 1,000 balls x 20,000 steps | 157 ms (was 191) | 146 ms | 54 ms |
-| sieve: 20M-item list of bool | 518 ms (was 594) | 267 ms | 161 ms |
+| fib(36), recursion | 74 ms | 71 ms | 25 ms |
+| 400M-step loop | 195 ms | 481 ms | 288 ms |
+| game: f64 physics, 1,000 balls x 20,000 steps | 134 ms | 114 ms | 29 ms |
+| sieve: 20M-item list of bool | 197 ms (was 499) | 209 ms | 97 ms |
 | print 20,000 lines | 32 ms | | |
 
-"was" is before variables were kept in registers (2026-12-10).
+Measured 2026-12-11 with `bench\run.ps1` (best of 3; the programs are in
+`bench/`). The sieve's "was" is before bool list items took 1 byte.
 
 Where the rest of the gap to gcc -O2 is:
 - Calls: arguments go through the stack, and every function sets up
   a frame. (game: 20 million method calls)
 - Expressions: every value passes through rax, and every f64 goes in
   and out of an SSE register for each operation.
-- Lists of bool take 8 bytes per item instead of 1. (sieve)
+- The sieve's inner loop checks the index and reloads the list's
+  header on every pass.
 
 `smolder file.smd --stats` shows the size of each part of the .exe and
 how many functions were used.

@@ -63,9 +63,10 @@ Linus has 80 HP
 <p align="center"><img src="docs/images/compile-speed.svg" alt="Compile time for 140,000 lines: Smolder 0.5 s, g++ -O0 7.0 s, g++ -O2 39.4 s" width="760"></p>
 <p align="center"><img src="docs/images/run-speed.svg" alt="Run time: Smolder against g++ -O0 and -O2 on four programs" width="760"></p>
 
-Smolder's programs already beat unoptimized C++ on loops, and stay close
-on the rest. Optimized C++ is still faster on most benchmarks; closing
-that gap is on the [roadmap](DESIGN.md).
+Smolder's programs beat unoptimized C++ on loops and the sieve, and
+stay close on the rest. Optimized C++ is still 2-4× faster on calls and
+decimal math; closing that gap is on the [roadmap](DESIGN.md). The
+programs are in [bench/](bench), and `bench\run.ps1` measures them.
 
 ### The same program, side by side
 
