@@ -63,6 +63,7 @@ Working today:
   friends to convert.
 
 - `list.sort()`, and `<` `<=` `>` `>=` on strings.
+- Functions as values: `var f = double`, `fn(int) -> int` types.
 
 Not built yet: `u64`.
 
@@ -295,6 +296,35 @@ Rules:
 - In `a, b = b, a`, all the values on the right are worked out first,
   so swapping works.
 - Global variables are still declared one at a time.
+
+### Functions as values
+
+A function's name without `()` is a value. Its type is written
+`fn(int, int) -> int` (or `fn(str)` when it gives nothing back).
+
+```
+double :: fn(x: int) -> int { x * 2 }
+square :: fn(x: int) -> int { x * x }
+
+apply :: fn(f: fn(int) -> int, x: int) -> int { f(x) }
+
+var f = double
+print(f(21))                      // 42
+print(apply(square, 5))           // 25
+var steps = [double, square]      // a list of functions
+print(steps[1](3))                // 9
+
+Button :: struct {
+    on_click: fn(int) -> str      // a function in a field
+}
+```
+
+Rules:
+- Functions are compared with `==` and printed as their type.
+- A function value that was never set (a field or a `var` with no
+  value) stops the program with an error when called.
+- Methods and `extern` functions cannot be values yet; wrap them in a
+  small function. Functions written inline (lambdas) are planned.
 
 ## Strings
 

@@ -1,0 +1,75 @@
+// Functions as values: fn(A, B) -> R
+
+Button :: struct {
+    label = "ok"
+    on_click: fn(int) -> str
+}
+
+Point :: struct {
+    x = 0
+    y = 0
+}
+
+double :: fn(x: int) -> int { x * 2 }
+square :: fn(x: int) -> int { x * x }
+negate :: fn(x: int) -> int { -x }
+
+apply :: fn(f: fn(int) -> int, x: int) -> int {
+    f(x)
+}
+
+apply_all :: fn(fs: []fn(int) -> int, x: int) -> []int {
+    var out: []int
+    for f in fs {
+        out.add(f(x))
+    }
+    out
+}
+
+pick :: fn(big: bool) -> fn(int) -> int {
+    if big { square } else { double }
+}
+
+clicked :: fn(n: int) -> str { "clicked {n} times" }
+
+greet :: fn() {
+    print("hello from a function value")
+}
+
+origin :: fn() -> Point { Point{ x = 3, y = 4 } }
+
+total :: fn(a: int, b: int, c: f64) -> f64 { f64(a + b) * c }
+
+main :: fn() {
+    var f = double
+    print(f(21))
+    f = square
+    print(f(9))
+
+    print(apply(negate, 5))
+    print(apply(square, 12))
+
+    var fs = [double, square, negate]
+    print(apply_all(fs, 7))
+    print(fs[1](3))
+
+    print(pick(true)(6))
+    print(pick(false)(6))
+
+    var b = Button{ on_click = clicked }
+    print(b.on_click(3))
+
+    var g = greet
+    g()
+
+    var make = origin
+    var p = make()
+    print(p.x + p.y)
+
+    var t: fn(int, int, f64) -> f64 = total
+    print(t(1, 2, 1.5))
+
+    print(f == square)
+    print(f == double)
+    print(f)
+}

@@ -399,7 +399,7 @@ struct Lexer {
 // Types
 // ---------------------------------------------------------------
 
-enum Kind { K_VOID, K_INT, K_BOOL, K_STR, K_STRUCT, K_ENUM, K_PTR, K_LIST, K_ARRAY, K_FLOAT };
+enum Kind { K_VOID, K_INT, K_BOOL, K_STR, K_STRUCT, K_ENUM, K_PTR, K_LIST, K_ARRAY, K_FLOAT, K_FN };
 
 struct Fn;
 struct StructDecl;
@@ -419,6 +419,8 @@ struct TypeInfo {
     std::map<std::string, Fn*> methods; // functions declared as Type.name
     int bits = 64;                      // K_INT, K_FLOAT: i8 is 8, f32 is 32
     bool unsig = false;                 // K_INT: u8, u16, u32
+    std::vector<TypeInfo*> params;      // K_FN: parameter types
+    TypeInfo* ret = nullptr;            // K_FN: result type
 
     TypeInfo(Kind k, const std::string& n, int s, int b = 64, bool u = false)
         : kind(k), name(n), slots(s), bits(b), unsig(u) {}
@@ -504,7 +506,7 @@ static int slots(Type t) { return t->slots; }
 // Fits in one register.
 static bool is_scalar(Type t) {
     return t && (t->kind == K_INT || t->kind == K_BOOL || t->kind == K_ENUM ||
-                 t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FLOAT);
+                 t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FLOAT || t->kind == K_FN);
 }
 
 // Kept in memory and copied as a block of slots: structs and arrays.
@@ -579,6 +581,9 @@ struct TypeExpr {
     Expr* count = nullptr;       // [N]T: the N
     TypeExpr* elem = nullptr;    // T in []T and [N]T
     std::vector<TypeExpr*> tuple;  // (A, B): several return values
+    bool fn = false;               // fn(A, B) -> R: a function value
+    std::vector<TypeExpr*> params;
+    TypeExpr* ret = nullptr;
 };
 
 struct Stmt;
@@ -664,7 +669,8 @@ enum ExprKind {
     E_DEREF,      // p^: the value a pointer points to
     E_NIL,        // nil, until the checker knows which pointer type
     E_IF,         // if c { a } else { b }: lhs = c, rhs = a, args[0] = b
-    E_TUPLE       // a, b: several values, until the checker makes it a struct literal
+    E_TUPLE,      // a, b: several values, until the checker makes it a struct literal
+    E_FNREF       // a function used as a value: fn
 };
 
 struct Expr {
@@ -917,6 +923,18 @@ struct Parser {
     TypeExpr* parse_type() {
         TypeExpr* te = new TypeExpr;
         te->pos = cur().pos;
+        if (accept(T_FN)) {
+            // fn(int, str) -> bool
+            te->fn = true;
+            expect(T_LPAREN, "'(' after fn");
+            while (!at(T_RPAREN)) {
+                te->params.push_back(parse_type());
+                if (!accept(T_COMMA)) break;
+            }
+            expect(T_RPAREN, "')'");
+            if (accept(T_ARROW)) te->ret = parse_type();
+            return te;
+        }
         if (accept(T_LBRACK)) {
             if (accept(T_RBRACK)) {
                 te->list = true;
@@ -1917,8 +1935,29 @@ struct Checker {
         return t;
     }
 
+    // fn(A, B) -> R: one type for each signature.
+    std::map<std::pair<std::vector<Type>, Type>, Type> fn_types;
+
+    Type fn_type(const std::vector<Type>& ps, Type ret) {
+        Type& t = fn_types[{ps, ret}];
+        if (t) return t;
+        std::string name = "fn(";
+        for (size_t k = 0; k < ps.size(); k++) name += (k ? ", " : "") + ps[k]->name;
+        name += ")";
+        if (ret != TY_VOID) name += " -> " + ret->name;
+        t = new TypeInfo(K_FN, name, 1);
+        t->params = ps;
+        t->ret = ret;
+        return t;
+    }
+
     Type resolve(TypeExpr* te, bool allow_ptr = false) {
         if (!te) return TY_NONE;
+        if (te->fn) {
+            std::vector<Type> ps;
+            for (TypeExpr* x : te->params) ps.push_back(resolve(x));
+            return fn_type(ps, te->ret ? resolve(te->ret) : TY_VOID);
+        }
         if (!te->tuple.empty()) {
             std::vector<Type> ts;
             for (TypeExpr* x : te->tuple) ts.push_back(resolve(x));
@@ -2806,6 +2845,7 @@ struct Checker {
         case E_BOOL: t = TY_BOOL; break;
         case E_STR: t = TY_STR; break;
         case E_ENUMVAL: t = e->type; break;
+        case E_FNREF: t = e->type; break;  // already checked
         case E_INTERP:
             (void)interp_ok;
             for (Expr* part : e->args) {
@@ -2946,9 +2986,45 @@ struct Checker {
         if (e->scope >= 0 && !fns.count(n) && !types.count(n))
             fail(e->pos, "'" + file_name(e->scope) + "' has no '" + n + "'");
         if (types.count(n)) fail(e->pos, "'" + n + "' is a type, not a value");
-        if ((fns.count(n) && !hidden(n)) || builtin(n))
-            fail(e->pos, "'" + n + "' is a function; call it with ()");
+        if (builtin(n)) fail(e->pos, "'" + n + "' is built in; call it with ()");
+        if (Fn* g = fns.get(n); g && !hidden(n)) return fn_value(e, g);
         fail(e->pos, "unknown name '" + n + "'");
+    }
+
+    // A function used as a value: var f = add
+    Type fn_value(Expr* e, Fn* g) {
+        if (g->ext) fail(e->pos, "extern functions cannot be used as values yet; wrap it in a function");
+        if (g->owner) fail(e->pos, "methods cannot be used as values yet; wrap it in a function");
+        Type ret = g->ret_written;
+        if (!ret) {
+            check_fn(g);
+            if (g->state == 1) {
+                fail(e->pos, "'" + g->name + "' is still being checked, so its return type must be "
+                             "written, like '" + g->name + " :: fn(...) -> int'");
+            }
+            ret = g->ret;
+        }
+        std::vector<Type> ps;
+        for (Var* p : g->params) ps.push_back(p->type);
+        e->kind = E_FNREF;
+        e->fn = g;
+        cur->calls.push_back(g);
+        return fn_type(ps, ret);
+    }
+
+    // Call a function value (a variable, field or list item of type fn(...)).
+    Type call_value(Expr* e, Type ft) {
+        e->fn = nullptr;
+        e->lhs->type = ft;
+        if (e->args.size() != ft->params.size())
+            fail(e->pos, "this " + ft->name + " takes " + count(ft->params.size()) + ", got " +
+                         std::to_string(e->args.size()));
+        for (size_t k = 0; k < e->args.size(); k++) {
+            Type t = expr(e->args[k], ft->params[k]);
+            need_value(e->args[k], t);
+            need_type(e->args[k], t, ft->params[k], "argument " + std::to_string(k + 1));
+        }
+        return ft->ret;
     }
 
     // a.b: a field, an enum member like State.Idle, or a name from an
@@ -3372,7 +3448,14 @@ struct Checker {
         if (c->kind == E_NAME) {
             const std::string& n = c->text;
             if (builtin(n) && !hidden(n)) return builtin_call(e);
-            if (lookup(n, c->pos) || consts.count(n)) fail(c->pos, "'" + n + "' is not a function");
+            if (Var* v = lookup(n, c->pos)) {
+                if (v->type && v->type->kind == K_FN) {
+                    expr(c);
+                    return call_value(e, v->type);
+                }
+                fail(c->pos, "'" + n + "' is not a function");
+            }
+            if (consts.count(n)) fail(c->pos, "'" + n + "' is not a function");
             if (types.count(n))
                 fail(c->pos, "'" + n + "' is a type; make a value with " + n + "{...}");
             g = fns.get(n);
@@ -3405,6 +3488,12 @@ struct Checker {
                     return TY_STR;
                 }
                 Type ot = bt->kind == K_PTR ? bt->elem : bt;
+                if (Field* fd = find_field(ot, c->text); fd && fd->type->kind == K_FN) {
+                    // player.on_hit(5): a function kept in a field
+                    c->field = fd;
+                    c->type = fd->type;
+                    return call_value(e, fd->type);
+                }
                 auto it = ot->methods.find(c->text);
                 if (it == ot->methods.end()) {
                     if (find_field(ot, c->text)) fail(c->pos, "'" + c->text + "' is a field, not a method");
@@ -3424,7 +3513,10 @@ struct Checker {
                 first = 1;
             }
         } else {
-            fail(e->pos, "only named functions can be called");
+            // handlers[i](x), make_adder()(x): any value of type fn(...)
+            Type t = expr(c);
+            if (t->kind != K_FN) fail(c->pos, type_name(t) + " is not a function, so it cannot be called");
+            return call_value(e, t);
         }
 
         e->fn = g;
@@ -4047,6 +4139,21 @@ struct Asm {
         c.b(0x8D);
         rip_data(r, off);
     }
+
+    // r = the address of code label l (a function)
+    void lea_label(int r, int l) {
+        rex(1, r, 0);
+        c.b(0x8D);
+        c.b((u8)(((r & 7) << 3) | 5));  // [rip + rel32]
+        rel32(l);
+    }
+
+    // call r
+    void call_reg(int r) {
+        if (r >= 8) c.b(0x41);
+        c.b(0xFF);
+        c.b((u8)(0xD0 | (r & 7)));
+    }
 };
 
 // ---------------------------------------------------------------
@@ -4666,7 +4773,8 @@ struct Loc {
 static const int OUT_SIZE = 32768;  // output buffer bytes
 
 // Runtime error kinds for rt_panic.
-enum { PANIC_INDEX, PANIC_EMPTY, PANIC_DIV, PANIC_MEMORY, PANIC_TEXT, PANIC_SLICE, PANIC_NIL };
+enum { PANIC_INDEX, PANIC_EMPTY, PANIC_DIV, PANIC_MEMORY, PANIC_TEXT, PANIC_SLICE, PANIC_NIL,
+       PANIC_NOFN };
 
 struct Gen {
     Program& p;
@@ -5148,6 +5256,7 @@ struct Gen {
             {PANIC_TEXT, "index ", " is outside the string (length ", ")"},
             {PANIC_SLICE, "slice from ", " to ", " is outside the string"},
             {PANIC_NIL, "the pointer is nil", nullptr, nullptr},
+            {PANIC_NOFN, "this function value was never set", nullptr, nullptr},
         };
         for (const Msg& msg : msgs) {
             int next = a.label();
@@ -7015,6 +7124,9 @@ struct Gen {
             a.bind(end);
             break;
         }
+        case E_FNREF:
+            a.lea_label(RAX, e->fn->label);
+            break;
         case E_DOTNAME:
         case E_NIL:
         case E_TUPLE:
@@ -7335,9 +7447,39 @@ struct Gen {
         if (pushed) a.imm(IM_ADD, RSP, 8 * pushed);
     }
 
+    // Call a function value: the callee is worked out first, then the
+    // arguments are pushed as for a direct call.
+    void call_value(Expr* e) {
+        Type ft = e->lhs->type;
+        expr(e->lhs);
+        int ok = a.label();
+        a.test(RAX);
+        a.jcc(CC_NE, ok);
+        panic(PANIC_NOFN, e->pos);
+        a.bind(ok);
+        int slot = alloc(8);
+        a.store(RBP, slot, RAX);
+        bool sret = is_block(ft->ret);
+        int ret_at = sret ? alloc(8 * slots(ft->ret)) : 0;
+        int pushed = 0;
+        for (Expr* x : e->args) pushed += push_value(x);
+        if (sret) {
+            a.lea(RAX, RBP, ret_at);
+            a.push(RAX);
+            pushed++;
+        }
+        a.load(RAX, RBP, slot);
+        a.call_reg(RAX);
+        if (pushed) a.imm(IM_ADD, RSP, 8 * pushed);
+    }
+
     void call(Expr* e) {
         if (e->list_op) {
             list_call(e);
+            return;
+        }
+        if (!e->fn && e->lhs->type && e->lhs->type->kind == K_FN) {
+            call_value(e);
             return;
         }
         if (e->lhs->kind == E_NAME && Checker::builtin(e->lhs->text)) {
@@ -7758,6 +7900,11 @@ struct Gen {
         case K_LIST:
         case K_ARRAY:
             write_seq(t);
+            break;
+        case K_FN:
+            str_value(t->name);
+            a.mov(RCX, RAX);
+            a.call(rt_write);
             break;
         case K_PTR: {
             // nil, or ^Node: what it points to is not printed, since

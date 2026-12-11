@@ -34,6 +34,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `std::swap(a, b)` | `a, b = b, a` | ✅ |
 | `int8_t` ... `uint32_t`, `float` | `i8` ... `u32`, `f32`, with wrapping like C | ✅ |
 | `a < b` on `std::string` | `<` `<=` `>` `>=` on `str` | ✅ |
+| Function pointers, `std::function` | `var f = double`, type `fn(int) -> int` | ✅ |
 
 ## What's missing
 
@@ -44,8 +45,8 @@ work on one, open an issue first so we can agree on the syntax.
 | `uint64_t` | ❌ | `u64` is planned; `int` is a signed 64-bit integer. |
 | Packed small values (`std::vector<uint8_t>` is 1 byte per item) | 🟡 | `[]u8` still uses 8 bytes per item. |
 | `match` as an expression | ❌ | `if` already works as one: `var x = if a { 1 } else { 2 }` |
-| Function pointers | ❌ | `var f = my_fn` isn't allowed yet. |
-| Lambdas and closures | ❌ | `fn(x: int) { x * 2 }` as a value. |
+| Lambdas and closures | ❌ | `fn(x: int) { x * 2 }` written inline. Named functions already work as values. |
+| Methods as values (`&Player::heal`) | ❌ | Wrap them in a plain function for now. |
 | Templates / generics | ❌ | Biggest gap. Lists are generic, user code can't be. |
 | Function overloading | ➖ | One name, one function: easier to read and to search. |
 | Operator overloading | ❌ | Handy for `Vec2 + Vec2` in games. |
@@ -98,7 +99,7 @@ work on one, open an issue first so we can agree on the syntax.
    for them).
 2. ~~Multiple return values~~ (done).
 3. Hash map and ~~`sort`~~ (done) in the built-in library.
-4. Function pointers, then closures.
+4. ~~Function pointers~~ (done), then closures.
 5. Enums with data (tagged unions).
 6. Generics.
 7. Command-line arguments, folders, threads.
