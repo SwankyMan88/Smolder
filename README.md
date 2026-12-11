@@ -141,6 +141,23 @@ See [docs/CPP_COMPARISON.md](docs/CPP_COMPARISON.md) for everything C++
 has that Smolder doesn't yet. It's a good place to find something to
 build.
 
+## Two downloads: Lite and Speed
+
+| | Smolder Lite | Smolder Speed |
+|---|---|---|
+| Download | `SmolderSetup.exe` (4 MB) | `SmolderSpeed.zip` (75 MB) |
+| Makes the .exe with | Smolder's own code generator | LLVM (clang -O2 and lld), with `smolder --speed` |
+| Build time | about 0.05 s for a small program | about 0.25 s |
+| Hello world | 1 KB | 11 KB |
+| Program speed | close to gcc -O0 | close to gcc -O2 |
+
+Both use the same language and the same compiler; Speed adds an
+`llvm` folder and the `--speed` option. Lite stays the everyday tool;
+Speed is for the finished game. The speed build covers the core of the
+language so far (numbers, structs, lists, methods, loops, `match`,
+printing) and says clearly when a program uses something it cannot do
+yet.
+
 ## Install
 
 1. Download **SmolderSetup.exe** from the
