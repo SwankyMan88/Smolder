@@ -1,19 +1,19 @@
-// Generic functions: $T stands for any type.
+// Generic functions: fn<T> works for any type T.
 
 Player :: struct {
     name = ""
     score = 0
 }
 
-first :: fn(list: []$T) -> T {
+first :: fn<T>(list: []T) -> T {
     list[0]
 }
 
-swap :: fn(list: []$T, i: int, j: int) {
+swap :: fn<T>(list: []T, i: int, j: int) {
     list[i], list[j] = list[j], list[i]
 }
 
-reversed :: fn(list: []$T) -> []T {
+reversed :: fn<T>(list: []T) -> []T {
     var out: []T
     var i = list.len - 1
     while i >= 0 {
@@ -23,7 +23,7 @@ reversed :: fn(list: []$T) -> []T {
     out
 }
 
-map_to :: fn(list: []$A, f: fn(A) -> $B) -> []B {
+map_to :: fn<A, B>(list: []A, f: fn(A) -> B) -> []B {
     var out: []B
     for x in list {
         out.add(f(x))
@@ -31,7 +31,7 @@ map_to :: fn(list: []$A, f: fn(A) -> $B) -> []B {
     out
 }
 
-find :: fn(list: []$T, want: T) -> int {
+find :: fn<T>(list: []T, want: T) -> int {
     for x, i in list {
         if x == want {
             return i
@@ -40,11 +40,11 @@ find :: fn(list: []$T, want: T) -> int {
     -1
 }
 
-pair :: fn(a: $A, b: $B) -> (B, A) {
+pair :: fn<A, B>(a: A, b: B) -> (B, A) {
     return b, a
 }
 
-count_where :: fn(list: []$T, test: fn(T) -> bool) -> int {
+count_where :: fn<T>(list: []T, test: fn(T) -> bool) -> int {
     var n = 0
     for x in list {
         if test(x) {

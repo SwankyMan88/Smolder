@@ -80,7 +80,7 @@ enum Tok {
     // bits: & | ~ << >>, and their x= forms (and %=)
     T_AMP, T_PIPE, T_TILDE, T_SHL, T_SHR,
     T_AMP_EQ, T_PIPE_EQ, T_TILDE_EQ, T_SHL_EQ, T_SHR_EQ, T_PERCENT_EQ,
-    T_DOLLAR,  // $T: a type parameter
+    T_DOLLAR,  // $ (not used)
     T_CONST, T_LET, T_DECL,  // const, let, :=
 };
 
@@ -589,7 +589,7 @@ struct TypeExpr {
     std::vector<TypeExpr*> params;
     TypeExpr* ret = nullptr;
     TypeExpr* key = nullptr;       // map[K]V: K (and elem is V)
-    bool generic = false;          // $T: any type, named T in the rest of the function
+    bool generic = false;          // T in fn<T>(...): any type
 };
 
 struct Stmt;
@@ -789,7 +789,7 @@ struct Fn {
     bool lambda = false;
     std::vector<Var*> outer;
     std::vector<std::pair<Var*, Var*>> captures;
-    // Generic functions (a parameter type like []$T): the type names, in
+    // Generic functions (fn<T>(list: []T)): the type names, in
     // order, and a copy made for each set of types it is called with.
     std::vector<std::string> tparams;
     std::map<std::vector<TypeInfo*>, Fn*> copies;
@@ -1024,11 +1024,6 @@ struct Parser {
             te->elem = parse_type();
             return te;
         }
-        if (accept(T_DOLLAR)) {
-            te->name = expect(T_IDENT, "a type name after '$', like $T").text;
-            te->generic = true;
-            return te;
-        }
         if (at(T_IDENT) && cur().text == "map" && t[i + 1].kind == T_LBRACK) {
             // map[K]V
             take();
@@ -1055,20 +1050,30 @@ struct Parser {
         return f;
     }
 
-    // The $T names in a parameter type.
-    static void type_params(TypeExpr* te, std::vector<std::string>& out) {
+    // Mark the uses of the type names in fn<T, U> in a parameter's type.
+    static void type_params(TypeExpr* te, const std::vector<std::string>& names) {
         if (!te) return;
-        if (te->generic && std::find(out.begin(), out.end(), te->name) == out.end())
-            out.push_back(te->name);
-        type_params(te->elem, out);
-        type_params(te->key, out);
-        type_params(te->ret, out);
-        for (TypeExpr* x : te->params) type_params(x, out);
+        if (te->qual.empty() && std::find(names.begin(), names.end(), te->name) != names.end())
+            te->generic = true;
+        type_params(te->elem, names);
+        type_params(te->key, names);
+        type_params(te->ret, names);
+        for (TypeExpr* x : te->params) type_params(x, names);
     }
 
-    // fn(a: T, ...) -> R
+    // fn<T>(a: T, ...) -> R
     void parse_sig(Fn* f) {
         expect(T_FN, "'fn'");
+        if (accept(T_LT)) {
+            // fn<T, U>: works for any types T and U
+            do {
+                Token& n = expect(T_IDENT, "a type name, like T");
+                if (num_type(n.text) || n.text == "str" || n.text == "bool")
+                    fail(n.pos, "'" + n.text + "' is already a type; use a new name, like T");
+                f->tparams.push_back(n.text);
+            } while (accept(T_COMMA));
+            expect(T_GT, "'>' after the type names");
+        }
         expect(T_LPAREN, "'('");
         while (!at(T_RPAREN)) {
             Token& pn = expect(T_IDENT, "a parameter name");
@@ -1694,6 +1699,7 @@ struct Parser {
             Fn* f = new Fn;
             f->pos = k.pos;
             parse_sig(f);
+            if (!f->tparams.empty()) fail(k.pos, "a fn written inline cannot have <T> types");
             f->body = parse_block();
             f->name = "fn on line " + std::to_string(k.pos.line) + ":" + std::to_string(k.pos.col);
             f->prelude = in_prelude;
@@ -2316,7 +2322,7 @@ struct Checker {
             auto it = binds->find(te->name);
             if (it != binds->end()) return te->ptr ? ptr_to(it->second) : it->second;
         }
-        if (te->generic) fail(te->pos, "$" + te->name + " can only be used in a function's parameters");
+        
         if (te->key) return map_of(resolve(te->key), resolve(te->elem), te->pos);
         if (te->fn) {
             std::vector<Type> ps;
@@ -2506,7 +2512,7 @@ struct Checker {
         InFile in(file, f->pos.file);
         if (!f->tparams.empty() && f->binds.empty()) {
             // A generic function: only its copies are checked.
-            if (!f->owner_name.empty()) fail(f->pos, "methods cannot have $T types yet");
+            if (!f->owner_name.empty()) fail(f->pos, "methods cannot have <T> types yet");
             return;
         }
         auto old_binds = binds;
@@ -3536,7 +3542,7 @@ struct Checker {
         if (g->ext) fail(e->pos, "extern functions cannot be used as values yet; wrap it in a function");
         if (g->owner) fail(e->pos, "methods cannot be used as values yet; wrap it in a function");
         if (!g->tparams.empty() && g->binds.empty())
-            fail(e->pos, "'" + g->name + "' works for any type ($T), so it cannot be a value; wrap it in a fn");
+            fail(e->pos, "'" + g->name + "' works for any type (it has <...>), so it cannot be a value; wrap it in a fn");
         if (g->lambda && g->state == 0) {
             g->outer = vis;  // it may use these
             check_fn(g);
@@ -3637,14 +3643,18 @@ struct Checker {
     // ---- generic functions ----
 
     // Match a parameter's written type against an argument's type, and
-    // note what each $T stands for.
+    // note what each T stands for.
     void bind(TypeExpr* te, Type t, std::map<std::string, Type>& b, Pos at) {
         if (!te || !t) return;
         if (te->generic) {
+            if (te->ptr) {  // ^T
+                if (t->kind != K_PTR) return;
+                t = t->elem;
+            }
             auto it = b.find(te->name);
             if (it == b.end()) b[te->name] = t;
             else if (it->second != t)
-                fail(at, "$" + te->name + " is " + it->second->name + " here, but this is " + t->name);
+                fail(at, te->name + " is " + it->second->name + " here, but this is " + t->name);
             return;
         }
         if (te->list && t->kind == K_LIST) bind(te->elem, t->elem, b, at);
@@ -3674,7 +3684,7 @@ struct Checker {
         std::vector<Type> key;
         std::string name = g->name + "[";
         for (const std::string& n : g->tparams) {
-            if (!b.count(n)) fail(e->pos, "cannot tell what $" + n + " is in this call to '" + g->name + "'");
+            if (!b.count(n)) fail(e->pos, "cannot tell what " + n + " is in this call to '" + g->name + "'; use it in a parameter");
             name += (key.empty() ? "" : ", ") + b[n]->name;
             key.push_back(b[n]);
         }
@@ -5365,7 +5375,7 @@ _smolder_str_cmp :: fn(a: str, b: str) -> int {
 
 // list.sort_by(less): sort with your own order; less(a, b) is true when
 // a goes before b. Merge sort, so equal items keep their order.
-sort_by :: fn(list: []$T, less: fn(T, T) -> bool) {
+sort_by :: fn<T>(list: []T, less: fn(T, T) -> bool) {
     var n = list.len
     if n < 2 {
         return

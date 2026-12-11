@@ -321,15 +321,15 @@ Rules:
   so swapping works.
 - Global variables are still declared one at a time.
 
-### Generic functions: `$T`
+### Generic functions: `fn<T>`
 
-A function can work for any type. Write `$T` where a type is first
-named in the parameters; after that it is just `T`.
+A function can work for any type. Name the types in angle brackets
+after `fn`, then use them like any other type.
 
 ```
-first :: fn(list: []$T) -> T { list[0] }
+first :: fn<T>(list: []T) -> T { list[0] }
 
-map_to :: fn(list: []$A, f: fn(A) -> $B) -> []B {
+map_to :: fn<A, B>(list: []A, f: fn(A) -> B) -> []B {
     var out: []B
     for x in list { out.add(f(x)) }
     out
