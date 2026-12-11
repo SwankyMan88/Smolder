@@ -81,6 +81,7 @@ enum Tok {
     T_AMP, T_PIPE, T_TILDE, T_SHL, T_SHR,
     T_AMP_EQ, T_PIPE_EQ, T_TILDE_EQ, T_SHL_EQ, T_SHR_EQ, T_PERCENT_EQ,
     T_DOLLAR,  // $T: a type parameter
+    T_CONST, T_LET, T_DECL,  // const, let, :=
 };
 
 struct Spelling {
@@ -93,14 +94,14 @@ static const Spelling keywords[] = {
     {"if", T_IF}, {"else", T_ELSE}, {"while", T_WHILE}, {"for", T_FOR},
     {"in", T_IN}, {"return", T_RETURN}, {"break", T_BREAK},
     {"continue", T_CONTINUE}, {"defer", T_DEFER}, {"match", T_MATCH},
-    {"import", T_IMPORT}, {"extern", T_EXTERN},
+    {"import", T_IMPORT}, {"extern", T_EXTERN}, {"const", T_CONST}, {"let", T_LET},
     {"true", T_TRUE}, {"false", T_FALSE}, {"nil", T_NIL},
 };
 
 // Longest first, so "..=" wins over ".." and ".".
 static const Spelling puncts[] = {
     {"..=", T_DOTDOTEQ}, {"<<=", T_SHL_EQ}, {">>=", T_SHR_EQ},
-    {"::", T_COLON2}, {"..", T_DOTDOT}, {"->", T_ARROW}, {"=>", T_FAT_ARROW},
+    {"::", T_COLON2}, {":=", T_DECL}, {"..", T_DOTDOT}, {"->", T_ARROW}, {"=>", T_FAT_ARROW},
     {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE}, {">=", T_GE},
     {"+=", T_PLUS_EQ}, {"-=", T_MINUS_EQ}, {"*=", T_STAR_EQ},
     {"/=", T_SLASH_EQ}, {"%=", T_PERCENT_EQ}, {"&=", T_AMP_EQ},
@@ -191,7 +192,7 @@ struct Lexer {
         case T_NOT: case T_AND: case T_OR: case T_DOTDOT: case T_DOTDOTEQ:
         case T_AMP: case T_PIPE: case T_TILDE: case T_SHL: case T_SHR:
         case T_AMP_EQ: case T_PIPE_EQ: case T_TILDE_EQ: case T_SHL_EQ:
-        case T_SHR_EQ: case T_PERCENT_EQ:
+        case T_SHR_EQ: case T_PERCENT_EQ: case T_DECL:
             return true;
         default:
             return false;
@@ -599,6 +600,7 @@ struct Var {
     TypeExpr* texpr = nullptr;  // parameters: the written type
     Type type = TY_NONE;
     bool mut = true;   // false for loop variables
+    bool is_const = false;  // const x = ... inside a function: cannot be set again
     bool ref = false;  // holds the address of the value (for x in list)
     bool sure = false; // a pointer that is never nil (a method's self)
     int reg = -1;      // the CPU register it lives in, or -1 for memory
@@ -896,6 +898,34 @@ struct Parser {
         in_prelude = prelude;
         skip_lines();
         while (!at(T_EOF)) {
+            if (at(T_CONST)) {
+                // const NAME = value: the same as NAME :: value
+                take();
+                Const* c = new Const;
+                Token& n = expect(T_IDENT, "a name after 'const'");
+                c->name = n.text;
+                c->pos = n.pos;
+                expect(T_ASSIGN, "'=' after the constant's name");
+                c->init = parse_expr();
+                m.consts.push_back(c);
+                end_line();
+                skip_lines();
+                continue;
+            }
+            if (at(T_IDENT) && t[i + 1].kind == T_DECL) t[i + 1].kind = T_ASSIGN;  // score := 0 is var score = 0
+            if (at(T_VAR) || at(T_LET) || (at(T_IDENT) && t[i + 1].kind == T_ASSIGN)) {
+                Stmt* s = new Stmt;
+                s->pos = cur().pos;
+                if (!at(T_IDENT)) take();
+                parse_var(s);
+                if (!pending.empty()) fail(s->pos, "global variables are declared one at a time");
+                s->var->global = true;
+                s->var->prelude = prelude;
+                m.globals.push_back(s);
+                end_line();
+                skip_lines();
+                continue;
+            }
             if (at(T_VAR)) {
                 Stmt* s = new Stmt;
                 s->pos = take().pos;
@@ -1161,11 +1191,33 @@ struct Parser {
             return loop;
         }
 
+        // x := 1 and a, b := f() are var x = 1 and var a, b = f().
+        if (decl_ahead()) {
+            size_t j = i;
+            while (t[j].kind != T_DECL) j++;
+            t[j].kind = T_ASSIGN;
+            parse_var(s);
+            return s;
+        }
+
         switch (cur().kind) {
         case T_VAR:
+        case T_LET:
             take();
             parse_var(s);
             return s;
+        case T_CONST: {
+            // Inside a function: a variable that cannot be set again.
+            take();
+            parse_var(s);
+            if (!s->e) fail(s->pos, "a const needs a value, like 'const max = 10'");
+            if (s->unpack) {
+                for (Stmt* p : pending) p->var->is_const = true;
+            } else {
+                s->var->is_const = true;
+            }
+            return s;
+        }
         case T_IF:
             take();
             parse_if(s);
@@ -1279,6 +1331,15 @@ struct Parser {
         s->var->pos = n.pos;
         if (accept(T_COLON)) s->texpr = parse_type();
         if (accept(T_ASSIGN)) s->e = parse_values();
+    }
+
+    // Is this 'name :=' or 'a, b :='?
+    bool decl_ahead() {
+        size_t j = i;
+        if (t[j].kind != T_IDENT) return false;
+        j++;
+        while (t[j].kind == T_COMMA && t[j + 1].kind == T_IDENT) j += 2;
+        return t[j].kind == T_DECL;
     }
 
     // Statements made by parse_stmt beyond the one it returns.
@@ -3001,6 +3062,7 @@ struct Checker {
                     if (fns.count(n)) fail(target->pos, "'" + n + "' is a function and cannot be changed");
                     fail(target->pos, "unknown name '" + n + "'");
                 }
+                if (v->is_const) fail(target->pos, "'" + n + "' is a const and cannot be changed");
                 if (!v->mut) fail(target->pos, "loop variable '" + n + "' cannot be changed");
                 target->var = v;
                 target->type = v->type;

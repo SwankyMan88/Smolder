@@ -1,0 +1,39 @@
+// Two ways to write each declaration:
+//   constants:  NAME :: value     const NAME = value
+//   variables:  var x = 1         let x = 1         x := 1
+
+WIDTH :: 80
+const HEIGHT = 25
+const TITLE = "Smolder"
+
+var score = 10
+let lives = 3
+level := 1
+
+pos :: fn() -> (int, int) {
+    return 4, 5
+}
+
+main :: fn() {
+    var a = 1
+    let b = 2
+    c := 3
+    print(a + b + c)
+    print("{TITLE} {WIDTH}x{HEIGHT}")
+    score += lives * level
+    print(score)
+
+    x, y := pos()
+    print(x * y)
+    name := "Ada"
+    name = name + "!"
+    print(name)
+
+    const limit = WIDTH / 2
+    print(limit)
+    const big = [1, 2]
+    big.add(3)              // a const list can still change inside
+    print(big)
+    const p, q = pos()
+    print(p + q)
+}

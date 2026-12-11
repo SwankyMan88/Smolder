@@ -113,6 +113,27 @@ var speed: f64 = 2.5       // type written out
 var name: str              // no value: starts as zero ("")
 ```
 
+Each has a second spelling, so people coming from JavaScript and other
+languages feel at home. Use whichever you like; they mean the same.
+
+| | Smolder style | Also allowed |
+|---|---|---|
+| constant | `MAX_HP :: 100` | `const MAX_HP = 100` |
+| variable | `var hp = 100` | `let hp = 100`, `hp := 100` |
+
+```
+const TITLE = "Space Rocks"
+let lives = 3
+score := 0                 // a new variable (with = it would set an old one)
+x, y := get_pos()          // several at once
+```
+
+Inside a function, `const x = value` makes a variable that cannot be
+set again (its value can come from anything, as in JavaScript). At the
+top of a file, `const` is a real constant, worked out while compiling,
+exactly like `::`. As in JavaScript, a `const` list can still have
+items added.
+
 ### Global variables
 
 A `var` outside any function is a global: every function can read and
