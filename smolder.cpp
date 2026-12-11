@@ -6159,6 +6159,9 @@ struct Gen {
         for (Stmt* s : m.globals)
             s->var->addr = (int)p.add_bss(8 * slots(s->var->type));
 
+        for (Fn* f : reach) find_globals(f->body);
+        for (Stmt* s : m.globals)
+            if (!s->var->prelude) find_globals(s->e);  // the program's own globals' starting values
         for (Fn* f : reach)
             if (!f->ext) fn(f);
         global_setup();
@@ -6269,10 +6272,36 @@ struct Gen {
     }
 
     // Does this global need code to set it up? Globals start as zeros.
-    static bool needs_setup(Stmt* s) {
+    bool needs_setup(Stmt* s) {
+        // A global of the built-in library that the program never uses
+        // (like parallel_for's lists) costs nothing.
+        if (s->var->prelude && !used_globals.count(s->var)) return false;
         int32_t x;
         if (s->e) return !(is_imm(s->e, &x) && x == 0);
         return needs_init(s->var->type);
+    }
+
+    // The globals the reached functions use.
+    std::set<Var*> used_globals;
+
+    void find_globals(Expr* e) {
+        if (!e) return;
+        if (e->kind == E_NAME && e->var && e->var->global) used_globals.insert(e->var);
+        find_globals(e->lhs);
+        find_globals(e->rhs);
+        find_globals(e->self);
+        for (Expr* x : e->args) find_globals(x);
+    }
+
+    void find_globals(const std::vector<Stmt*>& list) {
+        for (Stmt* s : list) {
+            find_globals(s->e);
+            find_globals(s->e2);
+            if (s->var && s->var->global) used_globals.insert(s->var);
+            find_globals(s->body);
+            find_globals(s->els);
+            for (Arm& a : s->arms) find_globals(a.body);
+        }
     }
 
     // Global variables get their starting values here, before main.
@@ -9932,6 +9961,979 @@ static bool read_file(const std::string& path, std::string& out) {
     return true;
 }
 
+// ---------------------------------------------------------------
+// Speed build: LLVM IR
+// ---------------------------------------------------------------
+//
+// 'smolder --speed game.smd' writes the checked program as LLVM IR, and
+// LLVM's clang (-O2) and lld make the .exe with the small run time
+// below. Like the lite build, it needs no C library: only kernel32.
+// The lite build is Smolder's own code generator above (Gen); this one
+// trades build time for speed. It covers the core of the language so
+// far, and says clearly when a program uses something it cannot do yet.
+
+static const char* speed_rt = R"RT(
+typedef long long i64;
+typedef unsigned long long u64;
+typedef struct { char* data; i64 len; i64 cap; } List;
+__declspec(dllimport) void* __stdcall GetStdHandle(unsigned);
+__declspec(dllimport) int __stdcall WriteFile(void*, const void*, unsigned, unsigned*, void*);
+__declspec(dllimport) void __stdcall ExitProcess(unsigned);
+__declspec(dllimport) void* __stdcall GetProcessHeap(void);
+__declspec(dllimport) void* __stdcall HeapAlloc(void*, unsigned, u64);
+__declspec(dllimport) void* __stdcall HeapReAlloc(void*, unsigned, void*, u64);
+__declspec(dllimport) int __stdcall HeapFree(void*, unsigned, void*);
+int _fltused = 0;
+
+void* memcpy(void* d, const void* s, u64 n) { char* a = d; const char* b = s; while (n--) *a++ = *b++; return d; }
+void* memmove(void* d, const void* s, u64 n) {
+    char* a = d; const char* b = s;
+    if (a < b) while (n--) *a++ = *b++; else { a += n; b += n; while (n--) *--a = *--b; }
+    return d;
+}
+void* memset(void* d, int c, u64 n) { char* a = d; while (n--) *a++ = (char)c; return d; }
+
+static void* heap;
+static char out[32768];
+static i64 outn;
+static void raw(int to_err, const char* p, i64 n) {
+    unsigned done;
+    WriteFile(GetStdHandle(to_err ? (unsigned)-12 : (unsigned)-11), p, (unsigned)n, &done, 0);
+}
+void smd_flush(void) { if (outn) raw(0, out, outn); outn = 0; }
+void smd_write(const char* p, i64 n) {
+    if (outn + n > (i64)sizeof out) { smd_flush(); if (n > (i64)sizeof out) { raw(0, p, n); return; } }
+    memcpy(out + outn, p, (u64)n);
+    outn += n;
+}
+static void w(const char* s) { i64 n = 0; while (s[n]) n++; smd_write(s, n); }
+static int int_text(i64 v, char* b) {
+    char t[24]; int n = 0; u64 u = v < 0 ? (u64)0 - (u64)v : (u64)v;
+    do { t[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    int k = 0;
+    if (v < 0) b[k++] = '-';
+    while (n) b[k++] = t[--n];
+    return k;
+}
+void smd_print_int(i64 v) { char b[24]; smd_write(b, int_text(v, b)); }
+void smd_print_bool(i64 v) { w(v ? "true" : "false"); }
+void smd_print_f64(double x) {
+    if (x != x) { w("nan"); return; }
+    if (x < 0) { w("-"); x = -x; }
+    if (x > 1.7976931348623157e308) { w("inf"); return; }
+    i64 e = 0;
+    if (x != 0 && (x >= 1e15 || x < 1e-5)) {
+        while (x >= 10) { x /= 10; e++; }
+        while (x < 1) { x *= 10; e--; }
+    }
+    u64 ip = (u64)x;
+    u64 frac = (u64)((x - (double)ip) * 1e6 + 0.5);
+    if (frac >= 1000000) { ip++; frac -= 1000000; }
+    smd_print_int((i64)ip);
+    if (frac) {
+        char b[8]; int k = 6;
+        while (frac % 10 == 0) { frac /= 10; k--; }
+        for (int j = k - 1; j >= 0; j--) { b[j] = (char)('0' + frac % 10); frac /= 10; }
+        w(".");
+        smd_write(b, k);
+    }
+    if (e) { w("e"); smd_print_int(e); }
+}
+void smd_line_end(void) { w("\n"); smd_flush(); }
+i64 smd_str_eq(const char* a, i64 an, const char* b, i64 bn) {
+    if (an != bn) return 0;
+    for (i64 i = 0; i < an; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+void smd_panic(i64 kind, i64 a, i64 b, const char* where, i64 wn) {
+    smd_flush();
+    char t[160]; int n = 0;
+    for (i64 i = 0; i < wn && n < 100; i++) t[n++] = where[i];
+    const char* m0 = kind == 0 ? "index " : kind == 1 ? "pop() on an empty list" :
+                     kind == 2 ? "division by zero" : kind == 3 ? "out of memory" : "the pointer is nil";
+    for (int i = 0; m0[i]; i++) t[n++] = m0[i];
+    if (kind == 0) {
+        n += int_text(a, t + n);
+        const char* m1 = " is outside the list (length ";
+        for (int i = 0; m1[i]; i++) t[n++] = m1[i];
+        n += int_text(b, t + n);
+        t[n++] = ')';
+    }
+    t[n++] = '\n';
+    raw(1, t, n);
+    ExitProcess(1);
+}
+
+void* smd_alloc(i64 n) {
+    void* p = HeapAlloc(heap, 8, (u64)(n ? n : 1));
+    if (!p) smd_panic(3, 0, 0, "", 0);
+    return p;
+}
+void smd_free(void* p) { if (p) HeapFree(heap, 0, p); }
+List* smd_list_new(void) { return (List*)smd_alloc(sizeof(List)); }
+void* smd_list_add(List* l, i64 size) {
+    if (l->len == l->cap) {
+        i64 cap = l->cap ? l->cap * 2 : 8;
+        char* d = l->data ? (char*)HeapReAlloc(heap, 8, l->data, (u64)(cap * size)) : (char*)smd_alloc(cap * size);
+        if (!d) smd_panic(3, 0, 0, "", 0);
+        l->data = d;
+        l->cap = cap;
+    }
+    return l->data + size * l->len++;
+}
+void* smd_list_pop(List* l, i64 size, const char* where, i64 wn) {
+    if (l->len == 0) smd_panic(1, 0, 0, where, wn);
+    return l->data + size * --l->len;
+}
+
+extern i64 smd_main(void);
+void smd_start(void) {
+    heap = GetProcessHeap();
+    i64 code = smd_main();
+    smd_flush();
+    ExitProcess((unsigned)code);
+}
+)RT";
+
+static const char* speed_imports =
+    "LIBRARY KERNEL32.dll\nEXPORTS\nGetStdHandle\nWriteFile\nExitProcess\nGetProcessHeap\n"
+    "HeapAlloc\nHeapReAlloc\nHeapFree\n";
+
+struct LLGen {
+    Module& m;
+    std::string out;       // the whole .ll file
+    std::string body;      // the current function's instructions
+    std::string allocas;   // its stack slots, put in its first block
+    int tmp = 0, lab = 0, nstr = 0;
+    bool term = false;     // the current block has ended
+    std::map<Var*, std::string> slots;
+    std::set<Var*> packed_refs;
+    std::map<std::string, std::string> strs;
+    std::map<Var*, std::string> globals;
+    Fn* cur = nullptr;
+    Fn init_dummy;
+    struct Loop { std::string cont, brk, label; };
+    std::vector<Loop> loops;
+
+    explicit LLGen(Module& mod) : m(mod) {}
+
+    [[noreturn]] void no(Pos p, const std::string& what) {
+        fail(p, "the speed build cannot do " + what + " yet; build without --speed");
+    }
+
+    // ---- small pieces of IR ----
+
+    static std::string ty(Type t) {
+        if (is_float(t)) return "double";
+        if (t->kind == K_STR) return "{ptr, i64}";
+        if (t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FN || is_block(t)) return "ptr";
+        return "i64";
+    }
+    std::string fresh() { return "%t" + std::to_string(++tmp); }
+    std::string label() { return "L" + std::to_string(++lab); }
+    void ins(const std::string& s) {
+        if (term) {
+            body += label() + ":\n";
+            term = false;
+        }
+        body += "  " + s + "\n";
+    }
+    std::string val(const std::string& rhs) {
+        std::string r = fresh();
+        ins(r + " = " + rhs);
+        return r;
+    }
+    void br(const std::string& l) {
+        ins("br label %" + l);
+        term = true;
+    }
+    void cbr(const std::string& c, const std::string& a, const std::string& b) {
+        ins("br i1 " + c + ", label %" + a + ", label %" + b);
+        term = true;
+    }
+    void bind(const std::string& l) {
+        if (!term) br(l);
+        body += l + ":\n";
+        term = false;
+    }
+    std::string slot(const std::string& type) {
+        std::string r = "%s" + std::to_string(++tmp);
+        allocas += "  " + r + " = alloca " + type + ", align 8\n";
+        return r;
+    }
+    std::string block_slot(Type t) { return slot("[" + std::to_string(std::max(1, slots_of(t))) + " x i64]"); }
+    static int slots_of(Type t) { return t->slots; }
+    std::string gep(const std::string& p, int off) {
+        if (!off) return p;
+        return val("getelementptr i8, ptr " + p + ", i64 " + std::to_string(off));
+    }
+    std::string gepv(const std::string& p, const std::string& off) {
+        return val("getelementptr i8, ptr " + p + ", i64 " + off);
+    }
+    static std::string fbits(int64_t bits) {
+        char b[32];
+        snprintf(b, sizeof b, "0x%016llX", (unsigned long long)bits);
+        return b;
+    }
+    std::string load(Type t, const std::string& a, bool pk = false) {
+        if (is_block(t)) return a;
+        if (pk && packed(t)) {
+            std::string b = val("load i8, ptr " + a);
+            return val(std::string(t->kind == K_INT && !t->unsig ? "sext" : "zext") + " i8 " + b + " to i64");
+        }
+        return val("load " + ty(t) + ", ptr " + a);
+    }
+    void copy(const std::string& d, const std::string& s, Type t) {
+        ins("call void @llvm.memcpy.p0.p0.i64(ptr " + d + ", ptr " + s + ", i64 " +
+            std::to_string(8 * slots_of(t)) + ", i1 false)");
+    }
+    void store(Type t, const std::string& a, const std::string& v, bool pk = false) {
+        if (is_block(t)) {
+            copy(a, v, t);
+        } else if (pk && packed(t)) {
+            std::string b = val("trunc i64 " + v + " to i8");
+            ins("store i8 " + b + ", ptr " + a);
+        } else {
+            ins("store " + ty(t) + " " + v + ", ptr " + a);
+        }
+    }
+    // A small int cut to its size, as the lite build does.
+    std::string cut(Type t, const std::string& v) {
+        if (!is_small(t)) return v;
+        std::string n = "i" + std::to_string(t->bits);
+        std::string c = val("trunc i64 " + v + " to " + n);
+        return val(std::string(t->unsig ? "zext " : "sext ") + n + " " + c + " to i64");
+    }
+    std::string zero(Type t) {
+        if (is_float(t)) return "0.0";
+        if (t->kind == K_STR) return "zeroinitializer";
+        if (ty(t) == "ptr") return "null";
+        return "0";
+    }
+
+    // A string constant: {pointer, length}.
+    std::string str_ptr(const std::string& s) {
+        auto it = strs.find(s);
+        if (it != strs.end()) return it->second;
+        std::string name = "@.s" + std::to_string(++nstr);
+        std::string esc;
+        for (unsigned char ch : s) {
+            if (ch >= 32 && ch < 127 && ch != '"' && ch != '\\') {
+                esc += (char)ch;
+            } else {
+                char b[4];
+                snprintf(b, sizeof b, "\\%02X", ch);
+                esc += b;
+            }
+        }
+        out += name + " = private unnamed_addr constant [" + std::to_string(s.size()) + " x i8] c\"" + esc + "\"\n";
+        strs[s] = name;
+        return name;
+    }
+    std::string str_val(const std::string& s) {
+        std::string a = val("insertvalue {ptr, i64} undef, ptr " + str_ptr(s) + ", 0");
+        return val("insertvalue {ptr, i64} " + a + ", i64 " + std::to_string(s.size()) + ", 1");
+    }
+    std::string where(Pos p) {
+        std::string t = "error: ";
+        if (p.line > 0) t = file_name(p.file) + ":" + std::to_string(p.line) + ":" + std::to_string(p.col) + ": " + t;
+        return "ptr " + str_ptr(t) + ", i64 " + std::to_string(t.size());
+    }
+    void panic(int kind, const std::string& a, const std::string& b, Pos p) {
+        ins("call void @smd_panic(i64 " + std::to_string(kind) + ", i64 " + a + ", i64 " + b + ", " + where(p) + ")");
+        ins("unreachable");
+        term = true;
+    }
+
+    // ---- functions ----
+
+    static std::string fname(Fn* f) { return "@\"smd." + f->name + "\""; }
+
+    std::string run(Fn* init, Fn* main_fn) {
+        out += "target triple = \"x86_64-pc-windows-msvc\"\n\n";
+        out += "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
+               "declare double @llvm.sqrt.f64(double)\ndeclare double @llvm.floor.f64(double)\n"
+               "declare double @llvm.ceil.f64(double)\ndeclare double @llvm.fabs.f64(double)\n"
+               "declare void @smd_write(ptr, i64)\ndeclare void @smd_print_int(i64)\n"
+               "declare void @smd_print_bool(i64)\ndeclare void @smd_print_f64(double)\n"
+               "declare void @smd_line_end()\ndeclare void @smd_flush()\n"
+               "declare i64 @smd_str_eq(ptr, i64, ptr, i64)\n"
+               "declare void @smd_panic(i64, i64, i64, ptr, i64)\ndeclare ptr @smd_alloc(i64)\n"
+               "declare void @smd_free(ptr)\ndeclare ptr @smd_list_new()\n"
+               "declare ptr @smd_list_add(ptr, i64)\ndeclare ptr @smd_list_pop(ptr, i64, ptr, i64)\n\n";
+
+        // Global variables.
+        for (Stmt* s : m.globals) {
+            Var* v = s->var;
+            std::string g = "@\"g." + v->name + "." + std::to_string(v->order) + "\"";
+            globals[v] = g;
+            if (is_block(v->type)) out += g + " = global [" + std::to_string(std::max(1, v->type->slots)) + " x i64] zeroinitializer\n";
+            else out += g + " = global " + ty(v->type) + " " + zero(v->type) + "\n";
+        }
+
+        // The functions reachable from main and the globals' set-up.
+        std::vector<Fn*> reach;
+        std::set<Fn*> seen;
+        std::vector<Fn*> todo = {main_fn};
+        for (Fn* f : init->calls) todo.push_back(f);
+        while (!todo.empty()) {
+            Fn* f = todo.back();
+            todo.pop_back();
+            if (!f || seen.count(f)) continue;
+            seen.insert(f);
+            reach.push_back(f);
+            for (Fn* g : f->calls) todo.push_back(g);
+        }
+        for (Fn* f : reach) {
+            if (f->ext) no(f->pos, "extern functions (DLLs like raylib)");
+            fn(f);
+        }
+
+        // smd_main: set up the globals, then run main.
+        init_dummy.ret = TY_VOID;
+        begin(&init_dummy);
+        for (Stmt* s : m.globals) stmt(s);
+        std::string code = "0";
+        if (main_fn->ret == TY_INT) code = val("call i64 " + fname(main_fn) + "()");
+        else ins("call void " + fname(main_fn) + "()");
+        ins("ret i64 " + code);
+        term = true;
+        out += "define i64 @smd_main() {\nentry:\n" + allocas + body + "}\n\n";
+        return out;
+    }
+
+    void begin(Fn* f) {
+        cur = f;
+        body.clear();
+        allocas.clear();
+        term = false;
+        loops.clear();
+    }
+
+    void fn(Fn* f) {
+        if (f->lambda || !f->captures.empty()) no(f->pos, "functions written inline");
+        begin(f);
+        bool sret = is_block(f->ret);
+        std::string sig;
+        if (sret) sig = "ptr %ret";
+        for (size_t k = 0; k < f->params.size(); k++) {
+            Var* p = f->params[k];
+            if (!sig.empty()) sig += ", ";
+            sig += ty(p->type) + " %p" + std::to_string(k);
+            std::string in = "%p" + std::to_string(k);
+            if (is_block(p->type)) {
+                std::string s = block_slot(p->type);
+                copy(s, in, p->type);  // the function gets its own copy
+                slots[p] = s;
+            } else {
+                std::string s = slot(ty(p->type));
+                ins("store " + ty(p->type) + " " + in + ", ptr " + s);
+                slots[p] = s;
+            }
+        }
+        block(f->body);
+        if (!term) {
+            if (f->ret == TY_VOID || sret) ins("ret void");
+            else ins("ret " + ty(f->ret) + " " + zero(f->ret));
+            term = true;
+        }
+        std::string rt = f->ret == TY_VOID || sret ? "void" : ty(f->ret);
+        out += "define internal " + rt + " " + fname(f) + "(" + sig + ") {\nentry:\n" + allocas + body + "}\n\n";
+    }
+
+    void ret_value(Expr* e) {
+        if (is_block(cur->ret)) {
+            copy("%ret", expr(e), cur->ret);
+            ins("ret void");
+        } else {
+            std::string v = expr(e);
+            ins("ret " + ty(cur->ret) + " " + v);
+        }
+        term = true;
+    }
+
+    // ---- statements ----
+
+    void block(const std::vector<Stmt*>& list) {
+        for (Stmt* s : list) stmt(s);
+    }
+
+    std::string var_addr(Var* v) {
+        if (v->global) return globals.at(v);
+        auto it = slots.find(v);
+        if (it == slots.end()) no(v->pos, "this variable");
+        if (v->ref) return load(ptr_ty(), it->second);
+        return it->second;
+    }
+    static Type ptr_ty() { static TypeInfo p(K_PTR, "ptr", 1); return &p; }
+
+    void init_value(Type t, const std::string& a) {
+        if (t->kind == K_STRUCT) {
+            if (t->st->c_layout) no(t->st->pos, "extern structs");
+            for (Field* f : t->st->fields) init_field(f, gep(a, f->off));
+        } else if (t->kind == K_ARRAY) {
+            for (int64_t k = 0; k < t->count; k++) init_value(t->elem, gep(a, (int)(k * 8 * t->elem->slots)));
+        } else if (t->kind == K_LIST) {
+            store(t, a, val("call ptr @smd_list_new()"));
+        } else {
+            store(t, a, zero(t));
+        }
+    }
+
+    void init_field(Field* f, const std::string& a) {
+        Type t = f->type;
+        if (f->has_def && t->kind == K_STR) store(t, a, str_val(f->text));
+        else if (f->has_def && is_float(t)) store(t, a, fbits(f->num));
+        else if (f->has_def && !is_block(t) && t->kind != K_LIST) store(t, a, std::to_string(f->num));
+        else init_value(t, a);
+    }
+
+    void stmt(Stmt* s) {
+        switch (s->kind) {
+        case S_EXPR:
+            if (s->tail && cur->ret != TY_VOID) ret_value(s->e);
+            else expr(s->e);
+            break;
+        case S_VAR: {
+            Var* v = s->var;
+            std::string a;
+            if (v->global) a = globals.at(v);
+            else a = slots[v] = is_block(v->type) ? block_slot(v->type) : slot(ty(v->type));
+            if (s->e) store(v->type, a, expr(s->e));
+            else init_value(v->type, a);
+            break;
+        }
+        case S_ASSIGN: {
+            std::string v = expr(s->e);
+            bool pk = false;
+            std::string a = place(s->e2, &pk);
+            store(s->e2->type, a, v, pk);
+            break;
+        }
+        case S_IF: {
+            std::string yes = label(), other = label(), end = label();
+            cbr(cond(s->e), yes, other);
+            bind(yes);
+            block(s->body);
+            br(end);
+            bind(other);
+            block(s->els);
+            bind(end);
+            break;
+        }
+        case S_WHILE: {
+            std::string test = label(), top = label(), end = label();
+            bind(test);
+            cbr(cond(s->e), top, end);
+            bind(top);
+            loops.push_back({test, end, s->label});
+            block(s->body);
+            loops.pop_back();
+            br(test);
+            bind(end);
+            break;
+        }
+        case S_FOR:
+            if (s->each) for_each(s);
+            else for_range(s);
+            break;
+        case S_MATCH:
+            match(s);
+            break;
+        case S_RETURN:
+            if (s->e) {
+                ret_value(s->e);
+            } else {
+                ins(is_block(cur->ret) || cur->ret == TY_VOID ? "ret void" : "ret i64 0");
+                term = true;
+            }
+            break;
+        case S_BREAK:
+        case S_CONTINUE: {
+            Loop l = loops.back();
+            for (Loop& x : loops)
+                if (!s->label.empty() && x.label == s->label) l = x;
+            br(s->kind == S_BREAK ? l.brk : l.cont);
+            break;
+        }
+        case S_DEFER:
+            no(s->pos, "defer");
+        }
+    }
+
+    void for_range(Stmt* s) {
+        Var* v = s->var;
+        std::string i = slots[v] = slot("i64");
+        ins("store i64 " + expr(s->e) + ", ptr " + i);
+        std::string hi = expr(s->e2);
+        if (s->incl) hi = val("add i64 " + hi + ", 1");
+        std::string test = label(), top = label(), next = label(), end = label();
+        bind(test);
+        std::string x = load(TY_INT, i);
+        cbr(val("icmp slt i64 " + x + ", " + hi), top, end);
+        bind(top);
+        loops.push_back({next, end, s->label});
+        block(s->body);
+        loops.pop_back();
+        bind(next);
+        std::string y = load(TY_INT, i);
+        ins("store i64 " + val("add i64 " + y + ", 1") + ", ptr " + i);
+        br(test);
+        bind(end);
+    }
+
+    // for x, i in list: x holds the item's address, found again each pass.
+    void for_each(Stmt* s) {
+        Type ct = s->e->type;
+        if (ct->kind != K_LIST && ct->kind != K_ARRAY) no(s->pos, "this kind of for loop");
+        bool list = ct->kind == K_LIST;
+        Type el = ct->elem;
+        int esz = list ? item_size(el) : 8 * el->slots;
+        std::string coll = list ? expr(s->e) : place(s->e, nullptr);
+        std::string idx = s->var2 ? (slots[s->var2] = slot("i64")) : slot("i64");
+        ins("store i64 0, ptr " + idx);
+        std::string at = slots[s->var] = slot("ptr");
+        if (list && packed(el)) packed_refs.insert(s->var);
+        std::string test = label(), top = label(), next = label(), end = label();
+        bind(test);
+        std::string i = load(TY_INT, idx);
+        std::string n = list ? load(TY_INT, gep(coll, 8)) : std::to_string(ct->count);
+        cbr(val("icmp slt i64 " + i + ", " + n), top, end);
+        bind(top);
+        std::string data = list ? load(ptr_ty(), coll) : coll;
+        ins("store ptr " + gepv(data, val("mul i64 " + i + ", " + std::to_string(esz))) + ", ptr " + at);
+        loops.push_back({next, end, s->label});
+        block(s->body);
+        loops.pop_back();
+        bind(next);
+        std::string j = load(TY_INT, idx);
+        ins("store i64 " + val("add i64 " + j + ", 1") + ", ptr " + idx);
+        br(test);
+        bind(end);
+    }
+
+    void match(Stmt* s) {
+        Type t = s->e->type;
+        if (t == TY_STR) no(s->pos, "match on strings");
+        std::string x = expr(s->e);
+        std::string end = label();
+        for (Arm& arm : s->arms) {
+            std::string body_l = label(), next = label();
+            if (arm.other) {
+                br(body_l);
+            } else {
+                std::string any = "false";
+                for (int64_t v : arm.vals) {
+                    std::string c = val("icmp eq i64 " + x + ", " + std::to_string(v));
+                    any = any == "false" ? c : val("or i1 " + any + ", " + c);
+                }
+                cbr(any, body_l, next);
+            }
+            bind(body_l);
+            block(arm.body);
+            br(end);
+            bind(next);
+        }
+        bind(end);
+    }
+
+    // ---- places: where a value lives ----
+
+    // The address of a variable, field, list item or pointed-to value.
+    // *pk: it is a 1-byte list item.
+    std::string place(Expr* e, bool* pk) {
+        if (pk) *pk = false;
+        switch (e->kind) {
+        case E_NAME:
+            if (!e->var) no(e->pos, "this name as a place");
+            if (pk) *pk = e->var->ref && packed_refs.count(e->var) && packed(e->type);
+            return var_addr(e->var);
+        case E_FIELD: {
+            if (e->field && e->field->ck) no(e->pos, "fields of extern structs");
+            std::string base = e->lhs->type->kind == K_PTR ? expr(e->lhs) : place(e->lhs, nullptr);
+            return gep(base, e->field->off);
+        }
+        case E_INDEX: {
+            Type bt = e->lhs->type;
+            if (bt == TY_STR) no(e->pos, "s[i] on strings");
+            bool list = bt->kind == K_LIST;
+            if (pk) *pk = list && packed(e->type);
+            std::string i = expr(e->rhs);
+            std::string data, n;
+            if (list) {
+                std::string h = expr(e->lhs);
+                data = load(ptr_ty(), h);
+                n = load(TY_INT, gep(h, 8));
+            } else {
+                data = place(e->lhs, nullptr);
+                n = std::to_string(bt->count);
+            }
+            std::string ok = label(), bad = label();
+            cbr(val("icmp ult i64 " + i + ", " + n), ok, bad);
+            bind(bad);
+            panic(0, i, n, e->pos);
+            bind(ok);
+            int esz = list ? item_size(e->type) : 8 * e->type->slots;
+            return gepv(data, val("mul i64 " + i + ", " + std::to_string(esz)));
+        }
+        case E_DEREF:
+            if (pk) *pk = packed(e->type);
+            return expr(e->lhs);
+        default:
+            if (is_block(e->type)) return expr(e);
+            no(e->pos, "this as a place");
+        }
+    }
+
+    // ---- expressions ----
+
+    std::string cond(Expr* e) { return val("icmp ne i64 " + expr(e) + ", 0"); }
+
+    std::string expr(Expr* e) {
+        switch (e->kind) {
+        case E_INT:
+        case E_ENUMVAL:
+            return std::to_string(e->num);
+        case E_BOOL:
+            return e->num ? "1" : "0";
+        case E_FLOAT:
+            return fbits(e->num);
+        case E_STR:
+            return str_val(e->text);
+        case E_NAME:
+            if (e->con) {
+                if (e->con->type == TY_STR) return str_val(e->con->text);
+                if (is_float(e->con->type)) return fbits(e->con->num);
+                return std::to_string(e->con->num);
+            }
+            if (!e->var) no(e->pos, "this name");
+            return load(e->type, var_addr(e->var), e->var->ref && packed_refs.count(e->var));
+        case E_FIELD:
+        case E_INDEX: {
+            if (e->kind == E_INDEX && e->lhs->type == TY_STR) no(e->pos, "s[i] on strings");
+            bool pk;
+            std::string a = place(e, &pk);
+            return load(e->type, a, pk);
+        }
+        case E_DEREF:
+            return load(e->type, expr(e->lhs), true);
+        case E_ADDR:
+            return place(e->lhs, nullptr);
+        case E_LEN: {
+            Type bt = e->lhs->type;
+            if (bt->kind == K_ARRAY) return std::to_string(bt->count);
+            std::string v = expr(e->lhs);
+            if (bt->kind == K_LIST) return load(TY_INT, gep(v, 8));
+            return val("extractvalue {ptr, i64} " + v + ", 1");
+        }
+        case E_UNARY: {
+            std::string v = expr(e->lhs);
+            if (is_float(e->type)) return val("fneg double " + v);
+            if (e->op == T_MINUS) return cut(e->type, val("sub i64 0, " + v));
+            if (e->op == T_TILDE) return cut(e->type, val("xor i64 " + v + ", -1"));
+            return val("xor i64 " + v + ", 1");
+        }
+        case E_BINARY:
+            return binary(e);
+        case E_IF: {
+            std::string r = is_block(e->type) ? block_slot(e->type) : slot(ty(e->type));
+            std::string yes = label(), other = label(), end = label();
+            cbr(cond(e->lhs), yes, other);
+            bind(yes);
+            store(e->type, r, expr(e->rhs));
+            br(end);
+            bind(other);
+            store(e->type, r, expr(e->args[0]));
+            bind(end);
+            return load(e->type, r);
+        }
+        case E_STRUCTLIT: {
+            std::string a = block_slot(e->type);
+            if (e->type->st->c_layout) no(e->pos, "extern structs");
+            for (Field* f : e->type->st->fields) {
+                bool given = false;
+                for (Field* g : e->fields) given = given || g == f;
+                if (!given) init_field(f, gep(a, f->off));
+            }
+            for (size_t k = 0; k < e->args.size(); k++) {
+                Field* f = e->fields[k];
+                store(f->type, gep(a, f->off), expr(e->args[k]));
+            }
+            return a;
+        }
+        case E_LIST: {
+            Type t = e->type;
+            Type el = t->elem;
+            if (t->kind == K_ARRAY) {
+                std::string a = block_slot(t);
+                for (size_t k = 0; k < e->args.size(); k++)
+                    store(el, gep(a, (int)k * 8 * el->slots), expr(e->args[k]));
+                return a;
+            }
+            std::string l = val("call ptr @smd_list_new()");
+            for (Expr* x : e->args) {
+                std::string v = expr(x);
+                std::string p = val("call ptr @smd_list_add(ptr " + l + ", i64 " + std::to_string(item_size(el)) + ")");
+                store(el, p, v, true);
+            }
+            return l;
+        }
+        case E_CALL:
+            return call(e);
+        default:
+            no(e->pos, e->kind == E_INTERP ? "\"{...}\" strings outside print" :
+                       e->kind == E_FNREF ? "functions as values" :
+                       e->kind == E_MAPAT ? "maps" : "this expression");
+        }
+    }
+
+    std::string binary(Expr* e) {
+        Tok op = e->op;
+        if (op == T_AND || op == T_OR) {
+            std::string r = slot("i64"), more = label(), end = label();
+            std::string l = expr(e->lhs);
+            ins("store i64 " + l + ", ptr " + r);
+            std::string c = val("icmp ne i64 " + l + ", 0");
+            if (op == T_AND) cbr(c, more, end);
+            else cbr(c, end, more);
+            bind(more);
+            ins("store i64 " + expr(e->rhs) + ", ptr " + r);
+            bind(end);
+            return load(TY_INT, r);
+        }
+        Type t = e->lhs->type;
+        std::string l = expr(e->lhs);
+        std::string r = expr(e->rhs);
+        if (t == TY_STR && (op == T_EQ || op == T_NE)) {
+            std::string a0 = val("extractvalue {ptr, i64} " + l + ", 0"), a1 = val("extractvalue {ptr, i64} " + l + ", 1");
+            std::string b0 = val("extractvalue {ptr, i64} " + r + ", 0"), b1 = val("extractvalue {ptr, i64} " + r + ", 1");
+            std::string eq = val("call i64 @smd_str_eq(ptr " + a0 + ", i64 " + a1 + ", ptr " + b0 + ", i64 " + b1 + ")");
+            return op == T_EQ ? eq : val("xor i64 " + eq + ", 1");
+        }
+        if (t == TY_STR) no(e->pos, "this on strings");
+        if (is_float(t)) {
+            const char* cmp = op == T_EQ ? "oeq" : op == T_NE ? "une" : op == T_LT ? "olt" : op == T_LE ? "ole" :
+                              op == T_GT ? "ogt" : op == T_GE ? "oge" : nullptr;
+            if (cmp) return val("zext i1 " + val(std::string("fcmp ") + cmp + " double " + l + ", " + r) + " to i64");
+            const char* ar = op == T_PLUS ? "fadd" : op == T_MINUS ? "fsub" : op == T_STAR ? "fmul" : "fdiv";
+            std::string v = val(std::string(ar) + " double " + l + ", " + r);
+            if (t == TY_F32) v = val("fpext float " + val("fptrunc double " + v + " to float") + " to double");
+            return v;
+        }
+        const char* cmp = op == T_EQ ? "eq" : op == T_NE ? "ne" : op == T_LT ? "slt" : op == T_LE ? "sle" :
+                          op == T_GT ? "sgt" : op == T_GE ? "sge" : nullptr;
+        if (cmp) {
+            std::string a = l, b = r;
+            if (ty(t) == "ptr") {
+                a = val("ptrtoint ptr " + l + " to i64");
+                b = val("ptrtoint ptr " + r + " to i64");
+            }
+            return val("zext i1 " + val(std::string("icmp ") + cmp + " i64 " + a + ", " + b) + " to i64");
+        }
+        if (op == T_SLASH || op == T_PERCENT) {
+            std::string ok = label(), bad = label();
+            cbr(val("icmp ne i64 " + r + ", 0"), ok, bad);
+            bind(bad);
+            panic(2, "0", "0", e->pos);
+            bind(ok);
+        }
+        std::string v;
+        switch (op) {
+        case T_PLUS: v = val("add i64 " + l + ", " + r); break;
+        case T_MINUS: v = val("sub i64 " + l + ", " + r); break;
+        case T_STAR: v = val("mul i64 " + l + ", " + r); break;
+        case T_SLASH: v = val("sdiv i64 " + l + ", " + r); break;
+        case T_PERCENT: v = val("srem i64 " + l + ", " + r); break;
+        case T_AMP: return val("and i64 " + l + ", " + r);
+        case T_PIPE: return val("or i64 " + l + ", " + r);
+        case T_TILDE: return val("xor i64 " + l + ", " + r);
+        case T_SHL: v = val("shl i64 " + l + ", " + val("and i64 " + r + ", 63")); break;
+        case T_SHR: return val("ashr i64 " + l + ", " + val("and i64 " + r + ", 63"));
+        default: no(e->pos, "this operator");
+        }
+        return cut(t, v);
+    }
+
+    std::string call(Expr* e) {
+        if (e->list_op) return list_call(e);
+        if (!e->fn && e->lhs->type && e->lhs->type->kind == K_FN) no(e->pos, "calling functions as values");
+        if (!e->fn) return builtin(e);
+        Fn* g = e->fn;
+        std::string args;
+        std::string ret_at;
+        if (is_block(g->ret)) {
+            ret_at = block_slot(g->ret);
+            args = "ptr " + ret_at;
+        }
+        auto add = [&](Type t, const std::string& v) {
+            if (!args.empty()) args += ", ";
+            args += ty(t) + " " + v;
+        };
+        size_t first = 0;
+        if (e->self) {
+            Var* p = g->params[0];
+            bool want_ptr = e->self_mode & 1, have_ptr = e->self_mode & 2;
+            std::string v;
+            if (want_ptr) v = have_ptr ? expr(e->self) : place(e->self, nullptr);
+            else if (have_ptr) v = load(p->type, expr(e->self));
+            else v = expr(e->self);
+            add(p->type, v);
+            first = 1;
+        }
+        for (size_t k = 0; k < e->args.size(); k++) add(g->params[first + k]->type, expr(e->args[k]));
+        if (g->ret == TY_VOID || is_block(g->ret)) {
+            ins("call void " + fname(g) + "(" + args + ")");
+            return is_block(g->ret) ? ret_at : "";
+        }
+        return val("call " + ty(g->ret) + " " + fname(g) + "(" + args + ")");
+    }
+
+    std::string list_call(Expr* e) {
+        Type el = e->self->type->elem;
+        std::string esz = std::to_string(item_size(el));
+        switch (e->list_op) {
+        case LOP_ADD: {
+            std::string v = expr(e->args.back());
+            std::string l = expr(e->self);
+            std::string p = val("call ptr @smd_list_add(ptr " + l + ", i64 " + esz + ")");
+            store(el, p, v, true);
+            return "";
+        }
+        case LOP_POP: {
+            std::string l = expr(e->self);
+            std::string p = val("call ptr @smd_list_pop(ptr " + l + ", i64 " + esz + ", " + where(e->pos) + ")");
+            return load(el, p, true);
+        }
+        case LOP_CLEAR:
+            ins("store i64 0, ptr " + gep(expr(e->self), 8));
+            return "";
+        default:
+            no(e->pos, "this list method");
+        }
+    }
+
+    // print, write and the other built-in functions.
+    std::string builtin(Expr* e) {
+        const std::string& n = e->lhs->text;
+        if (n == "print" || n == "write") {
+            write_value(e->args[0]);
+            if (n == "print") ins("call void @smd_line_end()");
+            return "";
+        }
+        if (Type to = num_type(n)) {
+            std::string v = expr(e->args[0]);
+            Type from = e->args[0]->type;
+            if (is_int(to) && is_float(from)) return cut(to, val("fptosi double " + v + " to i64"));
+            if (is_float(to) && is_int(from)) v = val("sitofp i64 " + v + " to double");
+            if (to == TY_F32) return val("fpext float " + val("fptrunc double " + v + " to float") + " to double");
+            if (is_small(to) && from != to) return cut(to, v);
+            return v;
+        }
+        if (n == "sqrt" || n == "floor" || n == "ceil") {
+            return val("call double @llvm." + n + ".f64(double " + expr(e->args[0]) + ")");
+        }
+        if (n == "abs") {
+            std::string v = expr(e->args[0]);
+            if (is_float(e->type)) return val("call double @llvm.fabs.f64(double " + v + ")");
+            std::string neg = val("icmp slt i64 " + v + ", 0");
+            return cut(e->type, val("select i1 " + neg + ", i64 " + val("sub i64 0, " + v) + ", i64 " + v));
+        }
+        if (n == "min" || n == "max" || n == "clamp") {
+            bool f = is_float(e->type);
+            std::string t = f ? "double" : "i64";
+            auto pick = [&](const std::string& a, const std::string& b, bool want_min) {
+                std::string c = val(f ? std::string("fcmp ") + (want_min ? "olt" : "ogt") + " double " + a + ", " + b
+                                      : std::string("icmp ") + (want_min ? "slt" : "sgt") + " i64 " + a + ", " + b);
+                return val("select i1 " + c + ", " + t + " " + a + ", " + t + " " + b);
+            };
+            std::string a = expr(e->args[0]), b = expr(e->args[1]);
+            if (n == "min") return pick(a, b, true);
+            if (n == "max") return pick(a, b, false);
+            return pick(pick(a, b, false), expr(e->args[2]), true);
+        }
+        no(e->pos, "'" + n + "'");
+    }
+
+    void write_value(Expr* x) {
+        if (x->kind == E_INTERP) {
+            for (Expr* part : x->args) write_value(part);
+            return;
+        }
+        Type t = x->type;
+        std::string v = expr(x);
+        if (t == TY_BOOL) ins("call void @smd_print_bool(i64 " + v + ")");
+        else if (is_int(t)) ins("call void @smd_print_int(i64 " + v + ")");
+        else if (is_float(t)) ins("call void @smd_print_f64(double " + v + ")");
+        else if (t == TY_STR) {
+            std::string p = val("extractvalue {ptr, i64} " + v + ", 0"), n = val("extractvalue {ptr, i64} " + v + ", 1");
+            ins("call void @smd_write(ptr " + p + ", i64 " + n + ")");
+        } else {
+            no(x->pos, "printing " + t->name);
+        }
+    }
+};
+
+// Where LLVM's clang is: an llvm folder next to smolder.exe (the Speed
+// download), or one set up for this user.
+static std::string find_llvm() {
+    char exe[MAX_PATH];
+    DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string here(exe, n);
+    here = here.substr(0, here.find_last_of("\\/") + 1);
+    std::vector<std::string> tries = {here + "llvm\\bin\\"};
+    if (const char* la = getenv("LOCALAPPDATA")) tries.push_back(std::string(la) + "\\smolder-llvm\\llvm\\bin\\");
+    for (const std::string& d : tries)
+        if (GetFileAttributesA((d + "clang.exe").c_str()) != INVALID_FILE_ATTRIBUTES) return d;
+    return "";
+}
+
+// Run a program and wait; returns its exit code.
+static int run_tool(const std::vector<std::string>& args) {
+    std::vector<std::string> words;
+    for (const std::string& w : args)
+        words.push_back(w.find_first_of(" \t") != std::string::npos ? "\"" + w + "\"" : w);
+    std::vector<const char*> argv;
+    for (const std::string& w : words) argv.push_back(w.c_str());
+    argv.push_back(nullptr);
+    return (int)_spawnv(_P_WAIT, args[0].c_str(), argv.data());
+}
+
+// Build the .exe from LLVM IR with clang and lld. Returns "" or an error.
+static std::string speed_build(const std::string& ll, const std::string& out, bool gui) {
+    std::string bin = find_llvm();
+    if (bin.empty())
+        return "the speed build needs LLVM: use the Smolder Speed download, which has an llvm folder next to smolder.exe";
+    char tmp[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmp);
+    std::string dir = std::string(tmp) + "smolder_speed\\";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    auto write = [](const std::string& path, const std::string& text) {
+        FILE* f = fopen(path.c_str(), "wb");
+        if (!f) return false;
+        fwrite(text.data(), 1, text.size(), f);
+        fclose(f);
+        return true;
+    };
+    std::string lib = bin + "..\\lib\\kernel32.lib";
+    if (GetFileAttributesA(lib.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        lib = dir + "kernel32.lib";
+        if (GetFileAttributesA(lib.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            write(dir + "kernel32.def", speed_imports);
+            if (run_tool({bin + "llvm-dlltool.exe", "-m", "i386:x86-64", "-d", dir + "kernel32.def", "-l", lib}) != 0)
+                return "llvm-dlltool could not make kernel32.lib";
+        }
+    }
+    if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", speed_rt)) return "cannot write to " + dir;
+    int code = run_tool({bin + "clang.exe", "-O2", "--target=x86_64-pc-windows-msvc", "-fuse-ld=lld", "-nostdlib",
+                         "-mno-stack-arg-probe", "-fno-builtin", "-Wno-override-module",
+                         dir + "program.ll", dir + "speed_rt.c", lib,
+                         std::string("-Wl,/entry:smd_start,/subsystem:") + (gui ? "windows" : "console"),
+                         "-o", out});
+    if (code != 0) return "clang could not build it (exit code " + std::to_string(code) + "); the IR is in " + dir + "program.ll";
+    return "";
+}
+
 // Read, tokenize and parse one source file into the module.
 static void load_file(Module& mod, int id, const std::string& text, bool prelude) {
     Pos start;
@@ -10097,6 +11099,8 @@ static void usage() {
             "                                          the program (see args())\n"
             "options: --stats                        show what is in the .exe\n"
             "         --window                       no console window (for raylib games)\n"
+            "         --speed                        build with LLVM for the fastest program\n"
+            "                                        (Smolder Speed download; part of the language so far)\n"
             "         --profile                      time every function while it runs;\n"
             "                                        results go to <name>.profile\n");
 }
@@ -10106,6 +11110,7 @@ int main(int argc, char** argv) {
     bool run = false;
     bool stats = false;
     bool gui = false;
+    bool speed = false;  // --speed: LLVM builds the .exe
     bool profile = false;
     std::string src, out;
     std::vector<std::string> prog_args;
@@ -10120,6 +11125,8 @@ int main(int argc, char** argv) {
             profile = true;
         } else if (x == "--window") {
             gui = true;
+        } else if (x == "--speed") {
+            speed = true;
         } else if (x == "--stats") {
             stats = true;
         } else if (x == "-h" || x == "--help") {
@@ -10153,6 +11160,23 @@ int main(int argc, char** argv) {
     load_program(mod, src, text);
     Checker checker(mod);
     checker.run();
+
+    if (speed) {
+        // The speed build: LLVM makes the .exe.
+        LLGen lg(mod);
+        std::string ll = lg.run(&checker.init_fn, checker.main_fn);
+        std::string err = speed_build(ll, out, gui);
+        if (!err.empty()) {
+            fprintf(stderr, "error: %s\n", err.c_str());
+            return 1;
+        }
+        if (!run) {
+            WIN32_FILE_ATTRIBUTE_DATA a;
+            GetFileAttributesExA(out.c_str(), GetFileExInfoStandard, &a);
+            printf("wrote %s (%lu bytes, speed build)\n", out.c_str(), (unsigned long)a.nFileSizeLow);
+            return 0;
+        }
+    }
 
     Program prog;
     Gen gen(prog, mod);
