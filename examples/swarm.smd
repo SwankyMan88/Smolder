@@ -1,0 +1,344 @@
+// Swarm: thousands of birds flocking, worked out on every core.
+//
+//   left mouse button: scare them      right mouse button: call them
+//   T: all cores / one core            Space: pause         Esc: quit
+//
+//   smolder run --window swarm.smd             20,000 birds
+//   smolder run --window swarm.smd 50000       more birds
+//   smolder run swarm.smd bench                time one core against all cores
+//
+// Each bird looks at the birds near it (found with a grid of cells), and
+// steers to keep apart, fly the same way and stay together.
+
+rl :: import "raylib"
+
+const W = 1280
+const H = 720
+const CELL = 20                   // grid cell size: the distance birds look
+const COLS = W / CELL
+const ROWS = H / CELL
+const SEE = 20.0                  // how far a bird looks
+const MAX_SPEED = 3.0
+const MIN_SPEED = 1.0
+
+Bird :: struct {
+    x = 0.0
+    y = 0.0
+    vx = 0.0
+    vy = 0.0
+}
+
+// What the mouse is doing to the flock.
+Mode :: enum {
+    Calm
+    Flee(x: f64, y: f64)
+    Call(x: f64, y: f64)
+}
+
+Flock :: struct {
+    birds: []Bird
+    nvx: []f64        // the speed each bird will have next
+    nvy: []f64
+    head: []int       // per grid cell: the first bird in it, or -1
+    next: []int       // per bird: the next bird in its cell, or -1
+}
+
+// ---- small generic helpers ----
+
+fill :: fn<T>(list: []T, value: T) {
+    for i in 0..list.len {
+        list[i] = value
+    }
+}
+
+count_if :: fn<T>(list: []T, test: fn(T) -> bool) -> int {
+    var n = 0
+    for x in list {
+        if test(x) {
+            n += 1
+        }
+    }
+    n
+}
+
+// ---- the flock ----
+
+cell_of :: fn(x: f64, y: f64) -> int {
+    var cx = clamp(int(x) / CELL, 0, COLS - 1)
+    var cy = clamp(int(y) / CELL, 0, ROWS - 1)
+    cy * COLS + cx
+}
+
+// Put every bird in its grid cell (a list of birds per cell, kept as
+// "first bird" and "next bird" numbers).
+build_grid :: fn(f: ^Flock) {
+    fill(f.head, -1)
+    for b, i in f.birds {
+        var c = cell_of(b.x, b.y)
+        f.next[i] = f.head[c]
+        f.head[c] = i
+    }
+}
+
+// Work out bird i's next speed. Only reads the flock, so all the birds
+// can do this at the same time.
+steer :: fn(f: ^Flock, i: int, mode: Mode) {
+    var b = f.birds[i]
+    var ax = 0.0   // the speeds around it (to fly the same way)
+    var ay = 0.0
+    var px = 0.0   // the places around it (to stay together)
+    var py = 0.0
+    var sx = 0.0   // pushes away from birds too close
+    var sy = 0.0
+    var n = 0
+    var cx = clamp(int(b.x) / CELL, 0, COLS - 1)
+    var cy = clamp(int(b.y) / CELL, 0, ROWS - 1)
+    for gy in max(cy - 1, 0)..=min(cy + 1, ROWS - 1) {
+        for gx in max(cx - 1, 0)..=min(cx + 1, COLS - 1) {
+            var j = f.head[gy * COLS + gx]
+            while j >= 0 {
+                if j != i {
+                    var o = f.birds[j]
+                    var dx = o.x - b.x
+                    var dy = o.y - b.y
+                    var d2 = dx * dx + dy * dy
+                    if d2 < SEE * SEE {
+                        n += 1
+                        ax += o.vx
+                        ay += o.vy
+                        px += o.x
+                        py += o.y
+                        if d2 < 36.0 {
+                            sx -= dx / (d2 + 1.0)
+                            sy -= dy / (d2 + 1.0)
+                        }
+                    }
+                }
+                j = f.next[j]
+            }
+        }
+    }
+    var vx = b.vx
+    var vy = b.vy
+    if n > 0 {
+        var inv = 1.0 / f64(n)
+        vx += (ax * inv - b.vx) * 0.05 + (px * inv - b.x) * 0.0008 + sx * 1.2
+        vy += (ay * inv - b.vy) * 0.05 + (py * inv - b.y) * 0.0008 + sy * 1.2
+    }
+    match mode {
+        .Flee(mx, my) => {
+            var dx = b.x - mx
+            var dy = b.y - my
+            var d2 = dx * dx + dy * dy
+            if d2 < 150.0 * 150.0 && d2 > 1.0 {
+                var d = sqrt(d2)
+                vx += dx / d * 0.8
+                vy += dy / d * 0.8
+            }
+        }
+        .Call(mx, my) => {
+            vx += (mx - b.x) * 0.0005
+            vy += (my - b.y) * 0.0005
+        }
+        .Calm => {
+        }
+    }
+    var s = sqrt(vx * vx + vy * vy)
+    if s > MAX_SPEED {
+        vx = vx / s * MAX_SPEED
+        vy = vy / s * MAX_SPEED
+    } else if s < MIN_SPEED && s > 0.0 {
+        vx = vx / s * MIN_SPEED
+        vy = vy / s * MIN_SPEED
+    }
+    f.nvx[i] = vx
+    f.nvy[i] = vy
+}
+
+// Move bird i with its new speed, coming back in on the other side.
+move :: fn(f: ^Flock, i: int) {
+    var b = f.birds[i]
+    b.vx = f.nvx[i]
+    b.vy = f.nvy[i]
+    b.x += b.vx
+    b.y += b.vy
+    if b.x < 0.0 {
+        b.x += f64(W)
+    } else if b.x >= f64(W) {
+        b.x -= f64(W)
+    }
+    if b.y < 0.0 {
+        b.y += f64(H)
+    } else if b.y >= f64(H) {
+        b.y -= f64(H)
+    }
+    f.birds[i] = b
+}
+
+update :: fn(f: ^Flock, mode: Mode, all_cores: bool) {
+    build_grid(f)
+    var n = f.birds.len
+    if all_cores {
+        parallel_for(n, fn(i: int) { steer(f, i, mode) })
+        parallel_for(n, fn(i: int) { move(f, i) })
+    } else {
+        for i in 0..n {
+            steer(f, i, mode)
+        }
+        for i in 0..n {
+            move(f, i)
+        }
+    }
+}
+
+draw_flock :: fn(f: ^Flock, palette: []rl.Color) {
+    for b in f.birds {
+        var s = sqrt(b.vx * b.vx + b.vy * b.vy)
+        var k = clamp(int((s - MIN_SPEED) / (MAX_SPEED - MIN_SPEED) * 35.0), 0, 35)
+        rl.draw_rectangle(int(b.x), int(b.y), 2, 2, palette[k])
+    }
+}
+
+// The fullest grid cell, counted with a map.
+busiest :: fn(f: ^Flock) -> int {
+    var crowd: map[int]int
+    for b in f.birds {
+        crowd[cell_of(b.x, b.y)] += 1
+    }
+    var most = 0
+    for _, n in crowd {
+        most = max(most, n)
+    }
+    most
+}
+
+mode_name :: fn(m: Mode) -> str {
+    match m {
+        .Calm => "calm"
+        .Flee(_, _) => "scared"
+        .Call(_, _) => "called"
+    }
+}
+
+main :: fn() {
+    var count = 20000
+    var bench = false
+    for a in args() {
+        if a == "bench" {
+            bench = true
+        } else if a.is_int() {
+            count = max(a.to_int(), 1)
+        }
+    }
+
+    rl.set_trace_log_level(4)  // warnings only
+    rl.init_window(W, H, "Smolder swarm")
+    if !bench {
+        rl.set_target_fps(60)
+    }
+
+    var f = new(Flock)
+    for i in 0..count {
+        var angle = random_f64() * PI * 2.0
+        f.birds.add(Bird{
+            x = random_f64() * f64(W)
+            y = random_f64() * f64(H)
+            vx = cos(angle) * 2.0
+            vy = sin(angle) * 2.0
+        })
+        f.nvx.add(0.0)
+        f.nvy.add(0.0)
+        f.next.add(-1)
+    }
+    for c in 0..COLS * ROWS {
+        f.head.add(-1)
+    }
+    var palette: []rl.Color
+    for k in 0..36 {
+        palette.add(rl.color_from_hsv(200.0 - f64(k) * 5.0, 0.75, 1.0))
+    }
+
+    var all_cores = true
+    var paused = false
+    var sim_ms = 0.0
+    var crowd = 0
+    var fast = 0
+    var frame = 0
+
+    // bench: 60 frames to settle, then 300 on all cores, then 300 on one.
+    var phase = 0
+    var phase_frames = 0
+    var phase_sim = 0.0
+    var phase_start = 0.0
+    var report: []str
+
+    while !rl.window_should_close() {
+        var mode: Mode = .Calm
+        if rl.is_mouse_button_down(rl.MOUSE_LEFT) {
+            mode = .Flee(f64(rl.get_mouse_x()), f64(rl.get_mouse_y()))
+        } else if rl.is_mouse_button_down(rl.MOUSE_RIGHT) {
+            mode = .Call(f64(rl.get_mouse_x()), f64(rl.get_mouse_y()))
+        }
+        if rl.is_key_pressed('T') {
+            all_cores = !all_cores
+        }
+        if rl.is_key_pressed(rl.KEY_SPACE) {
+            paused = !paused
+        }
+
+        var t0 = rl.get_time()
+        if !paused {
+            update(f, mode, all_cores)
+        }
+        sim_ms = (rl.get_time() - t0) * 1000.0
+        if frame % 15 == 0 {
+            crowd = busiest(f)
+            fast = count_if(f.birds, fn(b: Bird) { b.vx * b.vx + b.vy * b.vy > 6.0 })
+        }
+
+        rl.begin_drawing()
+        rl.clear_background(rl.rgb(10, 12, 24))
+        draw_flock(f, palette)
+        rl.draw_rectangle(0, 0, 640, 64, rl.rgb(0, 0, 0))
+        var cores_text = if all_cores { "all {cores()} cores" } else { "1 core" }
+        var ms = f64(int(sim_ms * 10.0)) / 10.0
+        rl.draw_text("{count} birds   {cores_text}   flock {ms} ms   {mode_name(mode)}", 10, 8, 20, rl.WHITE)
+        rl.draw_text("busiest cell {crowd}   fast birds {fast}   T: cores   Space: pause", 10, 36, 20, rl.GRAY)
+        rl.draw_fps(W - 100, 8)
+        rl.end_drawing()
+        frame += 1
+
+        if bench {
+            if phase == 0 && frame == 60 {
+                phase = 1
+                phase_frames = 0
+                phase_sim = 0.0
+                phase_start = rl.get_time()
+            } else if phase > 0 {
+                phase_frames += 1
+                phase_sim += sim_ms
+                if phase_frames == 300 {
+                    var secs = rl.get_time() - phase_start
+                    var fps = int(f64(phase_frames) / secs)
+                    var avg = f64(int(phase_sim / 300.0 * 100.0)) / 100.0
+                    report.add("{cores_text}: {fps} fps, flock {avg} ms a frame")
+                    if phase == 2 {
+                        break
+                    }
+                    phase = 2
+                    all_cores = false
+                    phase_frames = 0
+                    phase_sim = 0.0
+                    phase_start = rl.get_time()
+                }
+            }
+        }
+    }
+    rl.close_window()
+    if bench {
+        print("{count} birds")
+        for line in report {
+            print(line)
+        }
+    }
+}
