@@ -36,8 +36,10 @@ GitHub runs the build and tests on every pull request.
 
 The compiler is one file, `smolder.cpp`, and it should stay that way.
 
-- 4 spaces, no tabs.
-- Short, simple names.
+The full house rules, with examples, are in [STYLE.md](STYLE.md). In short:
+
+- 4 spaces, no tabs. Braces on their own lines.
+- Short, simple camelCase names; constants in caps.
 - Plain comments that say *why*.
 - Readable lines (about 100 characters at most).
 - No new dependencies: the compiler builds with just a C++20 compiler.

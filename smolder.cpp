@@ -1,16 +1,21 @@
 // smolder.cpp - the Smolder compiler, in one file.
 //
 // Turns a Smolder source file (.smd) into a Windows x86-64 .exe.
-// It writes the machine code and the .exe file itself:
-// no C backend, no LLVM, no external linker.
+// The everyday build writes the machine code and the .exe file itself:
+// no C backend, no linker, nothing to install. The speed build
+// (smolder --speed) hands LLVM IR to clang instead, for the finished game.
 //
 // Build:  g++ -std=c++20 -O2 -static -o smolder.exe smolder.cpp
 // Use:    smolder hello.smd            writes hello.exe
 //         smolder run hello.smd        writes hello.exe and runs it
 //
-// Stages: tokenizer -> parser -> checker -> code generator -> PE writer
+// Stages: tokenizer -> parser -> checker -> code generator -> PE writer.
+// Small file in, small fire out.
 //
-// AST nodes are never freed: the compiler runs once and exits.
+// AST nodes are never freed: the compiler runs once and exits, and
+// Windows sweeps up after it.
+//
+// House rules for this file are in STYLE.md.
 
 #include <algorithm>
 #include <cctype>
@@ -37,32 +42,36 @@ using u64 = uint64_t;
 // ---------------------------------------------------------------
 
 // Source files: 0 is the built-in library, 1 the program, then imports.
-static std::vector<std::string> g_files;
+static std::vector<std::string> gFiles;
 
-struct Pos {
+struct Pos
+{
     int line = 1;
     int col = 1;
     int file = 1;
 };
 
-static std::string file_name(int f) {
-    return f >= 0 && f < (int)g_files.size() ? g_files[f] : "?";
+static std::string fileName(int f)
+{
+    return f >= 0 && f < (int)gFiles.size() ? gFiles[f] : "?";
 }
 
 // Print "file:line:col: error: msg" and stop.
-[[noreturn]] static void fail(Pos p, const std::string& msg) {
+[[noreturn]] static void fail(Pos p, const std::string& msg)
+{
     fprintf(stderr, "%s:%d:%d: error: %s\n",
-            file_name(p.file).c_str(), p.line, p.col, msg.c_str());
+            fileName(p.file).c_str(), p.line, p.col, msg.c_str());
     exit(1);
 }
 
-static std::string line_of(Pos p) { return std::to_string(p.line); }
+static std::string lineOf(Pos p) { return std::to_string(p.line); }
 
 // ---------------------------------------------------------------
 // Tokenizer
 // ---------------------------------------------------------------
 
-enum Tok {
+enum Tok
+{
     T_EOF, T_NEWLINE, T_IDENT, T_INT, T_FLOAT, T_STR,
 
     // keywords
@@ -84,7 +93,8 @@ enum Tok {
     T_CONST, T_LET, T_DECL,  // const, let, :=
 };
 
-struct Spelling {
+struct Spelling
+{
     const char* s;
     Tok k;
 };
@@ -114,14 +124,16 @@ static const Spelling puncts[] = {
     {"%", T_PERCENT}, {"^", T_CARET}, {"!", T_NOT},
 };
 
-struct Token {
+struct Token
+{
     Tok kind;
     std::string text;
     Pos pos;
 };
 
 // How a token kind is shown in error messages.
-static std::string show(Tok k) {
+static std::string show(Tok k)
+{
     for (auto& x : keywords)
         if (x.k == k) return std::string("'") + x.s + "'";
     for (auto& x : puncts)
@@ -129,8 +141,10 @@ static std::string show(Tok k) {
     return "?";
 }
 
-static std::string show(const Token& t) {
-    switch (t.kind) {
+static std::string show(const Token& t)
+{
+    switch (t.kind)
+    {
     case T_EOF: return "end of file";
     case T_NEWLINE: return "end of line";
     case T_IDENT: return "'" + t.text + "'";
@@ -141,15 +155,18 @@ static std::string show(const Token& t) {
     }
 }
 
-static bool is_alpha(char c) {
+static bool isAlpha(char c)
+{
     return isalpha((unsigned char)c) || c == '_';
 }
 
-static bool is_digit(char c) {
+static bool isDigit(char c)
+{
     return isdigit((unsigned char)c);
 }
 
-struct Lexer {
+struct Lexer
+{
     const std::string& s;
     size_t i = 0;
     Pos pos;
@@ -160,29 +177,37 @@ struct Lexer {
 
     Lexer(const std::string& src, Pos start = Pos{}) : s(src), pos(start) {}
 
-    char peek(size_t k = 0) const {
+    char peek(size_t k = 0) const
+    {
         return i + k < s.size() ? s[i + k] : 0;
     }
 
-    char next() {
+    char next()
+    {
         char c = s[i++];
-        if (c == '\n') {
+        if (c == '\n')
+        {
             pos.line++;
             pos.col = 1;
-        } else {
+        }
+        else
+        {
             pos.col++;
         }
         return c;
     }
 
-    void add(Tok k, Pos p, const std::string& text = "") {
+    void add(Tok k, Pos p, const std::string& text = "")
+    {
         out.push_back({k, text, p});
     }
 
     // True if the last token means the statement goes on to the next line.
-    bool continues() const {
+    bool continues() const
+    {
         if (out.empty()) return true;
-        switch (out.back().kind) {
+        switch (out.back().kind)
+        {
         case T_NEWLINE: case T_LPAREN: case T_LBRACK: case T_LBRACE:
         case T_COMMA: case T_DOT: case T_COLON: case T_COLON2:
         case T_ASSIGN: case T_EQ: case T_NE: case T_LT: case T_LE:
@@ -199,94 +224,113 @@ struct Lexer {
         }
     }
 
-    void newline(Pos p) {
+    void newline(Pos p)
+    {
         if (!nest.empty() && nest.back() != T_LBRACE) return;
         if (continues()) return;
         add(T_NEWLINE, p);
     }
 
-    void digits(std::string& t) {
-        while (is_digit(peek()) || peek() == '_') {
+    void digits(std::string& t)
+    {
+        while (isDigit(peek()) || peek() == '_')
+        {
             char d = next();
             if (d != '_') t += d;
         }
     }
 
-    void number(Pos p) {
+    void number(Pos p)
+    {
         std::string t;
         Tok k = T_INT;
-        if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
+        if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X'))
+        {
             next();
             next();
             t = "0x";
-            while (isxdigit((unsigned char)peek()) || peek() == '_') {
+            while (isxdigit((unsigned char)peek()) || peek() == '_')
+            {
                 char d = next();
                 if (d != '_') t += d;
             }
             if (t.size() == 2) fail(p, "expected hex digits after 0x");
-        } else if (peek() == '0' && (peek(1) == 'b' || peek(1) == 'B')) {
+        }
+        else if (peek() == '0' && (peek(1) == 'b' || peek(1) == 'B'))
+        {
             next();
             next();
             t = "0b";
-            while (peek() == '0' || peek() == '1' || peek() == '_') {
+            while (peek() == '0' || peek() == '1' || peek() == '_')
+            {
                 char d = next();
                 if (d != '_') t += d;
             }
             if (t.size() == 2) fail(p, "expected 0s and 1s after 0b");
-            if (is_digit(peek())) fail(pos, "only 0 and 1 can follow 0b");
-        } else {
+            if (isDigit(peek())) fail(pos, "only 0 and 1 can follow 0b");
+        }
+        else
+        {
             digits(t);
-            if (peek() == '.' && is_digit(peek(1))) {
+            if (peek() == '.' && isDigit(peek(1)))
+            {
                 k = T_FLOAT;
                 t += next();
                 digits(t);
             }
             // 1.5e3, 2e-4
             bool sign = peek(1) == '+' || peek(1) == '-';
-            if ((peek() == 'e' || peek() == 'E') && is_digit(peek(sign ? 2 : 1))) {
+            if ((peek() == 'e' || peek() == 'E') && isDigit(peek(sign ? 2 : 1)))
+            {
                 k = T_FLOAT;
                 t += next();
                 if (sign) t += next();
                 digits(t);
             }
         }
-        if (is_alpha(peek())) fail(pos, "unexpected letter after number");
+        if (isAlpha(peek())) fail(pos, "unexpected letter after number");
         add(k, p, t);
     }
 
     // A string literal. Text inside {...} is kept as written (it is
     // parsed later), and may hold strings of its own.
-    void string(Pos p) {
+    void string(Pos p)
+    {
         next();  // opening quote
         std::string t;
         int braces = 0;
-        while (true) {
+        while (true)
+        {
             if (i >= s.size() || peek() == '\n') fail(p, "string is not closed");
             char c = next();
 
-            if (braces > 0) {
+            if (braces > 0)
+            {
                 t += c;
                 if (c == '{') braces++;
                 if (c == '}') braces--;
-                if (c == '"') inner_string(p, t);
+                if (c == '"') innerString(p, t);
                 continue;
             }
 
             if (c == '"') break;
-            if (c == '{' && peek() == '{') {
+            if (c == '{' && peek() == '{')
+            {
                 t += c;
                 t += next();
                 continue;
             }
             if (c == '{') braces++;
-            if (c != '\\') {
+            if (c != '\\')
+            {
                 t += c;
                 continue;
             }
             Pos ep = pos;
             if (i >= s.size()) fail(p, "string is not closed");
             char e = next();
-            switch (e) {
+            switch (e)
+            {
             case 'n': t += '\n'; break;
             case 't': t += '\t'; break;
             case 'r': t += '\r'; break;
@@ -301,13 +345,16 @@ struct Lexer {
     }
 
     // 'a' is the number of the character a (97), as an int.
-    void char_lit(Pos p) {
+    void charLit(Pos p)
+    {
         next();  // opening quote
         if (i >= s.size() || peek() == '\n') fail(p, "character is not closed");
         int v = (unsigned char)next();
-        if (v == '\\') {
+        if (v == '\\')
+        {
             char e = next();
-            switch (e) {
+            switch (e)
+            {
             case 'n': v = '\n'; break;
             case 't': v = '\t'; break;
             case 'r': v = '\r'; break;
@@ -317,7 +364,9 @@ struct Lexer {
             case '\'': v = '\''; break;
             default: fail(p, std::string("unknown escape '\\") + e + "'");
             }
-        } else if (v >= 0x80) {
+        }
+        else if (v >= 0x80)
+        {
             fail(p, "a character in ' ' must be one plain (ASCII) character");
         }
         if (peek() != '\'') fail(p, "a character in ' ' must be one character; use \" \" for text");
@@ -326,8 +375,10 @@ struct Lexer {
     }
 
     // Copy a string inside {...} as written, up to its closing quote.
-    void inner_string(Pos p, std::string& t) {
-        while (true) {
+    void innerString(Pos p, std::string& t)
+    {
+        while (true)
+        {
             if (i >= s.size() || peek() == '\n') fail(p, "string is not closed");
             char c = next();
             t += c;
@@ -336,45 +387,65 @@ struct Lexer {
         }
     }
 
-    void run() {
+    void run()
+    {
         // Skip a UTF-8 byte order mark.
         if (s.compare(0, 3, "\xEF\xBB\xBF") == 0) i = 3;
 
-        while (i < s.size()) {
+        while (i < s.size())
+        {
             Pos p = pos;
             char c = peek();
 
-            if (c == '\n') {
+            if (c == '\n')
+            {
                 next();
                 newline(p);
-            } else if (c == ' ' || c == '\t' || c == '\r') {
+            }
+            else if (c == ' ' || c == '\t' || c == '\r')
+            {
                 next();
-            } else if (c == '/' && peek(1) == '/') {
+            }
+            else if (c == '/' && peek(1) == '/')
+            {
                 while (i < s.size() && peek() != '\n') next();
-            } else if (c == '/' && peek(1) == '*') {
+            }
+            else if (c == '/' && peek(1) == '*')
+            {
                 next();
                 next();
-                while (!(peek() == '*' && peek(1) == '/')) {
+                while (!(peek() == '*' && peek(1) == '/'))
+                {
                     if (i >= s.size()) fail(p, "comment is not closed");
                     next();
                 }
                 next();
                 next();
-            } else if (is_alpha(c)) {
+            }
+            else if (isAlpha(c))
+            {
                 size_t a = i;
-                while (is_alpha(peek()) || is_digit(peek())) next();
+                while (isAlpha(peek()) || isDigit(peek())) next();
                 std::string w = s.substr(a, i - a);
                 Tok k = T_IDENT;
                 for (auto& x : keywords)
                     if (w == x.s) k = x.k;
                 add(k, p, w);
-            } else if (is_digit(c)) {
+            }
+            else if (isDigit(c))
+            {
                 number(p);
-            } else if (c == '"') {
+            }
+            else if (c == '"')
+            {
                 string(p);
-            } else if (c == '\'') {
-                char_lit(p);
-            } else {
+            }
+            else if (c == '\'')
+            {
+                charLit(p);
+            }
+            else
+            {
                 punct(p);
             }
         }
@@ -382,8 +453,10 @@ struct Lexer {
         add(T_EOF, pos);
     }
 
-    void punct(Pos p) {
-        for (auto& x : puncts) {
+    void punct(Pos p)
+    {
+        for (auto& x : puncts)
+        {
             size_t n = strlen(x.s);
             if (s.compare(i, n, x.s) != 0) continue;
             for (size_t j = 0; j < n; j++) next();
@@ -408,7 +481,8 @@ struct Fn;
 struct StructDecl;
 struct EnumDecl;
 
-struct TypeInfo {
+struct TypeInfo
+{
     Kind kind;
     std::string name;
     int slots;                          // 8-byte slots a value takes
@@ -432,56 +506,59 @@ struct TypeInfo {
 
 using Type = TypeInfo*;
 
-static TypeInfo ti_void(K_VOID, "nothing", 0);
-static TypeInfo ti_int(K_INT, "int", 1);
-static TypeInfo ti_bool(K_BOOL, "bool", 1);
-static TypeInfo ti_str(K_STR, "str", 2);  // pointer and length
-static TypeInfo ti_f64(K_FLOAT, "f64", 1);
+static TypeInfo tiVoid(K_VOID, "nothing", 0);
+static TypeInfo tiInt(K_INT, "int", 1);
+static TypeInfo tiBool(K_BOOL, "bool", 1);
+static TypeInfo tiStr(K_STR, "str", 2);  // pointer and length
+static TypeInfo tiF64(K_FLOAT, "f64", 1);
 
 // Small numbers. Each still takes a whole slot (8 bytes), but every
 // result is cut to its size, so a u8 goes 255 + 1 = 0. An f32 is kept
 // as an f64 rounded to f32 after each step, which gives exactly the
 // f32 answer.
-static TypeInfo ti_i8(K_INT, "i8", 1, 8), ti_i16(K_INT, "i16", 1, 16), ti_i32(K_INT, "i32", 1, 32);
-static TypeInfo ti_u8(K_INT, "u8", 1, 8, true), ti_u16(K_INT, "u16", 1, 16, true),
-    ti_u32(K_INT, "u32", 1, 32, true);
-static TypeInfo ti_f32(K_FLOAT, "f32", 1, 32);
+static TypeInfo tiI8(K_INT, "i8", 1, 8), tiI16(K_INT, "i16", 1, 16), tiI32(K_INT, "i32", 1, 32);
+static TypeInfo tiU8(K_INT, "u8", 1, 8, true), tiU16(K_INT, "u16", 1, 16, true),
+    tiU32(K_INT, "u32", 1, 32, true);
+static TypeInfo tiF32(K_FLOAT, "f32", 1, 32);
 
 static Type const TY_NONE = nullptr;
-static Type const TY_VOID = &ti_void;
-static Type const TY_INT = &ti_int;
-static Type const TY_BOOL = &ti_bool;
-static Type const TY_STR = &ti_str;
-static Type const TY_F64 = &ti_f64;
-static Type const TY_F32 = &ti_f32;
+static Type const TY_VOID = &tiVoid;
+static Type const TY_INT = &tiInt;
+static Type const TY_BOOL = &tiBool;
+static Type const TY_STR = &tiStr;
+static Type const TY_F64 = &tiF64;
+static Type const TY_F32 = &tiF32;
 
 // Number types by name; i64 is another name for int.
-static Type num_type(const std::string& n) {
+static Type numType(const std::string& n)
+{
     static const std::pair<const char*, Type> names[] = {
-        {"int", &ti_int}, {"i64", &ti_int}, {"f64", &ti_f64}, {"f32", &ti_f32},
-        {"i8", &ti_i8}, {"i16", &ti_i16}, {"i32", &ti_i32},
-        {"u8", &ti_u8}, {"u16", &ti_u16}, {"u32", &ti_u32},
+        {"int", &tiInt}, {"i64", &tiInt}, {"f64", &tiF64}, {"f32", &tiF32},
+        {"i8", &tiI8}, {"i16", &tiI16}, {"i32", &tiI32},
+        {"u8", &tiU8}, {"u16", &tiU16}, {"u32", &tiU32},
     };
     for (auto& x : names)
         if (n == x.first) return x.second;
     return TY_NONE;
 }
 
-static bool is_int(Type t) { return t && t->kind == K_INT; }
-static bool is_float(Type t) { return t && t->kind == K_FLOAT; }
-static bool is_num(Type t) { return is_int(t) || is_float(t); }
-static bool is_small(Type t) { return t && t->kind == K_INT && t->bits < 64; }
+static bool isInt(Type t) { return t && t->kind == K_INT; }
+static bool isFloat(Type t) { return t && t->kind == K_FLOAT; }
+static bool isNum(Type t) { return isInt(t) || isFloat(t); }
+static bool isSmall(Type t) { return t && t->kind == K_INT && t->bits < 64; }
 
 // List items of bool, u8 and i8 take 1 byte (variables and fields still
 // take a whole slot). A []bool of 20 million items is 20 MB, not 160.
-static bool packed(Type t) {
+static bool packed(Type t)
+{
     return t && (t->kind == K_BOOL || (t->kind == K_INT && t->bits == 8));
 }
 
-static int item_size(Type t) { return packed(t) ? 1 : 8 * t->slots; }
+static int itemSize(Type t) { return packed(t) ? 1 : 8 * t->slots; }
 
 // Does n fit in the int type t?
-static bool fits(Type t, int64_t n) {
+static bool fits(Type t, int64_t n)
+{
     if (t->bits == 64) return true;
     if (t->unsig) return n >= 0 && n < ((int64_t)1 << t->bits);
     int64_t half = (int64_t)1 << (t->bits - 1);
@@ -489,8 +566,10 @@ static bool fits(Type t, int64_t n) {
 }
 
 // n cut to the size of the int type t, as the program does at run time.
-static int64_t wrap(Type t, int64_t n) {
-    switch (t->bits) {
+static int64_t wrap(Type t, int64_t n)
+{
+    switch (t->bits)
+    {
     case 8: return t->unsig ? (int64_t)(uint8_t)n : (int64_t)(int8_t)n;
     case 16: return t->unsig ? (int64_t)(uint16_t)n : (int64_t)(int16_t)n;
     case 32: return t->unsig ? (int64_t)(uint32_t)n : (int64_t)(int32_t)n;
@@ -499,35 +578,41 @@ static int64_t wrap(Type t, int64_t n) {
 }
 
 // An f64 is kept as its 64 bits, in the same places an int would be.
-static int64_t f64_bits(double d) {
+static int64_t f64Bits(double d)
+{
     int64_t b;
     memcpy(&b, &d, 8);
     return b;
 }
 
-static double bits_f64(int64_t b) {
+static double bitsF64(int64_t b)
+{
     double d;
     memcpy(&d, &b, 8);
     return d;
 }
 
-static std::string type_name(Type t) { return t ? t->name : "?"; }
+static std::string typeName(Type t) { return t ? t->name : "?"; }
 
 static int slots(Type t) { return t->slots; }
 
 // Fits in one register.
-static bool is_scalar(Type t) {
+static bool isScalar(Type t)
+{
     return t && (t->kind == K_INT || t->kind == K_BOOL || t->kind == K_ENUM ||
                  t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FLOAT || t->kind == K_FN);
 }
 
 // Kept in memory and copied as a block of slots: structs and arrays.
-static bool is_block(Type t) {
+static bool isBlock(Type t)
+{
     return t && (t->kind == K_STRUCT || t->kind == K_ARRAY);
 }
 
-static Type ptr_to(Type t) {
-    if (!t->ptr) {
+static Type ptrTo(Type t)
+{
+    if (!t->ptr)
+    {
         t->ptr = new TypeInfo(K_PTR, "^" + t->name, 1);
         t->ptr->elem = t;
     }
@@ -535,8 +620,10 @@ static Type ptr_to(Type t) {
 }
 
 // A list is one slot: a pointer to its header {data, length, capacity}.
-static Type list_of(Type t) {
-    if (!t->list) {
+static Type listOf(Type t)
+{
+    if (!t->list)
+    {
         t->list = new TypeInfo(K_LIST, "[]" + t->name, 1);
         t->list->elem = t;
     }
@@ -545,9 +632,11 @@ static Type list_of(Type t) {
 
 // An array is its elements, one after another. The element type's size
 // must be known (structs laid out) before this is called.
-static Type array_of(Type t, int64_t n) {
+static Type arrayOf(Type t, int64_t n)
+{
     Type& a = t->arrays[n];
-    if (!a) {
+    if (!a)
+    {
         a = new TypeInfo(K_ARRAY, "[" + std::to_string(n) + "]" + t->name,
                          (int)(n * t->slots));
         a->elem = t;
@@ -559,15 +648,18 @@ static Type array_of(Type t, int64_t n) {
 // C types, for extern functions and extern structs. In Smolder code a
 // C integer is an int, a C float or double is an f64, and a C bool is
 // a bool; values are changed on the way in and out.
-enum CKind {
+enum CKind
+{
     CK_NONE,  // a Smolder value (or an extern struct)
     CK_U8, CK_I8, CK_U16, CK_I16, CK_U32, CK_I32, CK_I64, CK_U64,
     CK_F32, CK_F64, CK_BOOL,
     CK_STR    // const char*: a str, made 0-terminated on the way in
 };
 
-static int c_size(int ck) {
-    switch (ck) {
+static int cSize(int ck)
+{
+    switch (ck)
+    {
     case CK_U8: case CK_I8: case CK_BOOL: return 1;
     case CK_U16: case CK_I16: return 2;
     case CK_U32: case CK_I32: case CK_F32: return 4;
@@ -575,7 +667,7 @@ static int c_size(int ck) {
     }
 }
 
-static bool c_float(int ck) { return ck == CK_F32 || ck == CK_F64; }
+static bool cFloat(int ck) { return ck == CK_F32 || ck == CK_F64; }
 
 // ---------------------------------------------------------------
 // Syntax tree
@@ -584,7 +676,8 @@ static bool c_float(int ck) { return ck == CK_F32 || ck == CK_F64; }
 // A type as written in the source, resolved by the checker.
 struct Expr;
 
-struct TypeExpr {
+struct TypeExpr
+{
     std::string name;
     std::string qual;            // math.Vec2: "math"
     Pos pos;
@@ -602,15 +695,16 @@ struct TypeExpr {
 
 struct Stmt;
 
-struct Var {
+struct Var
+{
     std::string name;
     Pos pos;
     TypeExpr* texpr = nullptr;  // parameters: the written type
     Type type = TY_NONE;
     bool mut = true;   // false for loop variables
-    bool is_const = false;  // const x = ... inside a function: cannot be set again
+    bool isConst = false;  // const x = ... inside a function: cannot be set again
     bool packed = false;    // a for loop's item of a 1-byte list (see packed())
-    bool addr_taken = false;  // &x is used, so x must stay in memory
+    bool addrTaken = false;  // &x is used, so x must stay in memory
     bool ref = false;  // holds the address of the value (for x in list)
     bool sure = false; // a pointer that is never nil (a method's self)
     int reg = -1;      // the CPU register it lives in, or -1 for memory
@@ -627,7 +721,8 @@ struct Var {
 
 struct Expr;
 
-struct Const {
+struct Const
+{
     std::string name;
     Pos pos;
     Expr* init = nullptr;
@@ -637,7 +732,8 @@ struct Const {
     std::string text;   // str value
 };
 
-struct Field {
+struct Field
+{
     std::string name;
     Pos pos;
     TypeExpr* texpr = nullptr;
@@ -645,59 +741,65 @@ struct Field {
     Type type = TY_NONE;
     int off = 0;             // byte offset in the struct
     int ck = CK_NONE;        // extern struct: the field's C type
-    bool has_def = false;    // the default, worked out while compiling
+    bool hasDef = false;    // the default, worked out while compiling
     int64_t num = 0;
     std::string text;
 };
 
-struct StructDecl {
+struct StructDecl
+{
     std::string name;
     Pos pos;
     std::vector<Field*> fields;
     Type type = TY_NONE;
     int state = 0;  // layout: 0 not done, 1 working on it, 2 done
-    bool c_layout = false;  // extern struct: laid out like C
-    int c_bytes = 0;        // its size and alignment in C
-    int c_align = 1;
+    bool cLayout = false;  // extern struct: laid out like C
+    int cBytes = 0;        // its size and alignment in C
+    int cAlign = 1;
     bool tuple = false;     // several values, like (int, str): fields "0", "1", ...
     bool map = false;       // map[K]V: lists of keys, values and hash slots
     EnumDecl* tagged = nullptr;  // an enum with values (see EnumDecl)
 };
 
-static bool is_tagged(Type t) {
+static bool isTagged(Type t)
+{
     return t && t->kind == K_STRUCT && t->st->tagged;
 }
 
-static bool is_tuple(Type t) {
+static bool isTuple(Type t)
+{
     return t && t->kind == K_STRUCT && t->st->tuple;
 }
 
 // A map is a struct of three lists, so copies share the same entries,
 // like lists do: (keys) []K, (vals) []V, and (slots) []int, the hash
 // table (each slot holds an entry's index + 1, or 0 if empty).
-static bool is_map(Type t) {
+static bool isMap(Type t)
+{
     return t && t->kind == K_STRUCT && t->st->map;
 }
 
 enum { MAP_KEYS, MAP_VALS, MAP_SLOTS };
 
-struct EnumDecl {
+struct EnumDecl
+{
     std::string name;
     Pos pos;
     std::vector<std::string> items;
-    std::vector<Pos> item_pos;
+    std::vector<Pos> itemPos;
     Type type = TY_NONE;
     // Members with values, like Circle(radius: f64). Then the enum is a
     // struct: a (tag) of the plain enum type, then each member's values,
     // all starting at the same place (only one member's are used).
-    bool has_data = false;
+    bool hasData = false;
     std::vector<std::vector<Field*>> data;  // per member; names like "Circle.radius"
     Type tagged = TY_NONE;                  // that struct type
 };
 
-static bool is_tagged(Type t);
+static bool isTagged(Type t);
 
-enum ExprKind {
+enum ExprKind
+{
     E_INT, E_FLOAT, E_BOOL, E_STR, E_INTERP, E_NAME, E_CALL, E_UNARY, E_BINARY,
     E_FIELD,      // a.b
     E_DOTNAME,    // .Name, an enum member whose enum comes from context
@@ -716,7 +818,8 @@ enum ExprKind {
     E_ADDR        // &x: the address of a variable, field or list item
 };
 
-struct Expr {
+struct Expr
+{
     ExprKind kind;
     Pos pos;
     Tok op = T_EOF;           // E_UNARY, E_BINARY
@@ -726,7 +829,7 @@ struct Expr {
     Expr* rhs = nullptr;      // E_BINARY right side, E_INDEX index
     std::vector<Expr*> args;  // call arguments, string parts, field values
     std::vector<std::string> names;  // E_STRUCTLIT field names
-    std::vector<Pos> name_pos;
+    std::vector<Pos> namePos;
     std::string qual;         // E_STRUCTLIT math.Vec2{...}: "math"
     std::vector<std::vector<Expr*>> pats;  // E_MATCH: each arm's patterns (none: else)
     int scope = -1;           // E_NAME math.x: look x up in this file
@@ -739,22 +842,24 @@ struct Expr {
     std::vector<Field*> fields;    // E_STRUCTLIT, matching args
     Fn* fn = nullptr;              // E_CALL: the function called
     Expr* self = nullptr;          // E_CALL of a method: the value before '.'
-    int self_mode = 0;             // bit 1: pass a pointer, bit 2: self is a pointer
-    int list_op = 0;               // E_CALL of a list method (LOP_...)
+    int selfMode = 0;             // bit 1: pass a pointer, bit 2: self is a pointer
+    int listOp = 0;               // E_CALL of a list method (LOP_...)
 };
 
 // List methods: list.add(x) and so on.
 enum { LOP_NONE, LOP_ADD, LOP_INSERT, LOP_REMOVE, LOP_POP, LOP_CLEAR, LOP_SLICE,
        LOP_MAPDEL, LOP_MAPCLEAR };
 
-enum StmtKind {
+enum StmtKind
+{
     S_EXPR, S_VAR, S_ASSIGN, S_IF, S_WHILE, S_FOR, S_MATCH,
     S_RETURN, S_BREAK, S_CONTINUE, S_DEFER
 };
 
 struct Stmt;
 
-struct Arm {
+struct Arm
+{
     Pos pos;
     bool other = false;            // the 'else' arm
     std::vector<Expr*> pats;
@@ -763,7 +868,8 @@ struct Arm {
     std::vector<Stmt*> body;
 };
 
-struct Stmt {
+struct Stmt
+{
     StmtKind kind;
     Pos pos;
     Expr* e = nullptr;          // value, condition, subject, or range start
@@ -781,14 +887,15 @@ struct Stmt {
     std::vector<Arm> arms;      // S_MATCH
 };
 
-struct Fn {
+struct Fn
+{
     std::string name;            // "heal", or "Player.heal" for a method
-    std::string owner_name;      // "Player" for a method
+    std::string ownerName;      // "Player" for a method
     Pos pos;
     std::vector<Var*> params;
-    TypeExpr* ret_expr = nullptr;
+    TypeExpr* retExpr = nullptr;
     Type owner = TY_NONE;
-    Type ret_written = TY_NONE;  // from '-> T', if written
+    Type retWritten = TY_NONE;  // from '-> T', if written
     Type ret = TY_NONE;          // set by the checker
     std::vector<Stmt*> body;
     int state = 0;   // checker: 0 not done, 1 working on it, 2 done
@@ -810,18 +917,20 @@ struct Fn {
     // extern "dll" fn: a function in a DLL, called the Windows way.
     bool ext = false;
     std::string dll, sym;
-    int ret_ck = CK_NONE;
+    int retCk = CK_NONE;
 };
 
 // name :: import "path"
-struct ImportDecl {
+struct ImportDecl
+{
     std::string alias;
     std::string path;
     Pos pos;
     int target = -1;  // the file it names
 };
 
-struct Module {
+struct Module
+{
     std::vector<ImportDecl> imports;
     std::vector<Fn*> fns;
     std::vector<Const*> consts;
@@ -834,82 +943,95 @@ struct Module {
 // Parser
 // ---------------------------------------------------------------
 
-struct Parser {
+struct Parser
+{
     std::vector<Token>& t;
     size_t i = 0;
-    bool no_lit = false;  // in an if/while/for/match head: '{' starts the block
+    bool noLit = false;  // in an if/while/for/match head: '{' starts the block
 
     Parser(std::vector<Token>& toks) : t(toks) {}
 
     Token& cur() { return t[i]; }
     bool at(Tok k) { return t[i].kind == k; }
 
-    Token& take() {
+    Token& take()
+    {
         Token& x = t[i];
         if (x.kind != T_EOF) i++;
         return x;
     }
 
-    bool accept(Tok k) {
+    bool accept(Tok k)
+    {
         if (!at(k)) return false;
         take();
         return true;
     }
 
-    Token& expect(Tok k, const std::string& what) {
+    Token& expect(Tok k, const std::string& what)
+    {
         if (!at(k)) fail(cur().pos, "expected " + what + ", found " + show(cur()));
         return take();
     }
 
-    void skip_lines() {
+    void skipLines()
+    {
         while (at(T_NEWLINE)) take();
     }
 
     // A statement must end at a new line or just before a '}'.
-    void end_line() {
+    void endLine()
+    {
         if (at(T_RBRACE)) return;
         expect(T_NEWLINE, "end of line");
     }
 
     // Items in { } are split by ',' or new lines.
-    void end_item(const char* what) {
-        if (accept(T_COMMA) || at(T_RBRACE)) {
-            skip_lines();
+    void endItem(const char* what)
+    {
+        if (accept(T_COMMA) || at(T_RBRACE))
+        {
+            skipLines();
             return;
         }
         expect(T_NEWLINE, std::string("',' or a new line between ") + what);
-        skip_lines();
+        skipLines();
     }
 
     // The head of if/while/for/match, where '{' starts the block.
-    Expr* parse_head() {
-        bool old = no_lit;
-        no_lit = true;
-        Expr* e = parse_expr();
-        no_lit = old;
+    Expr* parseHead()
+    {
+        bool old = noLit;
+        noLit = true;
+        Expr* e = parseExpr();
+        noLit = old;
         return e;
     }
 
     // An expression inside ( ) or { }, where struct literals are fine.
-    Expr* parse_inner() {
-        bool old = no_lit;
-        no_lit = false;
-        Expr* e = parse_expr();
-        no_lit = old;
+    Expr* parseInner()
+    {
+        bool old = noLit;
+        noLit = false;
+        Expr* e = parseExpr();
+        noLit = old;
         return e;
     }
 
     // Add the declarations of one file to m. prelude: the file is the
     // built-in library.
     Module* mod = nullptr;       // where functions written inline go
-    bool in_prelude = false;
+    bool inPrelude = false;
 
-    void parse(Module& m, bool prelude) {
+    void parse(Module& m, bool prelude)
+    {
         mod = &m;
-        in_prelude = prelude;
-        skip_lines();
-        while (!at(T_EOF)) {
-            if (at(T_CONST)) {
+        inPrelude = prelude;
+        skipLines();
+        while (!at(T_EOF))
+        {
+            if (at(T_CONST))
+            {
                 // const NAME = value: the same as NAME :: value
                 take();
                 Const* c = new Const;
@@ -917,74 +1039,91 @@ struct Parser {
                 c->name = n.text;
                 c->pos = n.pos;
                 expect(T_ASSIGN, "'=' after the constant's name");
-                c->init = parse_expr();
+                c->init = parseExpr();
                 m.consts.push_back(c);
-                end_line();
-                skip_lines();
+                endLine();
+                skipLines();
                 continue;
             }
             if (at(T_IDENT) && t[i + 1].kind == T_DECL) t[i + 1].kind = T_ASSIGN;  // score := 0 is var score = 0
-            if (at(T_VAR) || at(T_LET) || (at(T_IDENT) && t[i + 1].kind == T_ASSIGN)) {
+            if (at(T_VAR) || at(T_LET) || (at(T_IDENT) && t[i + 1].kind == T_ASSIGN))
+            {
                 Stmt* s = new Stmt;
                 s->pos = cur().pos;
                 if (!at(T_IDENT)) take();
-                parse_var(s);
+                parseVar(s);
                 if (!pending.empty()) fail(s->pos, "global variables are declared one at a time");
                 s->var->global = true;
                 s->var->prelude = prelude;
                 m.globals.push_back(s);
-                end_line();
-                skip_lines();
+                endLine();
+                skipLines();
                 continue;
             }
-            if (at(T_VAR)) {
+            if (at(T_VAR))
+            {
                 Stmt* s = new Stmt;
                 s->pos = take().pos;
-                parse_var(s);
+                parseVar(s);
                 if (!pending.empty()) fail(s->pos, "global variables are declared one at a time");
                 s->var->global = true;
                 s->var->prelude = prelude;
                 m.globals.push_back(s);
-                end_line();
-                skip_lines();
+                endLine();
+                skipLines();
                 continue;
             }
             Token& name = expect(T_IDENT, "a declaration like 'main :: fn() { }'");
             std::string owner;
             std::string full = name.text;
-            if (accept(T_DOT)) {
+            if (accept(T_DOT))
+            {
                 owner = name.text;
                 full += "." + expect(T_IDENT, "a function name after '.'").text;
             }
             expect(T_COLON2, "'::' after '" + full + "'");
 
-            if (at(T_FN)) {
-                Fn* f = parse_fn(name);
+            if (at(T_FN))
+            {
+                Fn* f = parseFn(name);
                 f->name = full;
-                f->owner_name = owner;
+                f->ownerName = owner;
                 f->prelude = prelude;
                 m.fns.push_back(f);
-            } else if (!owner.empty()) {
+            }
+            else if (!owner.empty())
+            {
                 fail(cur().pos, "only functions can be declared on a type");
-            } else if (at(T_STRUCT)) {
-                m.structs.push_back(parse_struct(name));
-            } else if (at(T_ENUM)) {
-                m.enums.push_back(parse_enum(name));
-            } else if (at(T_IMPORT)) {
+            }
+            else if (at(T_STRUCT))
+            {
+                m.structs.push_back(parseStruct(name));
+            }
+            else if (at(T_ENUM))
+            {
+                m.enums.push_back(parseEnum(name));
+            }
+            else if (at(T_IMPORT))
+            {
                 take();
                 ImportDecl im;
                 im.alias = name.text;
                 im.pos = name.pos;
                 im.path = expect(T_STR, "a file name in quotes, like import \"math\"").text;
                 m.imports.push_back(im);
-            } else if (at(T_EXTERN)) {
+            }
+            else if (at(T_EXTERN))
+            {
                 take();
-                if (at(T_STRUCT)) {
+                if (at(T_STRUCT))
+                {
                     // name :: extern struct { ... }: laid out like C
-                    StructDecl* sd = parse_struct(name);
-                    sd->c_layout = true;
+                    StructDecl* sd = parseStruct(name);
+                    sd->cLayout = true;
                     m.structs.push_back(sd);
-                } else {
+                }
+                else
+                {
                     // name :: extern "file.dll" ["Symbol"] fn(...) -> T
                     Fn* f = new Fn;
                     f->ext = true;
@@ -992,103 +1131,121 @@ struct Parser {
                     f->sym = name.text;
                     if (at(T_STR)) f->sym = take().text;
                     if (!at(T_FN)) fail(cur().pos, "expected 'fn' or 'struct' after extern");
-                    parse_sig(f);
+                    parseSig(f);
                     f->pos = name.pos;
                     f->name = name.text;
                     f->prelude = prelude;
                     m.fns.push_back(f);
                 }
-            } else {
+            }
+            else
+            {
                 Const* c = new Const;
                 c->name = name.text;
                 c->pos = name.pos;
-                c->init = parse_expr();
+                c->init = parseExpr();
                 m.consts.push_back(c);
             }
-            end_line();
-            skip_lines();
+            endLine();
+            skipLines();
         }
     }
 
-    TypeExpr* parse_type() {
+    TypeExpr* parseType()
+    {
         TypeExpr* te = new TypeExpr;
         te->pos = cur().pos;
-        if (accept(T_FN)) {
+        if (accept(T_FN))
+        {
             // fn(int, str) -> bool
             te->fn = true;
             expect(T_LPAREN, "'(' after fn");
-            while (!at(T_RPAREN)) {
-                te->params.push_back(parse_type());
+            while (!at(T_RPAREN))
+            {
+                te->params.push_back(parseType());
                 if (!accept(T_COMMA)) break;
             }
             expect(T_RPAREN, "')'");
-            if (accept(T_ARROW)) te->ret = parse_type();
+            if (accept(T_ARROW)) te->ret = parseType();
             return te;
         }
-        if (accept(T_LBRACK)) {
-            if (accept(T_RBRACK)) {
+        if (accept(T_LBRACK))
+        {
+            if (accept(T_RBRACK))
+            {
                 te->list = true;
-            } else {
-                te->count = parse_inner();
+            }
+            else
+            {
+                te->count = parseInner();
                 expect(T_RBRACK, "']' after the array size");
             }
-            te->elem = parse_type();
+            te->elem = parseType();
             return te;
         }
-        if (at(T_IDENT) && cur().text == "map" && t[i + 1].kind == T_LBRACK) {
+        if (at(T_IDENT) && cur().text == "map" && t[i + 1].kind == T_LBRACK)
+        {
             // map[K]V
             take();
             take();
-            te->key = parse_type();
+            te->key = parseType();
             expect(T_RBRACK, "']' after the key type");
-            te->elem = parse_type();
+            te->elem = parseType();
             return te;
         }
         te->ptr = accept(T_CARET);
         te->name = expect(T_IDENT, "a type").text;
-        if (accept(T_DOT)) {
+        if (accept(T_DOT))
+        {
             te->qual = te->name;
             te->name = expect(T_IDENT, "a type name after '" + te->qual + ".'").text;
         }
         return te;
     }
 
-    Fn* parse_fn(Token& name) {
+    Fn* parseFn(Token& name)
+    {
         Fn* f = new Fn;
         f->pos = name.pos;
-        parse_sig(f);
-        f->body = parse_block();
+        parseSig(f);
+        f->body = parseBlock();
         return f;
     }
 
     // Mark the uses of the type names in fn<T, U> in a parameter's type.
-    static void type_params(TypeExpr* te, const std::vector<std::string>& names) {
+    static void typeParams(TypeExpr* te, const std::vector<std::string>& names)
+    {
         if (!te) return;
         if (te->qual.empty() && std::find(names.begin(), names.end(), te->name) != names.end())
             te->generic = true;
-        type_params(te->elem, names);
-        type_params(te->key, names);
-        type_params(te->ret, names);
-        for (TypeExpr* x : te->params) type_params(x, names);
+        typeParams(te->elem, names);
+        typeParams(te->key, names);
+        typeParams(te->ret, names);
+        for (TypeExpr* x : te->params) typeParams(x, names);
     }
 
     // fn<T>(a: T, ...) -> R
-    void parse_sig(Fn* f) {
+    void parseSig(Fn* f)
+    {
         expect(T_FN, "'fn'");
-        if (accept(T_LT)) {
+        if (accept(T_LT))
+        {
             // fn<T, U>: works for any types T and U
-            do {
+            do
+            {
                 Token& n = expect(T_IDENT, "a type name, like T");
-                if (num_type(n.text) || n.text == "str" || n.text == "bool")
+                if (numType(n.text) || n.text == "str" || n.text == "bool")
                     fail(n.pos, "'" + n.text + "' is already a type; use a new name, like T");
                 f->tparams.push_back(n.text);
             } while (accept(T_COMMA));
             expect(T_GT, "'>' after the type names");
         }
         expect(T_LPAREN, "'('");
-        while (!at(T_RPAREN)) {
+        while (!at(T_RPAREN))
+        {
             Token& pn = expect(T_IDENT, "a parameter name");
-            if (!at(T_COLON)) {
+            if (!at(T_COLON))
+            {
                 fail(cur().pos, "parameter '" + pn.text + "' needs a type, like '" +
                                 pn.text + ": int'");
             }
@@ -1096,161 +1253,183 @@ struct Parser {
             Var* v = new Var;
             v->name = pn.text;
             v->pos = pn.pos;
-            v->texpr = parse_type();
-            type_params(v->texpr, f->tparams);
+            v->texpr = parseType();
+            typeParams(v->texpr, f->tparams);
             f->params.push_back(v);
             if (!accept(T_COMMA)) break;
         }
         expect(T_RPAREN, "')'");
-        if (accept(T_ARROW)) {
-            if (at(T_LPAREN)) {
+        if (accept(T_ARROW))
+        {
+            if (at(T_LPAREN))
+            {
                 // -> (int, str): several values
                 TypeExpr* te = new TypeExpr;
                 te->pos = take().pos;
-                do {
-                    te->tuple.push_back(parse_type());
+                do
+                {
+                    te->tuple.push_back(parseType());
                 } while (accept(T_COMMA));
                 expect(T_RPAREN, "')' after the return types");
                 if (te->tuple.size() < 2) fail(te->pos, "write one return type without ( )");
-                f->ret_expr = te;
-            } else {
-                f->ret_expr = parse_type();
+                f->retExpr = te;
+            }
+            else
+            {
+                f->retExpr = parseType();
             }
         }
     }
 
-    StructDecl* parse_struct(Token& name) {
+    StructDecl* parseStruct(Token& name)
+    {
         StructDecl* s = new StructDecl;
         s->name = name.text;
         s->pos = name.pos;
         take();  // struct
         expect(T_LBRACE, "'{' after 'struct'");
-        skip_lines();
-        while (!at(T_RBRACE)) {
+        skipLines();
+        while (!at(T_RBRACE))
+        {
             Token& n = expect(T_IDENT, "a field name");
             Field* f = new Field;
             f->name = n.text;
             f->pos = n.pos;
-            if (accept(T_COLON)) f->texpr = parse_type();
-            if (accept(T_ASSIGN)) f->init = parse_inner();
-            if (!f->texpr && !f->init) {
+            if (accept(T_COLON)) f->texpr = parseType();
+            if (accept(T_ASSIGN)) f->init = parseInner();
+            if (!f->texpr && !f->init)
+            {
                 fail(n.pos, "field '" + n.text + "' needs a type or a default, like '" +
                             n.text + " = 0'");
             }
             s->fields.push_back(f);
-            end_item("fields");
+            endItem("fields");
         }
         take();
         return s;
     }
 
-    EnumDecl* parse_enum(Token& name) {
+    EnumDecl* parseEnum(Token& name)
+    {
         EnumDecl* en = new EnumDecl;
         en->name = name.text;
         en->pos = name.pos;
         take();  // enum
         expect(T_LBRACE, "'{' after 'enum'");
-        skip_lines();
-        while (!at(T_RBRACE)) {
+        skipLines();
+        while (!at(T_RBRACE))
+        {
             Token& n = expect(T_IDENT, "an enum member name");
             if (at(T_ASSIGN)) fail(cur().pos, "enum members with set values are not supported yet");
             en->items.push_back(n.text);
-            en->item_pos.push_back(n.pos);
+            en->itemPos.push_back(n.pos);
             // Circle(radius: f64): a member that carries values
             std::vector<Field*> data;
-            if (accept(T_LPAREN)) {
-                while (!at(T_RPAREN)) {
+            if (accept(T_LPAREN))
+            {
+                while (!at(T_RPAREN))
+                {
                     Field* f = new Field;
                     Token& fn = expect(T_IDENT, "a name for the value, like radius: f64");
                     f->name = n.text + "." + fn.text;
                     f->pos = fn.pos;
                     expect(T_COLON, "':' and a type after '" + fn.text + "'");
-                    f->texpr = parse_type();
+                    f->texpr = parseType();
                     data.push_back(f);
                     if (!accept(T_COMMA)) break;
                 }
                 expect(T_RPAREN, "')'");
-                en->has_data = true;
+                en->hasData = true;
             }
             en->data.push_back(data);
-            end_item("enum members");
+            endItem("enum members");
         }
         take();
         return en;
     }
 
-    std::vector<Stmt*> parse_block() {
+    std::vector<Stmt*> parseBlock()
+    {
         std::vector<Stmt*> list;
         Pos open = expect(T_LBRACE, "'{'").pos;
-        skip_lines();
-        while (!at(T_RBRACE)) {
+        skipLines();
+        while (!at(T_RBRACE))
+        {
             if (at(T_EOF)) fail(open, "this '{' is never closed");
-            add_stmt(list);
-            end_line();
-            skip_lines();
+            addStmt(list);
+            endLine();
+            skipLines();
         }
         take();
         return list;
     }
 
-    Stmt* parse_stmt() {
+    Stmt* parseStmt()
+    {
         Stmt* s = new Stmt;
         s->pos = cur().pos;
 
         // outer: for ... { }  names a loop for 'break outer'.
         if (at(T_IDENT) && t[i + 1].kind == T_COLON &&
-            (t[i + 2].kind == T_FOR || t[i + 2].kind == T_WHILE)) {
+            (t[i + 2].kind == T_FOR || t[i + 2].kind == T_WHILE))
+        {
             std::string label = take().text;
             take();
-            Stmt* loop = parse_stmt();
+            Stmt* loop = parseStmt();
             loop->label = label;
             return loop;
         }
 
         // x := 1 and a, b := f() are var x = 1 and var a, b = f().
-        if (decl_ahead()) {
+        if (declAhead())
+        {
             size_t j = i;
             while (t[j].kind != T_DECL) j++;
             t[j].kind = T_ASSIGN;
-            parse_var(s);
+            parseVar(s);
             return s;
         }
 
-        switch (cur().kind) {
+        switch (cur().kind)
+        {
         case T_VAR:
         case T_LET:
             take();
-            parse_var(s);
+            parseVar(s);
             return s;
-        case T_CONST: {
+        case T_CONST:
+        {
             // Inside a function: a variable that cannot be set again.
             take();
-            parse_var(s);
+            parseVar(s);
             if (!s->e) fail(s->pos, "a const needs a value, like 'const max = 10'");
-            if (s->unpack) {
-                for (Stmt* p : pending) p->var->is_const = true;
-            } else {
-                s->var->is_const = true;
+            if (s->unpack)
+            {
+                for (Stmt* p : pending) p->var->isConst = true;
+            }
+            else
+            {
+                s->var->isConst = true;
             }
             return s;
         }
         case T_IF:
             take();
-            parse_if(s);
+            parseIf(s);
             return s;
         case T_WHILE:
             take();
             s->kind = S_WHILE;
-            s->e = parse_head();
-            s->body = parse_block();
+            s->e = parseHead();
+            s->body = parseBlock();
             return s;
         case T_FOR:
             take();
-            parse_for(s);
+            parseFor(s);
             return s;
         case T_MATCH:
             take();
-            parse_match(s);
+            parseMatch(s);
             return s;
         case T_BREAK:
             take();
@@ -1265,46 +1444,50 @@ struct Parser {
         case T_RETURN:
             take();
             s->kind = S_RETURN;
-            if (!at(T_NEWLINE) && !at(T_RBRACE)) s->e = parse_values();
+            if (!at(T_NEWLINE) && !at(T_RBRACE)) s->e = parseValues();
             return s;
-        case T_DEFER: {
+        case T_DEFER:
+        {
             take();
             s->kind = S_DEFER;
-            if (at(T_LBRACE)) s->body = parse_block();
-            else add_stmt(s->body);
+            if (at(T_LBRACE)) s->body = parseBlock();
+            else addStmt(s->body);
             return s;
         }
         default:
             break;
         }
 
-        Expr* e = parse_expr();
-        if (at(T_COMMA)) {
+        Expr* e = parseExpr();
+        if (at(T_COMMA))
+        {
             // a, b = b, a or x, y = f(): set several at once.
             std::vector<Expr*> targets = {e};
-            while (accept(T_COMMA)) targets.push_back(parse_expr());
+            while (accept(T_COMMA)) targets.push_back(parseExpr());
             if (!at(T_ASSIGN))
                 fail(cur().pos, "expected '=' after the names; to give several values, write 'return a, b'");
             take();
-            Expr* v = parse_values();
-            Var* tmp = unpack_into(s, v, targets.size());
-            for (size_t k = 0; k < targets.size(); k++) {
+            Expr* v = parseValues();
+            Var* tmp = unpackInto(s, v, targets.size());
+            for (size_t k = 0; k < targets.size(); k++)
+            {
                 Expr* x = targets[k];
                 if (x->kind == E_NAME && x->text == "_") continue;
                 Stmt* a = new Stmt;
                 a->kind = S_ASSIGN;
                 a->pos = x->pos;
                 a->e2 = x;
-                a->e = value_of(tmp, k, x->pos);
+                a->e = valueOf(tmp, k, x->pos);
                 pending.push_back(a);
             }
             return s;
         }
         Tok op = cur().kind;
-        Tok bop = assign_op(op);
-        if (op == T_ASSIGN || bop != T_EOF) {
+        Tok bop = assignOp(op);
+        if (op == T_ASSIGN || bop != T_EOF)
+        {
             Pos opos = take().pos;
-            Expr* v = parse_expr();
+            Expr* v = parseExpr();
             // x += v becomes x = x + v
             if (op != T_ASSIGN) v = binary(bop, e, v, opos);
             s->kind = S_ASSIGN;
@@ -1317,18 +1500,21 @@ struct Parser {
         return s;
     }
 
-    void parse_var(Stmt* s) {
+    void parseVar(Stmt* s)
+    {
         Token& n = expect(T_IDENT, "a variable name");
-        if (at(T_COMMA)) {
+        if (at(T_COMMA))
+        {
             // var a, b = f(): one variable for each value.
             std::vector<Token> names = {n};
             while (accept(T_COMMA)) names.push_back(expect(T_IDENT, "a variable name"));
             if (at(T_COLON))
                 fail(cur().pos, "types cannot be written here; they come from the values");
             expect(T_ASSIGN, "'=' and the values");
-            Expr* v = parse_values();
-            Var* tmp = unpack_into(s, v, names.size());
-            for (size_t k = 0; k < names.size(); k++) {
+            Expr* v = parseValues();
+            Var* tmp = unpackInto(s, v, names.size());
+            for (size_t k = 0; k < names.size(); k++)
+            {
                 if (names[k].text == "_") continue;
                 Stmt* d = new Stmt;
                 d->kind = S_VAR;
@@ -1336,7 +1522,7 @@ struct Parser {
                 d->var = new Var;
                 d->var->name = names[k].text;
                 d->var->pos = names[k].pos;
-                d->e = value_of(tmp, k, names[k].pos);
+                d->e = valueOf(tmp, k, names[k].pos);
                 pending.push_back(d);
             }
             return;
@@ -1345,12 +1531,13 @@ struct Parser {
         s->var = new Var;
         s->var->name = n.text;
         s->var->pos = n.pos;
-        if (accept(T_COLON)) s->texpr = parse_type();
-        if (accept(T_ASSIGN)) s->e = parse_values();
+        if (accept(T_COLON)) s->texpr = parseType();
+        if (accept(T_ASSIGN)) s->e = parseValues();
     }
 
     // Is this 'name :=' or 'a, b :='?
-    bool decl_ahead() {
+    bool declAhead()
+    {
         size_t j = i;
         if (t[j].kind != T_IDENT) return false;
         j++;
@@ -1358,33 +1545,36 @@ struct Parser {
         return t[j].kind == T_DECL;
     }
 
-    // Statements made by parse_stmt beyond the one it returns.
+    // Statements made by parseStmt beyond the one it returns.
     std::vector<Stmt*> pending;
-    int tmp_count = 0;
+    int tmpCount = 0;
 
-    void add_stmt(std::vector<Stmt*>& list) {
-        list.push_back(parse_stmt());
+    void addStmt(std::vector<Stmt*>& list)
+    {
+        list.push_back(parseStmt());
         for (Stmt* p : pending) list.push_back(p);
         pending.clear();
     }
 
     // a, b, c: one value, or several (for return and var a, b = ...).
-    Expr* parse_values() {
-        Expr* e = parse_expr();
+    Expr* parseValues()
+    {
+        Expr* e = parseExpr();
         if (!at(T_COMMA)) return e;
         Expr* t = new Expr;
         t->kind = E_TUPLE;
         t->pos = e->pos;
         t->args.push_back(e);
-        while (accept(T_COMMA)) t->args.push_back(parse_expr());
+        while (accept(T_COMMA)) t->args.push_back(parseExpr());
         return t;
     }
 
     // Make s a hidden variable holding the n values of v.
-    Var* unpack_into(Stmt* s, Expr* v, size_t n) {
+    Var* unpackInto(Stmt* s, Expr* v, size_t n)
+    {
         s->kind = S_VAR;
         s->var = new Var;
-        s->var->name = "(values " + std::to_string(++tmp_count) + ")";  // cannot be typed
+        s->var->name = "(values " + std::to_string(++tmpCount) + ")";  // cannot be typed
         s->var->pos = s->pos;
         s->e = v;
         s->unpack = (int)n;
@@ -1392,7 +1582,8 @@ struct Parser {
     }
 
     // Value number k of the hidden variable.
-    static Expr* value_of(Var* tmp, size_t k, Pos p) {
+    static Expr* valueOf(Var* tmp, size_t k, Pos p)
+    {
         Expr* name = new Expr;
         name->kind = E_NAME;
         name->pos = p;
@@ -1405,10 +1596,11 @@ struct Parser {
         return f;
     }
 
-    void parse_if(Stmt* s) {
+    void parseIf(Stmt* s)
+    {
         s->kind = S_IF;
-        s->e = parse_head();
-        s->body = parse_block();
+        s->e = parseHead();
+        s->body = parseBlock();
 
         // 'else' may be on the same line as '}' or the next one, but
         // 'else =>' starts the next arm of a match.
@@ -1417,40 +1609,48 @@ struct Parser {
         if (t[j].kind != T_ELSE || t[j + 1].kind == T_FAT_ARROW) return;
         i = j;
         take();
-        if (at(T_IF)) {
+        if (at(T_IF))
+        {
             Stmt* in = new Stmt;
             in->pos = take().pos;
-            parse_if(in);
+            parseIf(in);
             s->els.push_back(in);
-        } else {
-            s->els = parse_block();
+        }
+        else
+        {
+            s->els = parseBlock();
         }
     }
 
     // for i in 0..10, for x in list, for x, i in list
-    void parse_for(Stmt* s) {
+    void parseFor(Stmt* s)
+    {
         Token& n = expect(T_IDENT, "a loop variable name");
         s->kind = S_FOR;
         s->var = new Var;
         s->var->name = n.text;
         s->var->pos = n.pos;
-        if (accept(T_COMMA)) {
+        if (accept(T_COMMA))
+        {
             Token& n2 = expect(T_IDENT, "a name for the index");
             s->var2 = new Var;
             s->var2->name = n2.text;
             s->var2->pos = n2.pos;
         }
         expect(T_IN, "'in'");
-        s->e = parse_head();
-        if (accept(T_DOTDOTEQ)) {
+        s->e = parseHead();
+        if (accept(T_DOTDOTEQ))
+        {
             s->incl = true;
-        } else if (!accept(T_DOTDOT)) {
+        }
+        else if (!accept(T_DOTDOT))
+        {
             s->each = true;
         }
         if (s->var2 && !s->each)
             fail(s->var2->pos, "a range loop has no separate index; use 'for i in a..b'");
-        if (!s->each) s->e2 = parse_head();
-        s->body = parse_block();
+        if (!s->each) s->e2 = parseHead();
+        s->body = parseBlock();
     }
 
     // match x {
@@ -1458,35 +1658,43 @@ struct Parser {
     //     .C => { a block }
     //     else => ...
     // }
-    void parse_match(Stmt* s) {
+    void parseMatch(Stmt* s)
+    {
         s->kind = S_MATCH;
-        s->e = parse_head();
+        s->e = parseHead();
         expect(T_LBRACE, "'{' after the match value");
-        skip_lines();
-        while (!at(T_RBRACE)) {
+        skipLines();
+        while (!at(T_RBRACE))
+        {
             if (at(T_EOF)) fail(s->pos, "this match is never closed with '}'");
             Arm arm;
             arm.pos = cur().pos;
-            if (accept(T_ELSE)) {
+            if (accept(T_ELSE))
+            {
                 arm.other = true;
-            } else {
-                do {
-                    arm.pats.push_back(parse_expr());
+            }
+            else
+            {
+                do
+                {
+                    arm.pats.push_back(parseExpr());
                 } while (accept(T_COMMA));
             }
             expect(T_FAT_ARROW, "'=>'");
-            if (at(T_LBRACE)) arm.body = parse_block();
-            else add_stmt(arm.body);
+            if (at(T_LBRACE)) arm.body = parseBlock();
+            else addStmt(arm.body);
             s->arms.push_back(arm);
-            end_line();
-            skip_lines();
+            endLine();
+            skipLines();
         }
         take();
     }
 
     // The operator in x op= v, or T_EOF if op is not one of these.
-    static Tok assign_op(Tok op) {
-        switch (op) {
+    static Tok assignOp(Tok op)
+    {
+        switch (op)
+        {
         case T_PLUS_EQ: return T_PLUS;
         case T_MINUS_EQ: return T_MINUS;
         case T_STAR_EQ: return T_STAR;
@@ -1504,8 +1712,10 @@ struct Parser {
     // Binding strength of binary operators; 0 means not one. Like Go,
     // & and the shifts bind like *, and | and ~ like +, so
     // 'flags & MASK == 0' means '(flags & MASK) == 0'.
-    static int prec(Tok k) {
-        switch (k) {
+    static int prec(Tok k)
+    {
+        switch (k)
+        {
         case T_OR: return 1;
         case T_AND: return 2;
         case T_EQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: return 3;
@@ -1515,7 +1725,8 @@ struct Parser {
         }
     }
 
-    static Expr* binary(Tok op, Expr* l, Expr* r, Pos p) {
+    static Expr* binary(Tok op, Expr* l, Expr* r, Pos p)
+    {
         Expr* e = new Expr;
         e->kind = E_BINARY;
         e->pos = p;
@@ -1525,13 +1736,15 @@ struct Parser {
         return e;
     }
 
-    Expr* parse_expr(int min = 1) {
-        Expr* l = parse_unary();
-        while (prec(cur().kind) >= min) {
+    Expr* parseExpr(int min = 1)
+    {
+        Expr* l = parseUnary();
+        while (prec(cur().kind) >= min)
+        {
             Tok op = cur().kind;
             int pr = prec(op);
             Pos p = take().pos;
-            Expr* r = parse_expr(pr + 1);
+            Expr* r = parseExpr(pr + 1);
             l = binary(op, l, r, p);
             if (pr == 3 && prec(cur().kind) == 3)
                 fail(cur().pos, "comparisons cannot be chained; join them with &&");
@@ -1539,44 +1752,53 @@ struct Parser {
         return l;
     }
 
-    Expr* parse_unary() {
-        if (at(T_AMP)) {
+    Expr* parseUnary()
+    {
+        if (at(T_AMP))
+        {
             // &x: a pointer to x
             Token& k = take();
             Expr* e = new Expr;
             e->kind = E_ADDR;
             e->pos = k.pos;
-            e->lhs = parse_unary();
+            e->lhs = parseUnary();
             return e;
         }
-        if (at(T_MINUS) || at(T_NOT) || at(T_TILDE)) {
+        if (at(T_MINUS) || at(T_NOT) || at(T_TILDE))
+        {
             Token& k = take();
             Expr* e = new Expr;
             e->kind = E_UNARY;
             e->pos = k.pos;
             e->op = k.kind;
-            e->lhs = parse_unary();
+            e->lhs = parseUnary();
             return e;
         }
-        return parse_postfix();
+        return parsePostfix();
     }
 
-    Expr* parse_postfix() {
-        Expr* e = parse_primary();
-        while (true) {
-            if (at(T_LPAREN)) {
+    Expr* parsePostfix()
+    {
+        Expr* e = parsePrimary();
+        while (true)
+        {
+            if (at(T_LPAREN))
+            {
                 take();
                 Expr* c = new Expr;
                 c->kind = E_CALL;
                 c->pos = e->pos;
                 c->lhs = e;
-                while (!at(T_RPAREN)) {
-                    c->args.push_back(parse_inner());
+                while (!at(T_RPAREN))
+                {
+                    c->args.push_back(parseInner());
                     if (!accept(T_COMMA)) break;
                 }
                 expect(T_RPAREN, "')'");
                 e = c;
-            } else if (at(T_DOT)) {
+            }
+            else if (at(T_DOT))
+            {
                 take();
                 Token& n = expect(T_IDENT, "a name after '.'");
                 Expr* f = new Expr;
@@ -1585,63 +1807,74 @@ struct Parser {
                 f->lhs = e;
                 f->text = n.text;
                 e = f;
-            } else if (at(T_LBRACE) && !no_lit &&
-                       (e->kind == E_NAME || (e->kind == E_FIELD && e->lhs->kind == E_NAME))) {
-                e = parse_struct_lit(e);
-            } else if (at(T_CARET)) {
+            } else if (at(T_LBRACE) && !noLit &&
+                       (e->kind == E_NAME || (e->kind == E_FIELD && e->lhs->kind == E_NAME)))
+            {
+                e = parseStructLit(e);
+            }
+            else if (at(T_CARET))
+            {
                 Expr* d = new Expr;
                 d->kind = E_DEREF;
                 d->pos = take().pos;
                 d->lhs = e;
                 e = d;
-            } else if (at(T_LBRACK)) {
+            }
+            else if (at(T_LBRACK))
+            {
                 Pos p = take().pos;
                 Expr* x = new Expr;
                 x->kind = E_INDEX;
                 x->pos = p;
                 x->lhs = e;
-                x->rhs = parse_inner();
+                x->rhs = parseInner();
                 expect(T_RBRACK, "']'");
                 e = x;
-            } else {
+            }
+            else
+            {
                 return e;
             }
         }
     }
 
     // Name{ a = 1, b = 2 }
-    Expr* parse_struct_lit(Expr* name) {
+    Expr* parseStructLit(Expr* name)
+    {
         Expr* e = new Expr;
         e->kind = E_STRUCTLIT;
         e->pos = name->pos;
         e->text = name->text;
         if (name->kind == E_FIELD) e->qual = name->lhs->text;  // math.Vec2{...}
         take();  // {
-        skip_lines();
-        while (!at(T_RBRACE)) {
+        skipLines();
+        while (!at(T_RBRACE))
+        {
             Token& n = expect(T_IDENT, "a field name");
             expect(T_ASSIGN, "'=' after field '" + n.text + "'");
             e->names.push_back(n.text);
-            e->name_pos.push_back(n.pos);
-            e->args.push_back(parse_inner());
-            end_item("fields");
+            e->namePos.push_back(n.pos);
+            e->args.push_back(parseInner());
+            endItem("fields");
         }
         take();
         return e;
     }
 
-    Expr* parse_primary() {
+    Expr* parsePrimary()
+    {
         Token& k = cur();
         Expr* e = new Expr;
         e->pos = k.pos;
-        switch (k.kind) {
+        switch (k.kind)
+        {
         case T_STR:
             take();
-            return string_expr(k);
+            return stringExpr(k);
         case T_INT:
             take();
             e->kind = E_INT;
-            e->num = to_int(k);
+            e->num = toInt(k);
             return e;
         case T_NIL:
             take();
@@ -1658,17 +1891,19 @@ struct Parser {
             e->kind = E_NAME;
             e->text = k.text;
             return e;
-        case T_LBRACK: {
+        case T_LBRACK:
+        {
             // [a, b, c]
             take();
             e->kind = E_LIST;
-            skip_lines();
-            while (!at(T_RBRACK)) {
-                e->args.push_back(parse_inner());
+            skipLines();
+            while (!at(T_RBRACK))
+            {
+                e->args.push_back(parseInner());
                 if (!accept(T_COMMA)) break;
-                skip_lines();
+                skipLines();
             }
-            skip_lines();
+            skipLines();
             expect(T_RBRACK, "']' to end the list");
             return e;
         }
@@ -1677,52 +1912,58 @@ struct Parser {
             e->kind = E_DOTNAME;
             e->text = expect(T_IDENT, "an enum member name after '.'").text;
             return e;
-        case T_LPAREN: {
+        case T_LPAREN:
+        {
             take();
-            Expr* in = parse_inner();
+            Expr* in = parseInner();
             expect(T_RPAREN, "')'");
             return in;
         }
         case T_FLOAT:
             take();
             e->kind = E_FLOAT;
-            e->num = f64_bits(strtod(k.text.c_str(), nullptr));
+            e->num = f64Bits(strtod(k.text.c_str(), nullptr));
             return e;
         case T_IF:
             take();
-            return parse_if_expr(e);
-        case T_MATCH: {
+            return parseIfExpr(e);
+        case T_MATCH:
+        {
             // match x { .A, .B => 1  else => 2 }: one value per arm
             take();
             e->kind = E_MATCH;
-            e->lhs = parse_head();
+            e->lhs = parseHead();
             expect(T_LBRACE, "'{' after the match value");
-            skip_lines();
-            while (!at(T_RBRACE)) {
+            skipLines();
+            while (!at(T_RBRACE))
+            {
                 std::vector<Expr*> ps;
-                if (!accept(T_ELSE)) {
-                    do {
-                        ps.push_back(parse_expr());
+                if (!accept(T_ELSE))
+                {
+                    do
+                    {
+                        ps.push_back(parseExpr());
                     } while (accept(T_COMMA));
                 }
                 expect(T_FAT_ARROW, "'=>'");
                 e->pats.push_back(ps);
-                e->args.push_back(parse_inner());
-                end_item("arms");
+                e->args.push_back(parseInner());
+                endItem("arms");
             }
             take();
             return e;
         }
-        case T_FN: {
+        case T_FN:
+        {
             // fn(x: int) { x * 2 }: a function written inline. It becomes
             // a hidden function of its own, used as a value.
             Fn* f = new Fn;
             f->pos = k.pos;
-            parse_sig(f);
+            parseSig(f);
             if (!f->tparams.empty()) fail(k.pos, "a fn written inline cannot have <T> types");
-            f->body = parse_block();
+            f->body = parseBlock();
             f->name = "fn on line " + std::to_string(k.pos.line) + ":" + std::to_string(k.pos.col);
-            f->prelude = in_prelude;
+            f->prelude = inPrelude;
             f->lambda = true;
             mod->fns.push_back(f);
             e->kind = E_NAME;
@@ -1737,33 +1978,38 @@ struct Parser {
 
     // if c { a } else { b }, used as a value. Each branch is one value;
     // 'else if' chains work, and 'else' is required.
-    Expr* parse_if_expr(Expr* e) {
+    Expr* parseIfExpr(Expr* e)
+    {
         e->kind = E_IF;
-        e->lhs = parse_head();
-        e->rhs = branch_value();
+        e->lhs = parseHead();
+        e->rhs = branchValue();
         size_t j = i;
         while (t[j].kind == T_NEWLINE) j++;
         if (t[j].kind != T_ELSE)
             fail(cur().pos, "an 'if' used as a value needs an 'else' (which value otherwise?)");
         i = j;
         take();
-        if (at(T_IF)) {
+        if (at(T_IF))
+        {
             Expr* in = new Expr;
             in->pos = take().pos;
-            e->args.push_back(parse_if_expr(in));
-        } else {
-            e->args.push_back(branch_value());
+            e->args.push_back(parseIfExpr(in));
+        }
+        else
+        {
+            e->args.push_back(branchValue());
         }
         return e;
     }
 
     // { value } of an if used as a value.
-    Expr* branch_value() {
+    Expr* branchValue()
+    {
         expect(T_LBRACE, "'{'");
-        skip_lines();
+        skipLines();
         if (at(T_RBRACE)) fail(cur().pos, "this branch needs a value");
-        Expr* v = parse_inner();
-        skip_lines();
+        Expr* v = parseInner();
+        skipLines();
         if (!at(T_RBRACE))
             fail(cur().pos, "a branch of an 'if' used as a value holds one value; "
                             "use an if statement for more");
@@ -1771,15 +2017,17 @@ struct Parser {
         return v;
     }
 
-    static int64_t to_int(const Token& k) {
+    static int64_t toInt(const Token& k)
+    {
         const std::string& s = k.text;
         bool bin = s.size() > 2 && s[1] == 'b';
         bool hex = (s.size() > 2 && s[1] == 'x') || bin;  // 0x and 0b: all 64 bits
         u64 base = bin ? 2 : hex ? 16 : 10;
         u64 v = 0;
-        for (size_t j = hex ? 2 : 0; j < s.size(); j++) {
+        for (size_t j = hex ? 2 : 0; j < s.size(); j++)
+        {
             char c = (char)tolower((unsigned char)s[j]);
-            u64 d = is_digit(c) ? (u64)(c - '0') : (u64)(c - 'a' + 10);
+            u64 d = isDigit(c) ? (u64)(c - '0') : (u64)(c - 'a' + 10);
             if (v > (UINT64_MAX - d) / base) fail(k.pos, "number is too big");
             v = v * base + d;
         }
@@ -1789,38 +2037,42 @@ struct Parser {
 
     // A string literal. "{x}" inside it inserts the value of x;
     // {{ and }} are plain braces.
-    static Expr* string_expr(const Token& k) {
+    static Expr* stringExpr(const Token& k)
+    {
         const std::string& s = k.text;
         std::vector<Expr*> parts;
         std::string lit;
 
-        for (size_t j = 0; j < s.size(); j++) {
+        for (size_t j = 0; j < s.size(); j++)
+        {
             char c = s[j];
-            if ((c == '{' || c == '}') && j + 1 < s.size() && s[j + 1] == c) {
+            if ((c == '{' || c == '}') && j + 1 < s.size() && s[j + 1] == c)
+            {
                 lit += c;
                 j++;
                 continue;
             }
             if (c == '}') fail(k.pos, "'}' in a string must be written as }}");
-            if (c != '{') {
+            if (c != '{')
+            {
                 lit += c;
                 continue;
             }
-            size_t close = find_close(s, j);
+            size_t close = findClose(s, j);
             if (close == std::string::npos)
                 fail(k.pos, "'{' in a string is not closed (write {{ for a plain '{')");
-            if (!lit.empty()) parts.push_back(str_lit(lit, k.pos));
+            if (!lit.empty()) parts.push_back(strLit(lit, k.pos));
             lit.clear();
 
             // Column is exact unless an escape like \n comes earlier.
             Pos p = k.pos;
             p.col += 2 + (int)j;
-            parts.push_back(sub_expr(s.substr(j + 1, close - j - 1), p));
+            parts.push_back(subExpr(s.substr(j + 1, close - j - 1), p));
             j = close;
         }
 
-        if (parts.empty()) return str_lit(lit, k.pos);
-        if (!lit.empty()) parts.push_back(str_lit(lit, k.pos));
+        if (parts.empty()) return strLit(lit, k.pos);
+        if (!lit.empty()) parts.push_back(strLit(lit, k.pos));
         Expr* e = new Expr;
         e->kind = E_INTERP;
         e->pos = k.pos;
@@ -1830,13 +2082,16 @@ struct Parser {
 
     // Find the '}' that closes the '{' at s[open], skipping nested
     // braces and strings.
-    static size_t find_close(const std::string& s, size_t open) {
+    static size_t findClose(const std::string& s, size_t open)
+    {
         int depth = 0;
-        for (size_t j = open; j < s.size(); j++) {
+        for (size_t j = open; j < s.size(); j++)
+        {
             char c = s[j];
             if (c == '{') depth++;
             if (c == '}' && --depth == 0) return j;
-            if (c == '"') {
+            if (c == '"')
+            {
                 for (j++; j < s.size() && s[j] != '"'; j++)
                     if (s[j] == '\\') j++;
             }
@@ -1844,7 +2099,8 @@ struct Parser {
         return std::string::npos;
     }
 
-    static Expr* str_lit(const std::string& s, Pos p) {
+    static Expr* strLit(const std::string& s, Pos p)
+    {
         Expr* e = new Expr;
         e->kind = E_STR;
         e->pos = p;
@@ -1853,13 +2109,15 @@ struct Parser {
     }
 
     // Parse the expression inside {} in a string.
-    static Expr* sub_expr(const std::string& src, Pos p) {
+    static Expr* subExpr(const std::string& src, Pos p)
+    {
         Lexer lex(src, p);
         lex.run();
         Parser ps(lex.out);
         if (ps.at(T_NEWLINE) || ps.at(T_EOF)) fail(p, "empty {} in string");
-        Expr* e = ps.parse_expr();
-        if (!ps.at(T_NEWLINE) && !ps.at(T_EOF)) {
+        Expr* e = ps.parseExpr();
+        if (!ps.at(T_NEWLINE) && !ps.at(T_EOF))
+        {
             fail(ps.cur().pos, "expected '}' to end the value in the string, found " +
                                show(ps.cur()));
         }
@@ -1871,20 +2129,24 @@ struct Parser {
 // Type checker
 // ---------------------------------------------------------------
 
-struct Checker {
+struct Checker
+{
     Module& m;
 
     // Names of one kind, for every file. A lookup sees the names of
     // the current file, then those of the built-in library (file 0).
     template <class T>
-    struct Table {
+    struct Table
+    {
         std::map<std::pair<int, std::string>, T> m;
         int* file;
 
-        T get(const std::string& n) const {
+        T get(const std::string& n) const
+        {
             auto it = m.find({*file, n});
             if (it != m.end()) return it->second;
-            if (*file != 0) {
+            if (*file != 0)
+            {
                 it = m.find({0, n});
                 if (it != m.end()) return it->second;
             }
@@ -1903,7 +2165,8 @@ struct Checker {
     std::map<std::pair<int, std::string>, int> imports;  // (file, alias) -> file
 
     // Switch to another file's names until the end of the block.
-    struct InFile {
+    struct InFile
+    {
         int& at;
         int old;
         InFile(int& f, int to) : at(f), old(f) { at = to; }
@@ -1911,23 +2174,25 @@ struct Checker {
     };
 
     // If e names an import (and not a variable), the file it imports.
-    int import_of(Expr* e) {
-        if (e->kind != E_NAME || find_var(e->text)) return -1;
+    int importOf(Expr* e)
+    {
+        if (e->kind != E_NAME || findVar(e->text)) return -1;
         auto it = imports.find({file, e->text});
         return it == imports.end() ? -1 : it->second;
     }
 
     // math._x: names starting with _ stay inside their file.
-    void not_private(const std::string& n, Pos p) {
+    void notPrivate(const std::string& n, Pos p)
+    {
         if (!n.empty() && n[0] == '_') fail(p, "'" + n + "' is private to its file");
     }
 
     // Stands in for a function while global variables' starting values
     // are checked. The functions it calls run before main.
-    Fn init_fn;
-    Fn* main_fn = nullptr;
-    bool writes_f64 = false;  // some f64 may be printed
-    int init_order = 0;  // the global whose starting value is being checked
+    Fn initFn;
+    Fn* mainFn = nullptr;
+    bool writesF64 = false;  // some f64 may be printed
+    int initOrder = 0;  // the global whose starting value is being checked
 
     // State for the function being checked.
     Fn* cur = nullptr;
@@ -1935,37 +2200,43 @@ struct Checker {
     int loops = 0;          // how many loops we are inside
     std::vector<std::pair<Pos, Type>> rets;  // what each return gives
 
-    Checker(Module& mod) : m(mod) {
-        init_fn.name = "(global setup)";
-        init_fn.ret = TY_VOID;
+    Checker(Module& mod) : m(mod)
+    {
+        initFn.name = "(global setup)";
+        initFn.ret = TY_VOID;
     }
 
     // Names starting with _smolder belong to the built-in library and are
     // hidden from programs.
-    static bool is_private(const std::string& n) { return n.rfind("_smolder", 0) == 0; }
-    bool in_prelude() { return cur && cur->prelude; }
-    bool hidden(const std::string& n) { return is_private(n) && !in_prelude(); }
+    static bool isPrivate(const std::string& n) { return n.rfind("_smolder", 0) == 0; }
+    bool inPrelude() { return cur && cur->prelude; }
+    bool hidden(const std::string& n) { return isPrivate(n) && !inPrelude(); }
 
-    void run() {
-        for (ImportDecl& im : m.imports) {
-            top_name(im.alias, im.pos);
+    void run()
+    {
+        for (ImportDecl& im : m.imports)
+        {
+            topName(im.alias, im.pos);
             imports[{im.pos.file, im.alias}] = im.target;
         }
-        for (StructDecl* s : m.structs) {
-            top_name(s->name, s->pos);
+        for (StructDecl* s : m.structs)
+        {
+            topName(s->name, s->pos);
             s->type = new TypeInfo(K_STRUCT, s->name, 0);
             s->type->st = s;
             types.set(s->pos.file, s->name, s->type);
         }
-        for (EnumDecl* en : m.enums) {
-            top_name(en->name, en->pos);
+        for (EnumDecl* en : m.enums)
+        {
+            topName(en->name, en->pos);
             for (size_t k = 0; k < en->items.size(); k++)
                 for (size_t j = 0; j < k; j++)
                     if (en->items[j] == en->items[k])
-                        fail(en->item_pos[k], "'" + en->items[k] + "' is already in this enum");
+                        fail(en->itemPos[k], "'" + en->items[k] + "' is already in this enum");
             en->type = new TypeInfo(K_ENUM, en->name, 1);
             en->type->en = en;
-            if (en->has_data) {
+            if (en->hasData)
+            {
                 // The name stands for the struct; the plain enum is its tag.
                 StructDecl* s = new StructDecl;
                 s->name = en->name;
@@ -1985,19 +2256,22 @@ struct Checker {
             }
             types.set(en->pos.file, en->name, en->type);
         }
-        for (Const* c : m.consts) {
-            top_name(c->name, c->pos);
+        for (Const* c : m.consts)
+        {
+            topName(c->name, c->pos);
             consts.set(c->pos.file, c->name, c);
         }
-        for (Fn* f : m.fns) {
-            if (!f->owner_name.empty()) continue;
-            top_name(f->name, f->pos);
+        for (Fn* f : m.fns)
+        {
+            if (!f->ownerName.empty()) continue;
+            topName(f->name, f->pos);
             fns.set(f->pos.file, f->name, f);
         }
         int order = 0;
-        for (Stmt* s : m.globals) {
+        for (Stmt* s : m.globals)
+        {
             Var* v = s->var;
-            top_name(v->name, v->pos);
+            topName(v->name, v->pos);
             v->decl = s;
             v->order = order++;
             globals.set(v->pos.file, v->name, v);
@@ -2009,43 +2283,46 @@ struct Checker {
         for (Fn* f : m.fns) signature(f);
 
         file = 1;
-        main_fn = fns["main"];
-        if (!main_fn || main_fn->prelude)
+        mainFn = fns["main"];
+        if (!mainFn || mainFn->prelude)
             fail(Pos{}, "no main function; add: main :: fn() { }");
-        Fn* mf = main_fn;
+        Fn* mf = mainFn;
         if (!mf->params.empty()) fail(mf->params[0]->pos, "main takes no parameters");
 
-        for (Const* c : m.consts) eval_const(c);
-        for (Stmt* s : m.globals) check_global(s->var);
+        for (Const* c : m.consts) evalConst(c);
+        for (Stmt* s : m.globals) checkGlobal(s->var);
         // A fn written inline is checked where it is; a generic one, per copy.
         for (size_t k = 0; k < m.fns.size(); k++)
-            if (!m.fns[k]->lambda && m.fns[k]->tparams.empty()) check_fn(m.fns[k]);
+            if (!m.fns[k]->lambda && m.fns[k]->tparams.empty()) checkFn(m.fns[k]);
         file = 0;
-        if (writes_f64) init_fn.calls.push_back(fns["_smolder_write_float"]);
+        if (writesF64) initFn.calls.push_back(fns["_smolder_write_float"]);
 
         if (mf->ret != TY_VOID && mf->ret != TY_INT)
             fail(mf->pos, "main must return nothing or an int (the exit code)");
     }
 
-    void top_name(const std::string& n, Pos p) {
+    void topName(const std::string& n, Pos p)
+    {
         InFile in(file, p.file);
         if (imports.count({p.file, n})) fail(p, "'" + n + "' is already the name of an import");
         auto taken = [&](Pos q, bool prelude) {
             if (prelude) fail(p, "'" + n + "' is built in and cannot be redefined");
-            fail(p, "'" + n + "' is already declared on line " + line_of(q));
+            fail(p, "'" + n + "' is already declared on line " + lineOf(q));
         };
         if (builtin(n)) taken(p, true);
         if (fns.count(n)) taken(fns[n]->pos, fns[n]->prelude);
         if (globals.count(n)) taken(globals[n]->pos, globals[n]->prelude);
         if (consts.count(n)) taken(consts[n]->pos, false);
-        if (types.count(n)) {
+        if (types.count(n))
+        {
             Type t = types[n];
             taken(t->st ? t->st->pos : t->en->pos, false);
         }
     }
 
     // Functions the compiler itself provides.
-    static bool builtin(const std::string& n) {
+    static bool builtin(const std::string& n)
+    {
         static const char* names[] = {
             "print", "write", "draw", "color", "background",
             "key_down", "key_pressed", "exit", "free", "new",
@@ -2054,19 +2331,21 @@ struct Checker {
         };
         for (const char* s : names)
             if (n == s) return true;
-        if (num_type(n)) return true;  // u8(x), f32(x), ...
+        if (numType(n)) return true;  // u8(x), f32(x), ...
         return intrinsic(n) != nullptr;
     }
 
     // Small functions written in machine code, used by the built-in
     // library. All parameters are ints.
-    struct Intrinsic {
+    struct Intrinsic
+    {
         const char* name;
         int params;
         Type ret;
     };
 
-    static const Intrinsic* intrinsic(const std::string& n) {
+    static const Intrinsic* intrinsic(const std::string& n)
+    {
         static const Intrinsic list[] = {
             {"exit", 1, TY_VOID},
             {"_smolder_flush", 0, TY_VOID},
@@ -2096,57 +2375,65 @@ struct Checker {
     // ---- global variables ----
 
     // Work out a global's type from its 'var' statement.
-    void check_global(Var* v) {
+    void checkGlobal(Var* v)
+    {
         if (v->state == 2) return;
         InFile in(file, v->pos.file);
-        if (v->state == 1) {
+        if (v->state == 1)
+        {
             fail(v->pos, "global '" + v->name + "' is used while its starting value is "
                          "worked out; write its type, like 'var " + v->name + ": int = ...'");
         }
         v->state = 1;
 
-        Fn* old_cur = cur;
-        std::vector<Var*> old_vis = vis;
-        int old_loops = loops;
-        auto old_rets = rets;
-        int old_order = init_order;
-        cur = &init_fn;
-        init_fn.prelude = v->prelude;
-        init_order = v->order;
+        Fn* oldCur = cur;
+        std::vector<Var*> oldVis = vis;
+        int oldLoops = loops;
+        auto oldRets = rets;
+        int oldOrder = initOrder;
+        cur = &initFn;
+        initFn.prelude = v->prelude;
+        initOrder = v->order;
         vis.clear();
         loops = 0;
         rets.clear();
 
         Stmt* s = v->decl;
         Type t = resolve(s->texpr);
-        if (s->e) {
+        if (s->e)
+        {
             Type et = expr(s->e, t);
-            need_value(s->e, et);
-            if (t) need_type(s->e, et, t, "'" + v->name + "'");
+            needValue(s->e, et);
+            if (t) needType(s->e, et, t, "'" + v->name + "'");
             t = et;
-        } else if (t == TY_NONE) {
+        }
+        else if (t == TY_NONE)
+        {
             fail(s->pos, "'" + v->name + "' needs a type or a value, like 'var " +
                          v->name + " = 0'");
         }
         v->type = t;
 
-        init_order = old_order;
-        cur = old_cur;
-        vis = old_vis;
-        loops = old_loops;
-        rets = old_rets;
+        initOrder = oldOrder;
+        cur = oldCur;
+        vis = oldVis;
+        loops = oldLoops;
+        rets = oldRets;
         v->state = 2;
     }
 
     // Find a variable: a local, then a global. at: where it is used.
-    Var* lookup(const std::string& n, Pos at, bool qualified = false) {
+    Var* lookup(const std::string& n, Pos at, bool qualified = false)
+    {
         if (!qualified)
-            if (Var* v = find_var(n)) return v;
-        if (!qualified && cur && cur->lambda) {
+            if (Var* v = findVar(n)) return v;
+        if (!qualified && cur && cur->lambda)
+        {
             // A variable from around a fn written inline: it gets a copy.
             for (auto& c : cur->captures)
                 if (c.second->name == n) return c.second;
-            for (auto it = cur->outer.rbegin(); it != cur->outer.rend(); ++it) {
+            for (auto it = cur->outer.rbegin(); it != cur->outer.rend(); ++it)
+            {
                 if ((*it)->name != n) continue;
                 Var* in = new Var;
                 in->name = n;
@@ -2161,17 +2448,19 @@ struct Checker {
         if (!g || hidden(n)) return nullptr;
         // Globals are set up in order, so a starting value can only use
         // the globals above it.
-        if (cur == &init_fn && g->order >= init_order) {
-            fail(at, "global '" + n + "' is set up later (line " + line_of(g->pos) +
+        if (cur == &initFn && g->order >= initOrder)
+        {
+            fail(at, "global '" + n + "' is set up later (line " + lineOf(g->pos) +
                      "); move it above this one");
         }
-        if (g->state == 1 && g->decl->texpr) {
+        if (g->state == 1 && g->decl->texpr)
+        {
             // Used while its own starting value is checked: the written
             // type is enough.
             if (!g->type) g->type = resolve(g->decl->texpr);
             return g;
         }
-        check_global(g);
+        checkGlobal(g);
         return g;
     }
 
@@ -2181,14 +2470,16 @@ struct Checker {
     // list of value types, so the same values give the same type.
     std::map<std::vector<Type>, Type> tuples;
 
-    Type tuple_of(const std::vector<Type>& ts) {
+    Type tupleOf(const std::vector<Type>& ts)
+    {
         Type& t = tuples[ts];
         if (t) return t;
         StructDecl* s = new StructDecl;
         s->tuple = true;
         s->name = "(";
         int off = 0;
-        for (size_t k = 0; k < ts.size(); k++) {
+        for (size_t k = 0; k < ts.size(); k++)
+        {
             if (ts[k]->kind == K_STRUCT) layout(ts[k]->st);
             Field* f = new Field;
             f->name = std::to_string(k);
@@ -2207,10 +2498,11 @@ struct Checker {
     }
 
     // fn(A, B) -> R: one type for each signature.
-    std::map<std::pair<std::vector<Type>, Type>, Type> fn_types;
+    std::map<std::pair<std::vector<Type>, Type>, Type> fnTypes;
 
-    Type fn_type(const std::vector<Type>& ps, Type ret) {
-        Type& t = fn_types[{ps, ret}];
+    Type fnType(const std::vector<Type>& ps, Type ret)
+    {
+        Type& t = fnTypes[{ps, ret}];
         if (t) return t;
         std::string name = "fn(";
         for (size_t k = 0; k < ps.size(); k++) name += (k ? ", " : "") + ps[k]->name;
@@ -2225,8 +2517,9 @@ struct Checker {
     // map[K]V: one type for each key and value type.
     std::map<std::pair<Type, Type>, Type> maps;
 
-    Type map_of(Type k, Type v, Pos pos) {
-        if (!is_int(k) && k->kind != K_ENUM && k != TY_BOOL && k != TY_STR)
+    Type mapOf(Type k, Type v, Pos pos)
+    {
+        if (!isInt(k) && k->kind != K_ENUM && k != TY_BOOL && k != TY_STR)
             fail(pos, "map keys must be ints, strings, enums or bools, not " + k->name);
         Type& t = maps[{k, v}];
         if (t) return t;
@@ -2234,9 +2527,10 @@ struct Checker {
         StructDecl* s = new StructDecl;
         s->map = true;
         s->name = "map[" + k->name + "]" + v->name;
-        Type lists[] = {list_of(k), list_of(v), list_of(TY_INT)};
+        Type lists[] = {listOf(k), listOf(v), listOf(TY_INT)};
         const char* names[] = {"(keys)", "(vals)", "(slots)"};
-        for (int j = 0; j < 3; j++) {
+        for (int j = 0; j < 3; j++)
+        {
             Field* f = new Field;
             f->name = names[j];
             f->type = lists[j];
@@ -2253,15 +2547,17 @@ struct Checker {
     }
 
     // The built-in library function for this map's keys: _smolder_map_<what>_int or _str.
-    Fn* map_fn(Type mt, const std::string& what) {
+    Fn* mapFn(Type mt, const std::string& what)
+    {
         Fn* g = fns.get("_smolder_map_" + what + "_" + (mt->key == TY_STR ? "str" : packed(mt->key) ? mt->key->name : "int"));
         cur->calls.push_back(g);
-        check_fn(g);
+        checkFn(g);
         return g;
     }
 
     // m.(keys), m.(vals) or m.(slots), already checked.
-    static Expr* map_field(Expr* m, int k) {
+    static Expr* mapField(Expr* m, int k)
+    {
         Expr* f = new Expr;
         f->kind = E_FIELD;
         f->pos = m->pos;
@@ -2272,27 +2568,32 @@ struct Checker {
         return f;
     }
 
-    // m[k]: find the entry when reading; see make_entry for writing.
-    Type map_index(Expr* e, Type mt) {
+    // m[k]: find the entry when reading; see makeEntry for writing.
+    Type mapIndex(Expr* e, Type mt)
+    {
         if (!addressable(e->lhs))
             fail(e->lhs->pos, "keep the map in a variable before using [ ] on it");
         Type kt = expr(e->rhs, mt->key);
-        need_value(e->rhs, kt);
-        need_type(e->rhs, kt, mt->key, "the key");
+        needValue(e->rhs, kt);
+        needType(e->rhs, kt, mt->key, "the key");
         e->kind = E_MAPAT;
         e->num = 0;
-        e->fn = map_fn(mt, "find");
-        e->args = {map_field(e->lhs, MAP_KEYS), map_field(e->lhs, MAP_SLOTS), e->rhs};
+        e->fn = mapFn(mt, "find");
+        e->args = {mapField(e->lhs, MAP_KEYS), mapField(e->lhs, MAP_SLOTS), e->rhs};
         return mt->elem;
     }
 
     // m[k] = v, m[k].x += 1, m[k].add(x): the entry is made if missing.
-    void make_entry(Expr* x) {
-        while (x) {
-            if (x->kind == E_MAPAT) {
-                if (x->num == 0) {
+    void makeEntry(Expr* x)
+    {
+        while (x)
+        {
+            if (x->kind == E_MAPAT)
+            {
+                if (x->num == 0)
+                {
                     x->num = 1;
-                    x->fn = map_fn(x->lhs->type, "put");
+                    x->fn = mapFn(x->lhs->type, "put");
                 }
                 return;
             }
@@ -2303,31 +2604,38 @@ struct Checker {
     }
 
     // m.has(k), m.remove(k), m.clear()
-    Type map_call(Expr* e, Type mt) {
+    Type mapCall(Expr* e, Type mt)
+    {
         const std::string& n = e->lhs->text;
         Expr* m = e->lhs->lhs;
         auto key = [&]() {
-            arg_count(e, 1);
+            argCount(e, 1);
             Type kt = expr(e->args[0], mt->key);
-            need_value(e->args[0], kt);
-            need_type(e->args[0], kt, mt->key, "the key");
+            needValue(e->args[0], kt);
+            needType(e->args[0], kt, mt->key, "the key");
             return e->args[0];
         };
-        if (n == "has") {
+        if (n == "has")
+        {
             Expr* k = key();
-            Fn* g = map_fn(mt, "has");
-            return internal_call(e, g->name, {map_field(m, MAP_KEYS), map_field(m, MAP_SLOTS), k});
+            Fn* g = mapFn(mt, "has");
+            return internalCall(e, g->name, {mapField(m, MAP_KEYS), mapField(m, MAP_SLOTS), k});
         }
         if (!addressable(m)) fail(m->pos, "keep the map in a variable to change it");
-        if (n == "remove") {
+        if (n == "remove")
+        {
             Expr* k = key();
-            e->fn = map_fn(mt, "del");
-            e->args = {map_field(m, MAP_KEYS), map_field(m, MAP_SLOTS), k};
-            e->list_op = LOP_MAPDEL;
-        } else if (n == "clear") {
-            arg_count(e, 0);
-            e->list_op = LOP_MAPCLEAR;
-        } else {
+            e->fn = mapFn(mt, "del");
+            e->args = {mapField(m, MAP_KEYS), mapField(m, MAP_SLOTS), k};
+            e->listOp = LOP_MAPDEL;
+        }
+        else if (n == "clear")
+        {
+            argCount(e, 0);
+            e->listOp = LOP_MAPCLEAR;
+        }
+        else
+        {
             fail(e->lhs->pos, mt->name + " has no method '" + n + "' (maps have has, remove, clear and len)");
         }
         e->self = m;
@@ -2337,26 +2645,31 @@ struct Checker {
     // In a copy of a generic function: T -> the type it stands for.
     const std::map<std::string, Type>* binds = nullptr;
 
-    Type resolve(TypeExpr* te, bool allow_ptr = false) {
+    Type resolve(TypeExpr* te, bool allowPtr = false)
+    {
         if (!te) return TY_NONE;
-        if (binds && te->qual.empty() && !te->list && !te->count && !te->fn && !te->key) {
+        if (binds && te->qual.empty() && !te->list && !te->count && !te->fn && !te->key)
+        {
             auto it = binds->find(te->name);
-            if (it != binds->end()) return te->ptr ? ptr_to(it->second) : it->second;
+            if (it != binds->end()) return te->ptr ? ptrTo(it->second) : it->second;
         }
         
-        if (te->key) return map_of(resolve(te->key), resolve(te->elem), te->pos);
-        if (te->fn) {
+        if (te->key) return mapOf(resolve(te->key), resolve(te->elem), te->pos);
+        if (te->fn)
+        {
             std::vector<Type> ps;
             for (TypeExpr* x : te->params) ps.push_back(resolve(x));
-            return fn_type(ps, te->ret ? resolve(te->ret) : TY_VOID);
+            return fnType(ps, te->ret ? resolve(te->ret) : TY_VOID);
         }
-        if (!te->tuple.empty()) {
+        if (!te->tuple.empty())
+        {
             std::vector<Type> ts;
             for (TypeExpr* x : te->tuple) ts.push_back(resolve(x));
-            return tuple_of(ts);
+            return tupleOf(ts);
         }
-        if (te->list) return list_of(resolve(te->elem));
-        if (te->count) {
+        if (te->list) return listOf(resolve(te->elem));
+        if (te->count)
+        {
             Val v = eval(te->count);
             if (v.type != TY_INT || v.num <= 0)
                 fail(te->count->pos, "an array size must be a positive int known while compiling");
@@ -2364,34 +2677,37 @@ struct Checker {
             if (el->kind == K_STRUCT) layout(el->st);
             if (v.num * el->slots > (1 << 17))
                 fail(te->count->pos, "this array is too big (over 1 MB); use a list, []" + el->name);
-            return array_of(el, v.num);
+            return arrayOf(el, v.num);
         }
         Type t;
         const std::string& n = te->name;
-        if (Type nt = num_type(n)) t = nt;
+        if (Type nt = numType(n)) t = nt;
         else if (n == "bool") t = TY_BOOL;
         else if (n == "str") t = TY_STR;
         else if (n == "float") fail(te->pos, "the decimal type is called f64 (or f32)");
-        else {
+        else
+        {
             if (n == "u64") fail(te->pos, "u64 is not supported yet; use int (64 bits, signed)");
             int f = file;
-            if (!te->qual.empty()) {
+            if (!te->qual.empty())
+            {
                 auto im = imports.find({file, te->qual});
                 if (im == imports.end()) fail(te->pos, "unknown import '" + te->qual + "'");
                 f = im->second;
-                not_private(n, te->pos);
+                notPrivate(n, te->pos);
             }
             InFile in(file, f);
             t = types.get(n);
             if (!t) fail(te->pos, "unknown type '" + (te->qual.empty() ? n : te->qual + "." + n) + "'");
         }
-        (void)allow_ptr;
+        (void)allowPtr;
         if (!te->ptr) return t;
-        return ptr_to(t);
+        return ptrTo(t);
     }
 
     // The C types that are not also Smolder types.
-    static int c_kind(const std::string& n) {
+    static int cKind(const std::string& n)
+    {
         static const struct { const char* name; int ck; } names[] = {
             {"u8", CK_U8}, {"i8", CK_I8}, {"u16", CK_U16}, {"i16", CK_I16},
             {"u32", CK_U32}, {"i32", CK_I32}, {"i64", CK_I64}, {"u64", CK_U64},
@@ -2404,12 +2720,15 @@ struct Checker {
 
     // A type in an extern function or extern struct: the Smolder type
     // the value has, and its C type in *ck (CK_NONE for an extern
-    // struct). str is allowed where with_str is set.
-    Type resolve_c(TypeExpr* te, int* ck, bool with_str) {
+    // struct). str is allowed where withStr is set.
+    Type resolveC(TypeExpr* te, int* ck, bool withStr)
+    {
         *ck = CK_NONE;
-        if (te->qual.empty() && !te->list && !te->count && !te->ptr) {
-            int k = c_kind(te->name);
-            if (k != CK_NONE) {
+        if (te->qual.empty() && !te->list && !te->count && !te->ptr)
+        {
+            int k = cKind(te->name);
+            if (k != CK_NONE)
+            {
                 *ck = k;
                 return k == CK_F32 ? TY_F64 : TY_INT;
             }
@@ -2418,48 +2737,54 @@ struct Checker {
         if (t == TY_INT) *ck = CK_I64;
         else if (t == TY_F64) *ck = CK_F64;
         else if (t == TY_BOOL) *ck = CK_BOOL;
-        else if (t == TY_STR && with_str) *ck = CK_STR;
+        else if (t == TY_STR && withStr) *ck = CK_STR;
         else if (t->kind == K_PTR) *ck = CK_I64;  // ^T: C gets the address
-        else if (t->kind == K_STRUCT && t->st->c_layout) layout(t->st);
-        else {
-            fail(te->pos, "'" + type_name(t) + "' cannot be passed to C; use i8 to i64, "
-                          "u8 to u64, f32, f64, bool, " + (with_str ? "str " : "") +
+        else if (t->kind == K_STRUCT && t->st->cLayout) layout(t->st);
+        else
+        {
+            fail(te->pos, "'" + typeName(t) + "' cannot be passed to C; use i8 to i64, "
+                          "u8 to u64, f32, f64, bool, " + (withStr ? "str " : "") +
                           "or an extern struct");
         }
         return t;
     }
 
     // An extern struct: fields where C puts them.
-    void layout_c(StructDecl* s) {
+    void layoutC(StructDecl* s)
+    {
         int off = 0, align = 1;
-        for (Field* f : s->fields) {
+        for (Field* f : s->fields)
+        {
             int ck;
-            Type t = resolve_c(f->texpr ? f->texpr : nullptr, &ck, false);
-            int size = ck != CK_NONE ? c_size(ck) : t->st->c_bytes;
-            int al = ck != CK_NONE ? size : t->st->c_align;
+            Type t = resolveC(f->texpr ? f->texpr : nullptr, &ck, false);
+            int size = ck != CK_NONE ? cSize(ck) : t->st->cBytes;
+            int al = ck != CK_NONE ? size : t->st->cAlign;
             off = (off + al - 1) / al * al;
             f->type = t;
             f->ck = ck;
             f->off = off;
             off += size;
             align = std::max(align, al);
-            if (f->init) {
+            if (f->init)
+            {
                 Val v = eval(f->init, t);
-                if (v.type != t) {
-                    fail(f->init->pos, "field '" + f->name + "' is " + type_name(t) +
-                                       ", but the default is " + type_name(v.type));
+                if (v.type != t)
+                {
+                    fail(f->init->pos, "field '" + f->name + "' is " + typeName(t) +
+                                       ", but the default is " + typeName(v.type));
                 }
-                f->has_def = true;
+                f->hasDef = true;
                 f->num = v.num;
             }
         }
-        s->c_bytes = (off + align - 1) / align * align;
-        s->c_align = align;
-        s->type->slots = (s->c_bytes + 7) / 8;
+        s->cBytes = (off + align - 1) / align * align;
+        s->cAlign = align;
+        s->type->slots = (s->cBytes + 7) / 8;
     }
 
     // Work out field types, defaults and offsets.
-    void layout(StructDecl* s) {
+    void layout(StructDecl* s)
+    {
         if (s->state == 2) return;
         InFile in(file, s->pos.file);
         if (s->state == 1) fail(s->pos, "struct '" + s->name + "' contains itself");
@@ -2468,19 +2793,23 @@ struct Checker {
             for (size_t j = 0; j < k; j++)
                 if (s->fields[j]->name == s->fields[k]->name)
                     fail(s->fields[k]->pos, "field '" + s->fields[k]->name + "' is already in '" + s->name + "'");
-        if (s->c_layout) {
+        if (s->cLayout)
+        {
             for (Field* f : s->fields)
                 if (!f->texpr) fail(f->pos, "a field of an extern struct needs a type, like 'x: f32'");
-            layout_c(s);
+            layoutC(s);
             s->state = 2;
             return;
         }
-        if (EnumDecl* en = s->tagged) {
+        if (EnumDecl* en = s->tagged)
+        {
             // The tag, then each member's values from the same place.
             int size = 8;
-            for (auto& d : en->data) {
+            for (auto& d : en->data)
+            {
                 int off = 8;
-                for (Field* f : d) {
+                for (Field* f : d)
+                {
                     f->type = resolve(f->texpr);
                     if (f->type->kind == K_STRUCT) layout(f->type->st);
                     f->off = off;
@@ -2493,23 +2822,26 @@ struct Checker {
             return;
         }
         int off = 0;
-        for (size_t k = 0; k < s->fields.size(); k++) {
+        for (size_t k = 0; k < s->fields.size(); k++)
+        {
             Field* f = s->fields[k];
             for (size_t j = 0; j < k; j++)
                 if (s->fields[j]->name == f->name)
                     fail(f->pos, "field '" + f->name + "' is already in '" + s->name + "'");
 
             Type t = resolve(f->texpr);
-            if (f->init) {
+            if (f->init)
+            {
                 if (f->init->kind == E_STRUCTLIT)
                     fail(f->init->pos, "a field default must be a simple value for now");
                 Val v = eval(f->init, t);
-                if (t && v.type != t) {
-                    fail(f->init->pos, "field '" + f->name + "' is " + type_name(t) +
-                                       ", but the default is " + type_name(v.type));
+                if (t && v.type != t)
+                {
+                    fail(f->init->pos, "field '" + f->name + "' is " + typeName(t) +
+                                       ", but the default is " + typeName(v.type));
                 }
                 t = v.type;
-                f->has_def = true;
+                f->hasDef = true;
                 f->num = v.num;
                 f->text = v.text;
             }
@@ -2522,7 +2854,8 @@ struct Checker {
         s->state = 2;
     }
 
-    static Field* find_field(Type t, const std::string& n) {
+    static Field* findField(Type t, const std::string& n)
+    {
         if (!t || t->kind != K_STRUCT) return nullptr;
         for (Field* f : t->st->fields)
             if (f->name == n) return f;
@@ -2530,64 +2863,74 @@ struct Checker {
     }
 
     // Parameter and return types, and methods attached to their type.
-    void signature(Fn* f) {
+    void signature(Fn* f)
+    {
         InFile in(file, f->pos.file);
-        if (!f->tparams.empty() && f->binds.empty()) {
+        if (!f->tparams.empty() && f->binds.empty())
+        {
             // A generic function: only its copies are checked.
-            if (!f->owner_name.empty()) fail(f->pos, "methods cannot have <T> types yet");
+            if (!f->ownerName.empty()) fail(f->pos, "methods cannot have <T> types yet");
             return;
         }
-        auto old_binds = binds;
+        auto oldBinds = binds;
         binds = f->binds.empty() ? nullptr : &f->binds;
-        struct Restore {
+        struct Restore
+        {
             const std::map<std::string, Type>*& b;
             const std::map<std::string, Type>* old;
             ~Restore() { b = old; }
-        } restore{binds, old_binds};
-        if (!f->owner_name.empty()) {
+        } restore{binds, oldBinds};
+        if (!f->ownerName.empty())
+        {
             TypeExpr te;
-            te.name = f->owner_name;
+            te.name = f->ownerName;
             te.pos = f->pos;
             f->owner = resolve(&te);  // a struct, an enum, or a built-in type like str
-            std::string n = f->name.substr(f->owner_name.size() + 1);
-            if (f->owner->methods.count(n)) {
+            std::string n = f->name.substr(f->ownerName.size() + 1);
+            if (f->owner->methods.count(n))
+            {
                 fail(f->pos, "'" + f->name + "' is already declared on line " +
-                             line_of(f->owner->methods[n]->pos));
+                             lineOf(f->owner->methods[n]->pos));
             }
-            if (find_field(f->owner, n))
-                fail(f->pos, "'" + f->owner_name + "' already has a field named '" + n + "'");
+            if (findField(f->owner, n))
+                fail(f->pos, "'" + f->ownerName + "' already has a field named '" + n + "'");
             f->owner->methods[n] = f;
         }
-        for (size_t k = 0; k < f->params.size(); k++) {
+        for (size_t k = 0; k < f->params.size(); k++)
+        {
             Var* p = f->params[k];
             bool self = f->owner && k == 0;
-            if (f->ext) {
-                p->type = resolve_c(p->texpr, &p->ck, true);
+            if (f->ext)
+            {
+                p->type = resolveC(p->texpr, &p->ck, true);
                 continue;
             }
             p->type = resolve(p->texpr, self);
             // A method's self pointer is checked for nil when it is called.
             if (self && p->type->kind == K_PTR) p->sure = true;
         }
-        if (f->ext) {
+        if (f->ext)
+        {
             // Nothing more to check: the body is in the DLL.
-            f->ret = f->ret_expr ? resolve_c(f->ret_expr, &f->ret_ck, true) : TY_VOID;
-            f->ret_written = f->ret;
+            f->ret = f->retExpr ? resolveC(f->retExpr, &f->retCk, true) : TY_VOID;
+            f->retWritten = f->ret;
             f->state = 2;
             return;
         }
-        f->ret_written = resolve(f->ret_expr);
+        f->retWritten = resolve(f->retExpr);
     }
 
     // ---- constants ----
 
-    struct Val {
+    struct Val
+    {
         Type type;
         int64_t num;
         std::string text;
     };
 
-    void eval_const(Const* c) {
+    void evalConst(Const* c)
+    {
         if (c->state == 2) return;
         InFile in(file, c->pos.file);
         if (c->state == 1) fail(c->pos, "constant '" + c->name + "' depends on itself");
@@ -2599,7 +2942,8 @@ struct Checker {
         c->state = 2;
     }
 
-    int64_t member(Type t, const std::string& n, Pos p) {
+    int64_t member(Type t, const std::string& n, Pos p)
+    {
         EnumDecl* en = t->en;
         for (size_t k = 0; k < en->items.size(); k++)
             if (en->items[k] == n) return (int64_t)k;
@@ -2607,106 +2951,127 @@ struct Checker {
     }
 
     // If e names a type (and not a variable or constant), return it.
-    Type type_named(Expr* e) {
-        if (e->kind == E_FIELD) {  // math.State
-            int f = import_of(e->lhs);
+    Type typeNamed(Expr* e)
+    {
+        if (e->kind == E_FIELD)  // math.State
+        {
+            int f = importOf(e->lhs);
             if (f < 0) return TY_NONE;
             InFile in(file, f);
             Type t = types.get(e->text);
-            if (t) not_private(e->text, e->pos);
+            if (t) notPrivate(e->text, e->pos);
             return t;
         }
-        if (e->kind != E_NAME || find_var(e->text) || consts.count(e->text)) return TY_NONE;
+        if (e->kind != E_NAME || findVar(e->text) || consts.count(e->text)) return TY_NONE;
         return types.get(e->text);
     }
 
     // Work out a value while compiling. want: the type expected, if known.
-    Val eval(Expr* e, Type want = TY_NONE) {
-        switch (e->kind) {
+    Val eval(Expr* e, Type want = TY_NONE)
+    {
+        switch (e->kind)
+        {
         case E_INT:
-            if (is_float(want)) return {want, num_bits(want, (double)e->num), ""};
-            if (is_small(want)) {
+            if (isFloat(want)) return {want, numBits(want, (double)e->num), ""};
+            if (isSmall(want))
+            {
                 if (!fits(want, e->num))
                     fail(e->pos, std::to_string(e->num) + " does not fit in " + want->name);
                 return {want, e->num, ""};
             }
             return {TY_INT, e->num, ""};
         case E_FLOAT:
-            if (want == TY_F32) return {TY_F32, num_bits(TY_F32, bits_f64(e->num)), ""};
+            if (want == TY_F32) return {TY_F32, numBits(TY_F32, bitsF64(e->num)), ""};
             return {TY_F64, e->num, ""};
         case E_BOOL: return {TY_BOOL, e->num, ""};
         case E_STR: return {TY_STR, 0, e->text};
         case E_ENUMVAL: return {e->type, e->num, ""};
-        case E_NAME: {
+        case E_NAME:
+        {
             Const* c;
             {
                 InFile in(file, e->scope >= 0 ? e->scope : file);
                 c = consts.get(e->text);
             }
-            if (!c) {
+            if (!c)
+            {
                 fail(e->pos, "only values known while compiling are allowed here; '" +
                              e->text + "' is not a constant");
             }
-            eval_const(c);
+            evalConst(c);
             Val v = {c->type, c->num, c->text};
-            if (c->type == TY_INT && is_small(want)) {
+            if (c->type == TY_INT && isSmall(want))
+            {
                 if (!fits(want, v.num))
                     fail(e->pos, "'" + c->name + "' (" + std::to_string(v.num) + ") does not fit in " + want->name);
                 v.type = want;
             }
-            if (c->type == TY_F64 && want == TY_F32) v = {TY_F32, num_bits(TY_F32, bits_f64(v.num)), ""};
-            return is_float(want) && c->type == TY_INT ? val_f(v, want) : v;
+            if (c->type == TY_F64 && want == TY_F32) v = {TY_F32, numBits(TY_F32, bitsF64(v.num)), ""};
+            return isFloat(want) && c->type == TY_INT ? valF(v, want) : v;
         }
-        case E_FIELD: {
-            int f = import_of(e->lhs);
-            if (f >= 0) {  // math.MAX
-                not_private(e->text, e->pos);
+        case E_FIELD:
+        {
+            int f = importOf(e->lhs);
+            if (f >= 0)  // math.MAX
+            {
+                notPrivate(e->text, e->pos);
                 e->kind = E_NAME;
                 e->scope = f;
                 return eval(e, want);
             }
-            Type t = type_named(e->lhs);
+            Type t = typeNamed(e->lhs);
             if (t && t->kind == K_ENUM) return {t, member(t, e->text, e->pos), ""};
             fail(e->pos, "only values known while compiling are allowed here");
         }
         case E_DOTNAME:
-            if (!want || want->kind != K_ENUM) fail(e->pos, unknown_enum(e));
+            if (!want || want->kind != K_ENUM) fail(e->pos, unknownEnum(e));
             return {want, member(want, e->text, e->pos), ""};
         case E_NIL:
             if (!want || want->kind != K_PTR)
                 fail(e->pos, "nil needs a pointer type here, like 'next: ^Node = nil'");
             return {want, 0, ""};
-        case E_UNARY: {
-            Val v = eval(e->lhs, is_num(want) ? want : TY_NONE);
-            unary_type(e, v.type);
-            if (is_float(v.type)) {
-                v.num = f64_bits(-bits_f64(v.num));
-            } else if (e->op == T_MINUS) {
+        case E_UNARY:
+        {
+            Val v = eval(e->lhs, isNum(want) ? want : TY_NONE);
+            unaryType(e, v.type);
+            if (isFloat(v.type))
+            {
+                v.num = f64Bits(-bitsF64(v.num));
+            }
+            else if (e->op == T_MINUS)
+            {
                 v.num = (int64_t)(0 - (u64)v.num);
                 if (!fits(v.type, v.num))
                     fail(e->pos, std::to_string(v.num) + " does not fit in " + v.type->name);
-            } else if (e->op == T_TILDE) {
+            }
+            else if (e->op == T_TILDE)
+            {
                 v.num = wrap(v.type, ~v.num);
-            } else {
+            }
+            else
+            {
                 v.num = !v.num;
             }
             return v;
         }
-        case E_BINARY: {
-            Val l = eval(e->lhs, is_num(want) ? want : TY_NONE);
+        case E_BINARY:
+        {
+            Val l = eval(e->lhs, isNum(want) ? want : TY_NONE);
             Val r = eval(e->rhs, l.type);
             // everything here is a constant, so ints join floats freely
-            if (is_float(l.type) && is_int(r.type)) r = val_f(r, l.type);
-            if (is_float(r.type) && is_int(l.type)) l = val_f(l, r.type);
-            Type t = binary_type(e, l.type, r.type);
-            if (is_float(l.type)) {
-                int64_t n = eval_f64(e->op, bits_f64(l.num), bits_f64(r.num));
-                if (t == TY_F32) n = num_bits(TY_F32, bits_f64(n));
+            if (isFloat(l.type) && isInt(r.type)) r = valF(r, l.type);
+            if (isFloat(r.type) && isInt(l.type)) l = valF(l, r.type);
+            Type t = binaryType(e, l.type, r.type);
+            if (isFloat(l.type))
+            {
+                int64_t n = evalF64(e->op, bitsF64(l.num), bitsF64(r.num));
+                if (t == TY_F32) n = numBits(TY_F32, bitsF64(n));
                 return {t, n, ""};
             }
             int64_t a = l.num, b = r.num;
             int64_t n = 0;
-            switch (e->op) {
+            switch (e->op)
+            {
             case T_PLUS: n = (int64_t)((u64)a + (u64)b); break;
             case T_MINUS: n = (int64_t)((u64)a - (u64)b); break;
             case T_STAR: n = (int64_t)((u64)a * (u64)b); break;
@@ -2731,7 +3096,7 @@ struct Checker {
             case T_SHR: n = a >> (b & 63); break;
             default: break;
             }
-            if (is_small(t)) n = wrap(t, n);
+            if (isSmall(t)) n = wrap(t, n);
             return {t, n, ""};
         }
         default:
@@ -2740,47 +3105,56 @@ struct Checker {
     }
 
     // The bits of d as an f64, rounded to an f32 first if t is f32.
-    static int64_t num_bits(Type t, double d) {
-        if (t == TY_F32) return f64_bits((double)(float)d);
-        return f64_bits(d);
+    static int64_t numBits(Type t, double d)
+    {
+        if (t == TY_F32) return f64Bits((double)(float)d);
+        return f64Bits(d);
     }
 
     // An int constant as the float type ft.
-    static Val val_f(Val v, Type ft) {
-        if (is_int(v.type)) return {ft, num_bits(ft, (double)v.num), ""};
+    static Val valF(Val v, Type ft)
+    {
+        if (isInt(v.type)) return {ft, numBits(ft, (double)v.num), ""};
         return v;
     }
 
     // An f64 known while compiling: 2.5, -0.5, SPEED.
-    static bool f64_const(Expr* e) {
+    static bool f64Const(Expr* e)
+    {
         if (e->type != TY_F64) return false;
-        switch (e->kind) {
+        switch (e->kind)
+        {
         case E_FLOAT: return true;
         case E_NAME: return e->con != nullptr;
-        case E_UNARY: return f64_const(e->lhs) || int_const(e->lhs);
+        case E_UNARY: return f64Const(e->lhs) || intConst(e->lhs);
         case E_BINARY:
-            return (f64_const(e->lhs) || int_const(e->lhs)) && (f64_const(e->rhs) || int_const(e->rhs));
+            return (f64Const(e->lhs) || intConst(e->lhs)) && (f64Const(e->rhs) || intConst(e->rhs));
         default: return false;
         }
     }
 
     // Can e (of type from, known while compiling) become a 'to'? Whole
     // numbers join any number type; f64 numbers join f32.
-    static bool adapts(Expr* e, Type from, Type to) {
-        if (from == to || !is_num(to)) return false;
-        if (from == TY_INT) return int_const(e);
-        if (from == TY_F64 && to == TY_F32) return f64_const(e);
+    static bool adapts(Expr* e, Type from, Type to)
+    {
+        if (from == to || !isNum(to)) return false;
+        if (from == TY_INT) return intConst(e);
+        if (from == TY_F64 && to == TY_F32) return f64Const(e);
         return false;
     }
 
     // Make the constant e a value of type 'to' (see adapts).
-    void const_to(Expr* e, Type to) {
+    void constTo(Expr* e, Type to)
+    {
         Val v = eval(e);
-        if (is_float(to)) {
-            double d = v.type == TY_INT ? (double)v.num : bits_f64(v.num);
+        if (isFloat(to))
+        {
+            double d = v.type == TY_INT ? (double)v.num : bitsF64(v.num);
             e->kind = E_FLOAT;
-            e->num = num_bits(to, d);
-        } else {
+            e->num = numBits(to, d);
+        }
+        else
+        {
             if (!fits(to, v.num)) fail(e->pos, std::to_string(v.num) + " does not fit in " + to->name);
             e->kind = E_INT;
             e->num = v.num;
@@ -2792,26 +3166,32 @@ struct Checker {
 
     // Two sides of an operator: a constant on one side takes the type of
     // the other (x + 1 with x a u8, 2 * speed with speed an f64).
-    void join(Expr* x, Type& a, Expr* y, Type& b) {
+    void join(Expr* x, Type& a, Expr* y, Type& b)
+    {
         if (a == b) return;
-        if (adapts(x, a, b)) {
-            const_to(x, b);
+        if (adapts(x, a, b))
+        {
+            constTo(x, b);
             a = b;
-        } else if (adapts(y, b, a)) {
-            const_to(y, a);
+        }
+        else if (adapts(y, b, a))
+        {
+            constTo(y, a);
             b = a;
         }
     }
 
     // A whole number known while compiling: 2, -3, WIDTH, WIDTH - 1.
     // (Checked expressions only.)
-    static bool int_const(Expr* e) {
+    static bool intConst(Expr* e)
+    {
         if (e->type != TY_INT) return false;
-        switch (e->kind) {
+        switch (e->kind)
+        {
         case E_INT: return true;
         case E_NAME: return e->con != nullptr;
-        case E_UNARY: return int_const(e->lhs);
-        case E_BINARY: return int_const(e->lhs) && int_const(e->rhs);
+        case E_UNARY: return intConst(e->lhs);
+        case E_BINARY: return intConst(e->lhs) && intConst(e->rhs);
         default: return false;
         }
     }
@@ -2819,15 +3199,17 @@ struct Checker {
     // Where an f64 is expected, a whole number known while compiling
     // becomes one: it is worked out as an int (7 / 2 is 3), then made
     // an f64.
-    void const_to_f64(Expr* e) { const_to(e, TY_F64); }
+    void constToF64(Expr* e) { constTo(e, TY_F64); }
 
     // The result of an f64 operation: the bits of an f64, or 0/1.
-    static int64_t eval_f64(Tok op, double a, double b) {
-        switch (op) {
-        case T_PLUS: return f64_bits(a + b);
-        case T_MINUS: return f64_bits(a - b);
-        case T_STAR: return f64_bits(a * b);
-        case T_SLASH: return f64_bits(a / b);
+    static int64_t evalF64(Tok op, double a, double b)
+    {
+        switch (op)
+        {
+        case T_PLUS: return f64Bits(a + b);
+        case T_MINUS: return f64Bits(a - b);
+        case T_STAR: return f64Bits(a * b);
+        case T_SLASH: return f64Bits(a / b);
         case T_EQ: return a == b;
         case T_NE: return a != b;
         case T_LT: return a < b;
@@ -2837,39 +3219,45 @@ struct Checker {
         }
     }
 
-    static std::string unknown_enum(Expr* e) {
+    static std::string unknownEnum(Expr* e)
+    {
         return "cannot tell which enum '." + e->text +
                "' belongs to here; write the enum's name too, like MyEnum." + e->text;
     }
 
     // ---- operator types ----
 
-    Type unary_type(Expr* e, Type v) {
-        if (e->op == T_MINUS) {
-            if (!is_num(v)) fail(e->pos, "'-' needs a number, got " + type_name(v));
+    Type unaryType(Expr* e, Type v)
+    {
+        if (e->op == T_MINUS)
+        {
+            if (!isNum(v)) fail(e->pos, "'-' needs a number, got " + typeName(v));
             return v;
         }
-        if (e->op == T_TILDE) {
-            if (!is_int(v)) fail(e->pos, "'~' needs an int, got " + type_name(v));
+        if (e->op == T_TILDE)
+        {
+            if (!isInt(v)) fail(e->pos, "'~' needs an int, got " + typeName(v));
             return v;
         }
-        if (v != TY_BOOL) fail(e->pos, "'!' needs a bool, got " + type_name(v));
+        if (v != TY_BOOL) fail(e->pos, "'!' needs a bool, got " + typeName(v));
         return TY_BOOL;
     }
 
-    Type binary_type(Expr* e, Type l, Type r) {
+    Type binaryType(Expr* e, Type l, Type r)
+    {
         std::string op = show(e->op);
-        std::string got = ", got " + type_name(l) + " and " + type_name(r);
+        std::string got = ", got " + typeName(l) + " and " + typeName(r);
         // Numbers must be the same type: no silent int <-> f64 changes.
-        bool nums = l == r && is_num(l);
-        bool ints = l == r && is_int(l);
+        bool nums = l == r && isNum(l);
+        bool ints = l == r && isInt(l);
         std::string hint = "";
-        if (is_num(l) && is_num(r) && l != r)
+        if (isNum(l) && isNum(r) && l != r)
             hint = "; change one with " + r->name + "(x) or " + l->name + "(x)";
-        switch (e->op) {
+        switch (e->op)
+        {
         case T_SHL: case T_SHR:
             // The count may be any int type.
-            if (!is_int(l) || !is_int(r)) fail(e->pos, op + " needs two ints" + got);
+            if (!isInt(l) || !isInt(r)) fail(e->pos, op + " needs two ints" + got);
             return l;
         case T_PERCENT:
             if (!ints) fail(e->pos, op + " needs two ints of the same type" + got + hint);
@@ -2902,23 +3290,24 @@ struct Checker {
 
     // ---- functions ----
 
-    void check_fn(Fn* f) {
+    void checkFn(Fn* f)
+    {
         if (f->state != 0) return;
         InFile in(file, f->pos.file);
 
         // Checking can jump into another function to learn its return
         // type, so save the state of the one we are in.
-        Fn* old_cur = cur;
-        std::vector<Var*> old_vis = vis;
-        int old_loops = loops;
-        auto old_rets = rets;
+        Fn* oldCur = cur;
+        std::vector<Var*> oldVis = vis;
+        int oldLoops = loops;
+        auto oldRets = rets;
 
         cur = f;
         vis.clear();
         loops = 0;
         rets.clear();
         f->state = 1;
-        auto old_binds = binds;
+        auto oldBinds = binds;
         binds = f->binds.empty() ? nullptr : &f->binds;
 
         for (Var* p : f->params) declare(p);
@@ -2926,37 +3315,41 @@ struct Checker {
         // The last value in a function is its result. main only returns
         // a value (the exit code) when it says '-> int'.
         // An if/else at the end gives a value from each branch.
-        bool tail_ok = f->name != "main" || f->ret_written != TY_NONE;
-        block(f->body, tail_ok);
+        bool tailOk = f->name != "main" || f->retWritten != TY_NONE;
+        block(f->body, tailOk);
 
-        Type t = f->ret_written;
+        Type t = f->retWritten;
         if (t == TY_NONE) t = rets.empty() ? TY_VOID : rets[0].second;
-        for (auto& r : rets) {
+        for (auto& r : rets)
+        {
             if (r.second == t) continue;
-            fail(r.first, "'" + f->name + "' returns " + type_name(t) +
-                          ", but this gives " + type_name(r.second));
+            fail(r.first, "'" + f->name + "' returns " + typeName(t) +
+                          ", but this gives " + typeName(r.second));
         }
-        if (t != TY_VOID && !ends(f->body)) {
-            fail(f->pos, "'" + f->name + "' returns " + type_name(t) +
+        if (t != TY_VOID && !ends(f->body))
+        {
+            fail(f->pos, "'" + f->name + "' returns " + typeName(t) +
                          ", so it must end with a return or a value");
         }
 
         f->ret = t;
         f->state = 2;
-        binds = old_binds;
-        cur = old_cur;
-        vis = old_vis;
-        loops = old_loops;
-        rets = old_rets;
+        binds = oldBinds;
+        cur = oldCur;
+        vis = oldVis;
+        loops = oldLoops;
+        rets = oldRets;
     }
 
     // True if a block always returns or ends with a value.
-    static bool ends(const std::vector<Stmt*>& b) {
+    static bool ends(const std::vector<Stmt*>& b)
+    {
         if (b.empty()) return false;
         Stmt* s = b.back();
         if (s->kind == S_RETURN || s->tail) return true;
         if (s->kind == S_IF && !s->els.empty()) return ends(s->body) && ends(s->els);
-        if (s->kind == S_MATCH) {
+        if (s->kind == S_MATCH)
+        {
             for (Arm& a : s->arms)
                 if (!ends(a.body)) return false;
             return true;  // a match always covers every case
@@ -2964,18 +3357,21 @@ struct Checker {
         return false;
     }
 
-    Var* find_var(const std::string& n) {
+    Var* findVar(const std::string& n)
+    {
         for (auto it = vis.rbegin(); it != vis.rend(); ++it)
             if ((*it)->name == n) return *it;
         return nullptr;
     }
 
-    void declare(Var* v) {
+    void declare(Var* v)
+    {
         const std::string& n = v->name;
-        if (Var* old = find_var(n))
-            fail(v->pos, "'" + n + "' is already declared on line " + line_of(old->pos));
+        if (Var* old = findVar(n))
+            fail(v->pos, "'" + n + "' is already declared on line " + lineOf(old->pos));
         // The built-in library's locals never clash with a program's names.
-        if (in_prelude()) {
+        if (inPrelude())
+        {
             vis.push_back(v);
             return;
         }
@@ -2985,30 +3381,35 @@ struct Checker {
         if (fns.count(n) && !fns[n]->prelude)
             fail(v->pos, "'" + n + "' is already the name of a function");
         if (imports.count({file, n})) fail(v->pos, "'" + n + "' is already the name of an import");
-        if (globals.count(n) && !globals[n]->prelude) {
+        if (globals.count(n) && !globals[n]->prelude)
+        {
             fail(v->pos, "'" + n + "' is already a global variable (line " +
-                         line_of(globals[n]->pos) + ")");
+                         lineOf(globals[n]->pos) + ")");
         }
         vis.push_back(v);
     }
 
     // ---- statements ----
 
-    void block(std::vector<Stmt*>& list, bool tail_ok = false) {
+    void block(std::vector<Stmt*>& list, bool tailOk = false)
+    {
         size_t mark = vis.size();
         for (size_t k = 0; k < list.size(); k++)
-            stmt(list[k], tail_ok && k + 1 == list.size());
+            stmt(list[k], tailOk && k + 1 == list.size());
         vis.resize(mark);
     }
 
-    void cond(Expr* e) {
+    void cond(Expr* e)
+    {
         Type t = expr(e);
-        if (t != TY_BOOL) fail(e->pos, "condition must be a bool, got " + type_name(t));
+        if (t != TY_BOOL) fail(e->pos, "condition must be a bool, got " + typeName(t));
     }
 
-    void need_value(Expr* e, Type t) {
+    void needValue(Expr* e, Type t)
+    {
         if (t == TY_VOID) fail(e->pos, "this call gives no value");
-        if (is_tuple(t)) {
+        if (isTuple(t))
+        {
             std::string names = "a, b";
             for (size_t k = 2; k < t->st->fields.size(); k++) names += ", " + std::string(1, (char)('a' + k));
             fail(e->pos, "this gives " + std::to_string(t->st->fields.size()) +
@@ -3016,49 +3417,60 @@ struct Checker {
         }
     }
 
-    void need_type(Expr* e, Type got, Type want, const std::string& what) {
+    void needType(Expr* e, Type got, Type want, const std::string& what)
+    {
         if (got != want)
-            fail(e->pos, what + " is " + type_name(want) + ", but the value is " + type_name(got));
+            fail(e->pos, what + " is " + typeName(want) + ", but the value is " + typeName(got));
     }
 
     // Can this be assigned to, or have its address taken?
-    static bool addressable(Expr* e) {
+    static bool addressable(Expr* e)
+    {
         if (e->kind == E_NAME) return e->var != nullptr;
         if (e->kind == E_DEREF || e->kind == E_MAPAT) return true;
         if (e->kind == E_FIELD) return e->lhs->type->kind == K_PTR || addressable(e->lhs);
-        if (e->kind == E_INDEX) {
+        if (e->kind == E_INDEX)
+        {
             if (e->lhs->type == TY_STR) return false;  // strings cannot be changed
             return e->lhs->type->kind == K_LIST || addressable(e->lhs);
         }
         return false;
     }
 
-    void stmt(Stmt* s, bool last) {
-        switch (s->kind) {
-        case S_EXPR: {
+    void stmt(Stmt* s, bool last)
+    {
+        switch (s->kind)
+        {
+        case S_EXPR:
+        {
             Expr* e = s->e;
-            if (e->kind == E_CALL) {
+            if (e->kind == E_CALL)
+            {
                 e->type = call(e, true);
-                if (last && e->type != TY_VOID) {
+                if (last && e->type != TY_VOID)
+                {
                     s->tail = true;
                     rets.push_back({e->pos, e->type});
                 }
                 break;
             }
-            expr(e, last ? cur->ret_written : TY_NONE);
+            expr(e, last ? cur->retWritten : TY_NONE);
             if (!last) fail(e->pos, "this value is not used");
             s->tail = true;
             rets.push_back({e->pos, e->type});
             break;
         }
-        case S_VAR: {
+        case S_VAR:
+        {
             Var* v = s->var;
-            if (s->unpack) {
+            if (s->unpack)
+            {
                 // The hidden variable of var a, b = ...
                 Type et = expr(s->e);
                 if (et == TY_VOID) fail(s->e->pos, "this call gives no value");
-                size_t n = is_tuple(et) ? et->st->fields.size() : 1;
-                if (n != (size_t)s->unpack) {
+                size_t n = isTuple(et) ? et->st->fields.size() : 1;
+                if (n != (size_t)s->unpack)
+                {
                     fail(s->e->pos, "this gives " + std::to_string(n) + (n == 1 ? " value" : " values") +
                                     ", but there are " + std::to_string(s->unpack) + " names");
                 }
@@ -3067,12 +3479,15 @@ struct Checker {
                 break;
             }
             Type t = resolve(s->texpr);
-            if (s->e) {
+            if (s->e)
+            {
                 Type et = expr(s->e, t);
-                need_value(s->e, et);
-                if (t) need_type(s->e, et, t, "'" + v->name + "'");
+                needValue(s->e, et);
+                if (t) needType(s->e, et, t, "'" + v->name + "'");
                 t = et;
-            } else if (t == TY_NONE) {
+            }
+            else if (t == TY_NONE)
+            {
                 fail(s->pos, "'" + v->name + "' needs a type or a value, like 'var " +
                              v->name + " = 0'");
             }
@@ -3080,39 +3495,49 @@ struct Checker {
             declare(v);
             break;
         }
-        case S_ASSIGN: {
+        case S_ASSIGN:
+        {
             Expr* target = s->e2;
-            if (target->kind == E_NAME) {
+            if (target->kind == E_NAME)
+            {
                 const std::string& n = target->text;
                 Var* v = lookup(n, target->pos);
-                if (!v) {
+                if (!v)
+                {
                     if (consts.count(n)) fail(target->pos, "'" + n + "' is a constant and cannot be changed");
                     if (fns.count(n)) fail(target->pos, "'" + n + "' is a function and cannot be changed");
                     fail(target->pos, "unknown name '" + n + "'");
                 }
-                if (v->is_const) fail(target->pos, "'" + n + "' is a const and cannot be changed");
+                if (v->isConst) fail(target->pos, "'" + n + "' is a const and cannot be changed");
                 if (!v->mut) fail(target->pos, "loop variable '" + n + "' cannot be changed");
                 target->var = v;
                 target->type = v->type;
-            } else if (target->kind == E_DEREF) {
+            }
+            else if (target->kind == E_DEREF)
+            {
                 expr(target);
-            } else if (target->kind == E_FIELD || target->kind == E_INDEX) {
+            }
+            else if (target->kind == E_FIELD || target->kind == E_INDEX)
+            {
                 expr(target);
-                make_entry(target);  // m[k] = v makes the entry
+                makeEntry(target);  // m[k] = v makes the entry
                 bool global = target->kind == E_NAME && target->var;  // math.score
                 if (target->kind == E_INDEX && target->lhs->type == TY_STR)
                     fail(target->pos, "strings cannot be changed; make a new one, like a + b");
                 if (!global && ((target->kind != E_FIELD && target->kind != E_INDEX &&
                                  target->kind != E_MAPAT) || !addressable(target)))
                     fail(target->pos, "only variables, their fields and list items can be assigned to");
-            } else {
+            }
+            else
+            {
                 fail(target->pos, "only variables and their fields can be assigned to");
             }
             Type et = expr(s->e, target->type);
-            need_type(s->e, et, target->type, "'" + target->text + "'");
+            needType(s->e, et, target->type, "'" + target->text + "'");
             break;
         }
-        case S_IF: {
+        case S_IF:
+        {
             // Last in a function, with an else: each branch's last value
             // is the function's result.
             bool tail = last && !s->els.empty();
@@ -3129,15 +3554,17 @@ struct Checker {
             labels.pop_back();
             loops--;
             break;
-        case S_FOR: {
-            if (s->each) {
-                for_each(s);
+        case S_FOR:
+        {
+            if (s->each)
+            {
+                forEach(s);
                 break;
             }
             Type a = expr(s->e);
             Type b = expr(s->e2);
-            if (a != TY_INT) fail(s->e->pos, "range start must be an int, got " + type_name(a));
-            if (b != TY_INT) fail(s->e2->pos, "range end must be an int, got " + type_name(b));
+            if (a != TY_INT) fail(s->e->pos, "range start must be an int, got " + typeName(a));
+            if (b != TY_INT) fail(s->e2->pos, "range end must be an int, got " + typeName(b));
             size_t mark = vis.size();
             s->var->type = TY_INT;
             s->var->mut = false;
@@ -3154,20 +3581,23 @@ struct Checker {
             match(s, last);
             break;
         case S_DEFER:
-            no_jumps(s->body, false);
+            noJumps(s->body, false);
             block(s->body);
             break;
-        case S_RETURN: {
+        case S_RETURN:
+        {
             Type t = TY_VOID;
-            if (s->e) {
-                t = expr(s->e, cur->ret_written);
-                if (t == TY_VOID) need_value(s->e, t);  // several values are fine here
+            if (s->e)
+            {
+                t = expr(s->e, cur->retWritten);
+                if (t == TY_VOID) needValue(s->e, t);  // several values are fine here
             }
             rets.push_back({s->e ? s->e->pos : s->pos, t});
             break;
         }
         case S_BREAK:
-        case S_CONTINUE: {
+        case S_CONTINUE:
+        {
             const char* w = s->kind == S_BREAK ? "'break'" : "'continue'";
             if (!loops) fail(s->pos, std::string(w) + " is only allowed inside a loop");
             bool found = s->label.empty();
@@ -3179,19 +3609,22 @@ struct Checker {
     }
 
     // for x in list: x is the element itself, so changing x changes it.
-    void for_each(Stmt* s) {
+    void forEach(Stmt* s)
+    {
         Type ct = expr(s->e);
-        if (is_map(ct)) {
-            for_map(s);
+        if (isMap(ct))
+        {
+            forMap(s);
             return;
         }
         if (ct->kind != K_LIST && ct->kind != K_ARRAY)
-            fail(s->e->pos, "a for loop goes over a range, a list or an array, not " + type_name(ct));
+            fail(s->e->pos, "a for loop goes over a range, a list or an array, not " + typeName(ct));
         size_t mark = vis.size();
         s->var->type = ct->elem;
         s->var->ref = true;
         declare(s->var);
-        if (s->var2) {
+        if (s->var2)
+        {
             s->var2->type = TY_INT;
             s->var2->mut = false;
             declare(s->var2);
@@ -3207,11 +3640,12 @@ struct Checker {
     // for k, v in m: becomes a loop over the entries,
     //     for (i) in 0..m.len { var k = m.(keys)[(i)]  var v = m.(vals)[(i)]  ... }
     // k and v are copies, in the order the keys were added.
-    void for_map(Stmt* s) {
+    void forMap(Stmt* s)
+    {
         Expr* m = s->e;
         if (!addressable(m)) fail(m->pos, "keep the map in a variable to loop over it");
         Var* at = new Var;
-        at->name = "(entry " + std::to_string(++entry_count) + ")";
+        at->name = "(entry " + std::to_string(++entryCount) + ")";
         at->pos = s->pos;
         auto item = [&](Var* v, int k) {
             Expr* i = new Expr;
@@ -3221,7 +3655,7 @@ struct Checker {
             Expr* x = new Expr;
             x->kind = E_INDEX;
             x->pos = v->pos;
-            x->lhs = map_field(m, k);
+            x->lhs = mapField(m, k);
             x->rhs = i;
             Stmt* d = new Stmt;
             d->kind = S_VAR;
@@ -3239,7 +3673,7 @@ struct Checker {
         Expr* len = new Expr;
         len->kind = E_LEN;
         len->pos = s->pos;
-        len->lhs = map_field(m, MAP_KEYS);
+        len->lhs = mapField(m, MAP_KEYS);
         len->type = TY_INT;
         s->var = at;
         s->var2 = nullptr;
@@ -3248,60 +3682,69 @@ struct Checker {
         s->e2 = len;
         stmt(s, false);  // now a range loop
     }
-    int entry_count = 0;
+    int entryCount = 0;
     std::vector<std::string> labels;  // names of the loops we are in ("" if none)
 
     // A deferred statement runs on the way out of a block, so it cannot
     // jump out itself (a break inside a loop of its own is fine).
-    static void no_jumps(const std::vector<Stmt*>& list, bool in_loop) {
-        for (Stmt* s : list) {
+    static void noJumps(const std::vector<Stmt*>& list, bool inLoop)
+    {
+        for (Stmt* s : list)
+        {
             bool jump = s->kind == S_RETURN ||
-                        (!in_loop && (s->kind == S_BREAK || s->kind == S_CONTINUE));
+                        (!inLoop && (s->kind == S_BREAK || s->kind == S_CONTINUE));
             if (jump) fail(s->pos, "a deferred statement cannot return, break or continue");
             bool loop = s->kind == S_WHILE || s->kind == S_FOR;
-            no_jumps(s->body, in_loop || loop);
-            no_jumps(s->els, in_loop);
-            for (Arm& a : s->arms) no_jumps(a.body, in_loop);
+            noJumps(s->body, inLoop || loop);
+            noJumps(s->els, inLoop);
+            for (Arm& a : s->arms) noJumps(a.body, inLoop);
         }
     }
 
     // match as a value: checked like a match statement, then made into
     // if x == a || x == b { 1 } else if ... { } else { }
-    Type match_value(Expr* e, Type want) {
+    Type matchValue(Expr* e, Type want)
+    {
         Expr* x = e->lhs;
         Type t = expr(x);
-        if (!is_int(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
-            fail(x->pos, "match works on enums, ints, bools and strings, not " + type_name(t));
-        if (has_call(x)) fail(x->pos, "put this value in a variable first; a match used as a value looks at it once per arm");
+        if (!isInt(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
+            fail(x->pos, "match works on enums, ints, bools and strings, not " + typeName(t));
+        if (hasCall(x)) fail(x->pos, "put this value in a variable first; a match used as a value looks at it once per arm");
         std::set<int64_t> seen;
-        std::set<std::string> seen_text;
+        std::set<std::string> seenText;
         bool other = false;
-        for (size_t k = 0; k < e->pats.size(); k++) {
-            if (e->pats[k].empty()) {
+        for (size_t k = 0; k < e->pats.size(); k++)
+        {
+            if (e->pats[k].empty())
+            {
                 if (k + 1 != e->pats.size()) fail(e->args[k]->pos, "'else' must be the last arm of a match");
                 other = true;
             }
-            for (Expr* p : e->pats[k]) {
+            for (Expr* p : e->pats[k])
+            {
                 Val v = eval(p, t);
                 if (v.type != t)
-                    fail(p->pos, "this case is " + type_name(v.type) + ", but the match is on " + type_name(t));
-                bool dup = t == TY_STR ? !seen_text.insert(v.text).second : !seen.insert(v.num).second;
+                    fail(p->pos, "this case is " + typeName(v.type) + ", but the match is on " + typeName(t));
+                bool dup = t == TY_STR ? !seenText.insert(v.text).second : !seen.insert(v.num).second;
                 if (dup) fail(p->pos, "this case is already covered");
             }
         }
-        if (!other) {
+        if (!other)
+        {
             size_t all = t == TY_BOOL ? 2 : t->kind == K_ENUM ? t->en->items.size() : 0;
-            if (all == 0) fail(e->pos, "a match on " + type_name(t) + " needs an 'else =>' arm");
+            if (all == 0) fail(e->pos, "a match on " + typeName(t) + " needs an 'else =>' arm");
             if (seen.size() < all) fail(e->pos, "this match misses some cases (add them, or an 'else =>' arm)");
         }
         // Build the if chain from the last arm back. The last arm needs no
         // test: every other case is covered before it.
         Expr* chain = e->args.back();
-        for (size_t k = e->args.size() - 1; k-- > 0;) {
+        for (size_t k = e->args.size() - 1; k-- > 0;)
+        {
             Expr* test = nullptr;
-            for (Expr* p : e->pats[k]) {
-                Expr* eq = binary_of(T_EQ, x, p, p->pos);
-                test = test ? binary_of(T_OR, test, eq, p->pos) : eq;
+            for (Expr* p : e->pats[k])
+            {
+                Expr* eq = binaryOf(T_EQ, x, p, p->pos);
+                test = test ? binaryOf(T_OR, test, eq, p->pos) : eq;
             }
             Expr* i = new Expr;
             i->kind = E_IF;
@@ -3315,7 +3758,8 @@ struct Checker {
         return expr(e, want);
     }
 
-    static Expr* binary_of(Tok op, Expr* l, Expr* r, Pos p) {
+    static Expr* binaryOf(Tok op, Expr* l, Expr* r, Pos p)
+    {
         Expr* e = new Expr;
         e->kind = E_BINARY;
         e->pos = p;
@@ -3325,48 +3769,55 @@ struct Checker {
         return e;
     }
 
-    static bool has_call(Expr* e) {
+    static bool hasCall(Expr* e)
+    {
         if (!e) return false;
         if (e->kind == E_CALL || e->kind == E_LIST || e->kind == E_INTERP || e->kind == E_MAPAT) return true;
-        if (has_call(e->lhs) || has_call(e->rhs)) return true;
+        if (hasCall(e->lhs) || hasCall(e->rhs)) return true;
         for (Expr* a : e->args)
-            if (has_call(a)) return true;
+            if (hasCall(a)) return true;
         return false;
     }
 
-    void match(Stmt* s, bool last = false) {
+    void match(Stmt* s, bool last = false)
+    {
         Type t = expr(s->e);
-        if (is_tagged(t)) {
-            match_tagged(s, t);
+        if (isTagged(t))
+        {
+            matchTagged(s, t);
             t = expr(s->e);
         }
-        if (!is_int(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
-            fail(s->e->pos, "match works on enums, ints, bools and strings, not " + type_name(t));
+        if (!isInt(t) && t != TY_BOOL && t != TY_STR && t->kind != K_ENUM)
+            fail(s->e->pos, "match works on enums, ints, bools and strings, not " + typeName(t));
 
         std::map<int64_t, Pos> seen;
-        std::map<std::string, Pos> seen_text;
+        std::map<std::string, Pos> seenText;
         bool other = false;
-        for (size_t k = 0; k < s->arms.size(); k++) {
+        for (size_t k = 0; k < s->arms.size(); k++)
+        {
             Arm& arm = s->arms[k];
-            if (arm.other) {
+            if (arm.other)
+            {
                 if (k + 1 != s->arms.size()) fail(arm.pos, "'else' must be the last arm of a match");
                 other = true;
             }
-            for (Expr* p : arm.pats) {
+            for (Expr* p : arm.pats)
+            {
                 Val v = eval(p, t);
                 if (v.type != t)
-                    fail(p->pos, "this case is " + type_name(v.type) + ", but the match is on " + type_name(t));
-                if (t == TY_STR) {
-                    auto it = seen_text.find(v.text);
-                    if (it != seen_text.end())
-                        fail(p->pos, "this case is already covered on line " + line_of(it->second));
-                    seen_text[v.text] = p->pos;
+                    fail(p->pos, "this case is " + typeName(v.type) + ", but the match is on " + typeName(t));
+                if (t == TY_STR)
+                {
+                    auto it = seenText.find(v.text);
+                    if (it != seenText.end())
+                        fail(p->pos, "this case is already covered on line " + lineOf(it->second));
+                    seenText[v.text] = p->pos;
                     arm.texts.push_back(v.text);
                     continue;
                 }
                 auto it = seen.find(v.num);
                 if (it != seen.end())
-                    fail(p->pos, "this case is already covered on line " + line_of(it->second));
+                    fail(p->pos, "this case is already covered on line " + lineOf(it->second));
                 seen[v.num] = p->pos;
                 arm.vals.push_back(v.num);
             }
@@ -3375,15 +3826,19 @@ struct Checker {
         if (other) return;
 
         // Without 'else', every case must be covered.
-        if (is_int(t) || t == TY_STR)
-            fail(s->pos, "a match on " + type_name(t) + " needs an 'else =>' arm");
+        if (isInt(t) || t == TY_STR)
+            fail(s->pos, "a match on " + typeName(t) + " needs an 'else =>' arm");
         std::string missing;
-        if (t == TY_BOOL) {
+        if (t == TY_BOOL)
+        {
             if (!seen.count(1)) missing += "true";
             if (!seen.count(0)) missing += missing.empty() ? "false" : ", false";
-        } else {
+        }
+        else
+        {
             EnumDecl* en = t->en;
-            for (size_t k = 0; k < en->items.size(); k++) {
+            for (size_t k = 0; k < en->items.size(); k++)
+            {
                 if (seen.count((int64_t)k)) continue;
                 if (!missing.empty()) missing += ", ";
                 missing += "." + en->items[k];
@@ -3396,10 +3851,12 @@ struct Checker {
     // ---- expressions ----
 
     // want: the type expected here, if known (lets '.Name' find its
-    // enum). interp_ok: a string with {values} is allowed here.
-    Type expr(Expr* e, Type want = TY_NONE, bool interp_ok = false) {
+    // enum). interpOk: a string with {values} is allowed here.
+    Type expr(Expr* e, Type want = TY_NONE, bool interpOk = false)
+    {
         Type t = TY_NONE;
-        switch (e->kind) {
+        switch (e->kind)
+        {
         case E_INT: t = TY_INT; break;
         case E_FLOAT: t = TY_F64; break;
         case E_BOOL: t = TY_BOOL; break;
@@ -3407,45 +3864,47 @@ struct Checker {
         case E_ENUMVAL: t = e->type; break;
         case E_FNREF: t = e->type; break;  // already checked
         case E_MAPAT: t = e->type; break;
-        case E_MATCH: return match_value(e, want);
-        case E_ADDR: {
+        case E_MATCH: return matchValue(e, want);
+        case E_ADDR:
+        {
             Expr* x = e->lhs;
             Type xt = expr(x);
             if (x->kind == E_MAPAT) fail(e->pos, "a map's values can move as it grows, so '&' cannot point at one");
             if (!addressable(x)) fail(e->pos, "'&' needs a variable, a field or a list item");
-            bool list_item = x->kind == E_INDEX && x->lhs->type->kind == K_LIST;
-            if (packed(xt) && xt->kind == K_INT && !xt->unsig && !list_item)
+            bool listItem = x->kind == E_INDEX && x->lhs->type->kind == K_LIST;
+            if (packed(xt) && xt->kind == K_INT && !xt->unsig && !listItem)
                 fail(e->pos, "'&' of an i8 works on list items only; use an int");
-            if (x->kind == E_NAME && x->var) x->var->addr_taken = true;
-            t = ptr_to(xt);
+            if (x->kind == E_NAME && x->var) x->var->addrTaken = true;
+            t = ptrTo(xt);
             break;
         }
         case E_INTERP:
-            (void)interp_ok;
-            for (Expr* part : e->args) {
-                need_value(part, expr(part));
+            (void)interpOk;
+            for (Expr* part : e->args)
+            {
+                needValue(part, expr(part));
                 printed(part->type, part->pos);
             }
             t = TY_STR;
             break;
         case E_INDEX: t = index(e); break;
-        case E_LIST: t = list_lit(e, want); break;
+        case E_LIST: t = listLit(e, want); break;
         case E_LEN: t = TY_INT; break;
         case E_NAME: t = name(e); break;
         case E_CALL:
-            if (e->lhs->kind == E_DOTNAME && is_tagged(want))
-                return make_variant(e, want, e->lhs->text, e->lhs->pos);  // .Circle(2.0)
+            if (e->lhs->kind == E_DOTNAME && isTagged(want))
+                return makeVariant(e, want, e->lhs->text, e->lhs->pos);  // .Circle(2.0)
             t = call(e, false);
             break;
         case E_FIELD: t = field(e); break;
         case E_DOTNAME:
-            if (is_tagged(want)) return make_variant(e, want, e->text, e->pos);  // .Empty
-            if (!want || want->kind != K_ENUM) fail(e->pos, unknown_enum(e));
+            if (isTagged(want)) return makeVariant(e, want, e->text, e->pos);  // .Empty
+            if (!want || want->kind != K_ENUM) fail(e->pos, unknownEnum(e));
             e->kind = E_ENUMVAL;
             e->num = member(want, e->text, e->pos);
             t = want;
             break;
-        case E_STRUCTLIT: t = struct_lit(e); break;
+        case E_STRUCTLIT: t = structLit(e); break;
         case E_NIL:
             // nil takes the pointer type the place expects.
             if (!want || want->kind != K_PTR)
@@ -3454,55 +3913,62 @@ struct Checker {
             e->num = 0;
             t = want;
             break;
-        case E_DEREF: {
+        case E_DEREF:
+        {
             Type pt = expr(e->lhs);
-            if (pt->kind != K_PTR) fail(e->pos, "'^' needs a pointer, got " + type_name(pt));
+            if (pt->kind != K_PTR) fail(e->pos, "'^' needs a pointer, got " + typeName(pt));
             t = pt->elem;
             break;
         }
-        case E_UNARY: t = unary_type(e, expr(e->lhs)); break;
-        case E_TUPLE: {
+        case E_UNARY: t = unaryType(e, expr(e->lhs)); break;
+        case E_TUPLE:
+        {
             // return a, b: the values become a struct literal of their tuple.
-            bool fit = is_tuple(want) && want->st->fields.size() == e->args.size();
+            bool fit = isTuple(want) && want->st->fields.size() == e->args.size();
             std::vector<Type> ts;
-            for (size_t k = 0; k < e->args.size(); k++) {
+            for (size_t k = 0; k < e->args.size(); k++)
+            {
                 Type at = expr(e->args[k], fit ? want->st->fields[k]->type : TY_NONE);
-                need_value(e->args[k], at);
+                needValue(e->args[k], at);
                 ts.push_back(at);
             }
-            t = tuple_of(ts);
+            t = tupleOf(ts);
             e->kind = E_STRUCTLIT;
             e->fields = t->st->fields;
             break;
         }
-        case E_IF: {
+        case E_IF:
+        {
             Type c = expr(e->lhs);
-            if (c != TY_BOOL) fail(e->lhs->pos, "the condition of 'if' must be a bool, got " + type_name(c));
+            if (c != TY_BOOL) fail(e->lhs->pos, "the condition of 'if' must be a bool, got " + typeName(c));
             Expr* x = e->rhs;
             Expr* y = e->args[0];
             Type a = x->kind == E_DOTNAME || x->kind == E_NIL ? TY_NONE : expr(x, want);
             Type b = expr(y, want ? want : a);
             if (!a) a = expr(x, want ? want : b);
-            need_value(x, a);
-            need_value(y, b);
+            needValue(x, a);
+            needValue(y, b);
             // if c { 1 } else { 2.5 }: the whole number becomes an f64.
             join(x, a, y, b);
             if (a != b)
                 fail(e->pos, "both branches of this 'if' must give the same type, got " +
-                             type_name(a) + " and " + type_name(b));
+                             typeName(a) + " and " + typeName(b));
             t = a;
             break;
         }
-        case E_BINARY: {
+        case E_BINARY:
+        {
             // The left side's type helps the right side: s == .Walk
             Type l, r;
-            if (e->op == T_PLUS && e->lhs->kind != E_DOTNAME) {
+            if (e->op == T_PLUS && e->lhs->kind != E_DOTNAME)
+            {
                 l = expr(e->lhs);
-                if (l == TY_STR) {
+                if (l == TY_STR)
+                {
                     // a + b on strings is "{a}{b}"
                     r = expr(e->rhs);
                     if (r != TY_STR)
-                        fail(e->pos, "'+' joins two strings, got str and " + type_name(r) +
+                        fail(e->pos, "'+' joins two strings, got str and " + typeName(r) +
                                      "; use \"{a}{b}\" for other values");
                     Expr* x = e->lhs;
                     Expr* y = e->rhs;
@@ -3514,10 +3980,14 @@ struct Checker {
                 }
                 r = expr(e->rhs, l);
                 join(e->lhs, l, e->rhs, r);
-            } else if (e->lhs->kind == E_DOTNAME || e->lhs->kind == E_NIL) {
+            }
+            else if (e->lhs->kind == E_DOTNAME || e->lhs->kind == E_NIL)
+            {
                 r = expr(e->rhs);
                 l = expr(e->lhs, r);
-            } else {
+            }
+            else
+            {
                 l = expr(e->lhs);
                 r = expr(e->rhs, l);
                 // 2 * x, x * (WIDTH - 1): a constant whole number next to
@@ -3525,11 +3995,12 @@ struct Checker {
                 if (e->op != T_SHL && e->op != T_SHR) join(e->lhs, l, e->rhs, r);
             }
             bool order = e->op == T_LT || e->op == T_LE || e->op == T_GT || e->op == T_GE;
-            if (order && l == TY_STR && r == TY_STR) {
+            if (order && l == TY_STR && r == TY_STR)
+            {
                 // a < b on strings: _smolder_str_cmp(a, b) < 0
                 Expr* c = new Expr;
                 c->pos = e->pos;
-                internal_call(c, "_smolder_str_cmp", {e->lhs, e->rhs});
+                internalCall(c, "_smolder_str_cmp", {e->lhs, e->rhs});
                 Expr* zero = new Expr;
                 zero->kind = E_INT;
                 zero->pos = e->pos;
@@ -3538,53 +4009,61 @@ struct Checker {
                 e->rhs = zero;
                 l = r = TY_INT;
             }
-            t = binary_type(e, l, r);
+            t = binaryType(e, l, r);
             break;
         }
         }
         e->type = t;
-        if (want && adapts(e, t, want)) {
-            const_to(e, want);
+        if (want && adapts(e, t, want))
+        {
+            constTo(e, want);
             t = want;
         }
         return t;
     }
 
-    Type name(Expr* e) {
-        if (e->fn && e->fn->lambda) return fn_value(e, e->fn);
+    Type name(Expr* e)
+    {
+        if (e->fn && e->fn->lambda) return fnValue(e, e->fn);
         const std::string& n = e->text;
         InFile in(file, e->scope >= 0 ? e->scope : file);
-        if (Var* v = lookup(n, e->pos, e->scope >= 0)) {
+        if (Var* v = lookup(n, e->pos, e->scope >= 0))
+        {
             e->var = v;
             return v->type;
         }
-        if (Const* c = consts.get(n)) {
-            eval_const(c);
+        if (Const* c = consts.get(n))
+        {
+            evalConst(c);
             e->con = c;
             return c->type;
         }
         if (e->scope >= 0 && !fns.count(n) && !types.count(n))
-            fail(e->pos, "'" + file_name(e->scope) + "' has no '" + n + "'");
+            fail(e->pos, "'" + fileName(e->scope) + "' has no '" + n + "'");
         if (types.count(n)) fail(e->pos, "'" + n + "' is a type, not a value");
         if (builtin(n)) fail(e->pos, "'" + n + "' is built in; call it with ()");
-        if (Fn* g = fns.get(n); g && !hidden(n)) return fn_value(e, g);
+        if (Fn* g = fns.get(n); g && !hidden(n)) return fnValue(e, g);
         fail(e->pos, "unknown name '" + n + "'");
     }
 
     // A function used as a value: var f = add
-    Type fn_value(Expr* e, Fn* g) {
+    Type fnValue(Expr* e, Fn* g)
+    {
         if (g->ext) fail(e->pos, "extern functions cannot be used as values yet; wrap it in a function");
         if (g->owner) fail(e->pos, "methods cannot be used as values yet; wrap it in a function");
         if (!g->tparams.empty() && g->binds.empty())
             fail(e->pos, "'" + g->name + "' works for any type (it has <...>), so it cannot be a value; wrap it in a fn");
-        if (g->lambda && g->state == 0) {
+        if (g->lambda && g->state == 0)
+        {
             g->outer = vis;  // it may use these
-            check_fn(g);
+            checkFn(g);
         }
-        Type ret = g->ret_written;
-        if (!ret) {
-            check_fn(g);
-            if (g->state == 1) {
+        Type ret = g->retWritten;
+        if (!ret)
+        {
+            checkFn(g);
+            if (g->state == 1)
+            {
                 fail(e->pos, "'" + g->name + "' is still being checked, so its return type must be "
                              "written, like '" + g->name + " :: fn(...) -> int'");
             }
@@ -3595,17 +4074,19 @@ struct Checker {
         e->kind = E_FNREF;
         e->fn = g;
         cur->calls.push_back(g);
-        return fn_type(ps, ret);
+        return fnType(ps, ret);
     }
 
     // ---- enums with values ----
 
     // Shape.Circle(2.0) or .Empty: a struct literal of the tag and values.
-    Type make_variant(Expr* e, Type t, const std::string& name, Pos at) {
+    Type makeVariant(Expr* e, Type t, const std::string& name, Pos at)
+    {
         EnumDecl* en = t->st->tagged;
         int64_t k = member(en->type, name, at);
         std::vector<Field*>& d = en->data[(size_t)k];
-        if (e->args.size() != d.size()) {
+        if (e->args.size() != d.size())
+        {
             fail(at, "." + name + " takes " + count(d.size()) + ", got " + std::to_string(e->args.size()));
         }
         Expr* tag = new Expr;
@@ -3615,10 +4096,11 @@ struct Checker {
         tag->type = en->type;
         std::vector<Expr*> args = {tag};
         e->fields = {t->st->fields[0]};
-        for (size_t j = 0; j < d.size(); j++) {
+        for (size_t j = 0; j < d.size(); j++)
+        {
             Type vt = expr(e->args[j], d[j]->type);
-            need_value(e->args[j], vt);
-            need_type(e->args[j], vt, d[j]->type, "'" + d[j]->name.substr(d[j]->name.find('.') + 1) + "'");
+            needValue(e->args[j], vt);
+            needType(e->args[j], vt, d[j]->type, "'" + d[j]->name.substr(d[j]->name.find('.') + 1) + "'");
             args.push_back(e->args[j]);
             e->fields.push_back(d[j]);
         }
@@ -3631,11 +4113,12 @@ struct Checker {
 
     // match on an enum with values: the match looks at the tag, and an
     // arm like .Circle(r) starts with 'var r = x.Circle.radius'.
-    void match_tagged(Stmt* s, Type t) {
+    void matchTagged(Stmt* s, Type t)
+    {
         Expr* x = s->e;
-        if (has_call(x)) fail(x->pos, "put this value in a variable first, then match on it");
+        if (hasCall(x)) fail(x->pos, "put this value in a variable first, then match on it");
         EnumDecl* en = t->st->tagged;
-        auto field_of = [&](const std::string& n, Pos at) {
+        auto fieldOf = [&](const std::string& n, Pos at) {
             Expr* f = new Expr;
             f->kind = E_FIELD;
             f->pos = at;
@@ -3643,8 +4126,10 @@ struct Checker {
             f->text = n;
             return f;
         };
-        for (Arm& arm : s->arms) {
-            for (Expr*& p : arm.pats) {
+        for (Arm& arm : s->arms)
+        {
+            for (Expr*& p : arm.pats)
+            {
                 if (p->kind != E_CALL || p->lhs->kind != E_DOTNAME) continue;
                 std::string name = p->lhs->text;
                 if (arm.pats.size() > 1) fail(p->pos, "an arm that takes out values can have only one case");
@@ -3654,7 +4139,8 @@ struct Checker {
                     fail(p->pos, "." + name + " has " + std::to_string(d.size()) + " values, but " +
                                  std::to_string(p->args.size()) + " names are given");
                 std::vector<Stmt*> head;
-                for (size_t j = 0; j < d.size(); j++) {
+                for (size_t j = 0; j < d.size(); j++)
+                {
                     Expr* n = p->args[j];
                     if (n->kind != E_NAME) fail(n->pos, "write a name here, to take out the value");
                     if (n->text == "_") continue;
@@ -3664,24 +4150,27 @@ struct Checker {
                     v->var = new Var;
                     v->var->name = n->text;
                     v->var->pos = n->pos;
-                    v->e = field_of(d[j]->name, n->pos);
+                    v->e = fieldOf(d[j]->name, n->pos);
                     head.push_back(v);
                 }
                 arm.body.insert(arm.body.begin(), head.begin(), head.end());
                 p = p->lhs;  // just .Circle
             }
         }
-        s->e = field_of("(tag)", x->pos);
+        s->e = fieldOf("(tag)", x->pos);
     }
 
     // ---- generic functions ----
 
     // Match a parameter's written type against an argument's type, and
     // note what each T stands for.
-    void bind(TypeExpr* te, Type t, std::map<std::string, Type>& b, Pos at) {
+    void bind(TypeExpr* te, Type t, std::map<std::string, Type>& b, Pos at)
+    {
         if (!te || !t) return;
-        if (te->generic) {
-            if (te->ptr) {  // ^T
+        if (te->generic)
+        {
+            if (te->ptr)  // ^T
+            {
                 if (t->kind != K_PTR) return;
                 t = t->elem;
             }
@@ -3693,44 +4182,50 @@ struct Checker {
         }
         if (te->list && t->kind == K_LIST) bind(te->elem, t->elem, b, at);
         if (te->count && t->kind == K_ARRAY) bind(te->elem, t->elem, b, at);
-        if (te->key && is_map(t)) {
+        if (te->key && isMap(t))
+        {
             bind(te->key, t->key, b, at);
             bind(te->elem, t->elem, b, at);
         }
-        if (te->fn && t->kind == K_FN && te->params.size() == t->params.size()) {
+        if (te->fn && t->kind == K_FN && te->params.size() == t->params.size())
+        {
             for (size_t k = 0; k < te->params.size(); k++) bind(te->params[k], t->params[k], b, at);
             if (te->ret) bind(te->ret, t->ret, b, at);
         }
     }
 
     // The copy of generic function g for the types of e's arguments.
-    Fn* copy_for(Fn* g, Expr* e, size_t first) {
-        size_t n_args = g->params.size() - first;
-        if (e->args.size() != n_args)
-            fail(e->pos, "'" + g->name + "' takes " + count(n_args) + ", got " + std::to_string(e->args.size()));
+    Fn* copyFor(Fn* g, Expr* e, size_t first)
+    {
+        size_t nArgs = g->params.size() - first;
+        if (e->args.size() != nArgs)
+            fail(e->pos, "'" + g->name + "' takes " + count(nArgs) + ", got " + std::to_string(e->args.size()));
         std::map<std::string, Type> b;
-        for (size_t k = 0; k < e->args.size(); k++) {
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
             Var* p = g->params[first + k];
             Type t = expr(e->args[k]);
-            need_value(e->args[k], t);
+            needValue(e->args[k], t);
             bind(p->texpr, t, b, e->args[k]->pos);
         }
         std::vector<Type> key;
         std::string name = g->name + "[";
-        for (const std::string& n : g->tparams) {
+        for (const std::string& n : g->tparams)
+        {
             if (!b.count(n)) fail(e->pos, "cannot tell what " + n + " is in this call to '" + g->name + "'; use it in a parameter");
             name += (key.empty() ? "" : ", ") + b[n]->name;
             key.push_back(b[n]);
         }
         Fn*& c = g->copies[key];
         if (c) return c;
-        c = copy_fn(g, b);
+        c = copyFn(g, b);
         c->name = name + "]";
         signature(c);
         return c;
     }
 
-    Fn* copy_fn(Fn* g, const std::map<std::string, Type>& b) {
+    Fn* copyFn(Fn* g, const std::map<std::string, Type>& b)
+    {
         Fn* c = new Fn(*g);
         c->tparams.clear();
         c->copies.clear();
@@ -3742,77 +4237,88 @@ struct Checker {
         c->captures.clear();
         c->params.clear();
         for (Var* p : g->params) c->params.push_back(new Var(*p));
-        c->body = copy_list(g->body, b);
+        c->body = copyList(g->body, b);
         m.fns.push_back(c);
         return c;
     }
 
-    Expr* copy_expr(Expr* e, const std::map<std::string, Type>& b) {
+    Expr* copyExpr(Expr* e, const std::map<std::string, Type>& b)
+    {
         if (!e) return nullptr;
         Expr* c = new Expr(*e);
-        c->lhs = copy_expr(e->lhs, b);
-        c->rhs = copy_expr(e->rhs, b);
-        for (Expr*& x : c->args) x = copy_expr(x, b);
+        c->lhs = copyExpr(e->lhs, b);
+        c->rhs = copyExpr(e->rhs, b);
+        for (Expr*& x : c->args) x = copyExpr(x, b);
         for (auto& ps : c->pats)
-            for (Expr*& x : ps) x = copy_expr(x, b);
-        if (e->fn && e->fn->lambda) {
+            for (Expr*& x : ps) x = copyExpr(x, b);
+        if (e->fn && e->fn->lambda)
+        {
             // A fn written inside: a copy of its own, with the same T.
-            Fn* f = copy_fn(e->fn, b);
+            Fn* f = copyFn(e->fn, b);
             signature(f);
             c->fn = f;
         }
         return c;
     }
 
-    std::vector<Stmt*> copy_list(const std::vector<Stmt*>& list, const std::map<std::string, Type>& b) {
+    std::vector<Stmt*> copyList(const std::vector<Stmt*>& list, const std::map<std::string, Type>& b)
+    {
         std::vector<Stmt*> out;
-        for (Stmt* s : list) out.push_back(copy_stmt(s, b));
+        for (Stmt* s : list) out.push_back(copyStmt(s, b));
         return out;
     }
 
-    Stmt* copy_stmt(Stmt* s, const std::map<std::string, Type>& b) {
+    Stmt* copyStmt(Stmt* s, const std::map<std::string, Type>& b)
+    {
         Stmt* c = new Stmt(*s);
-        c->e = copy_expr(s->e, b);
-        c->e2 = copy_expr(s->e2, b);
+        c->e = copyExpr(s->e, b);
+        c->e2 = copyExpr(s->e2, b);
         if (s->var) c->var = new Var(*s->var);
         if (s->var2) c->var2 = new Var(*s->var2);
-        c->body = copy_list(s->body, b);
-        c->els = copy_list(s->els, b);
-        for (Arm& a : c->arms) {
-            for (Expr*& x : a.pats) x = copy_expr(x, b);
-            a.body = copy_list(a.body, b);
+        c->body = copyList(s->body, b);
+        c->els = copyList(s->els, b);
+        for (Arm& a : c->arms)
+        {
+            for (Expr*& x : a.pats) x = copyExpr(x, b);
+            a.body = copyList(a.body, b);
         }
         return c;
     }
 
     // Call a function value (a variable, field or list item of type fn(...)).
-    Type call_value(Expr* e, Type ft) {
+    Type callValue(Expr* e, Type ft)
+    {
         e->fn = nullptr;
         e->lhs->type = ft;
         if (e->args.size() != ft->params.size())
             fail(e->pos, "this " + ft->name + " takes " + count(ft->params.size()) + ", got " +
                          std::to_string(e->args.size()));
-        for (size_t k = 0; k < e->args.size(); k++) {
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
             Type t = expr(e->args[k], ft->params[k]);
-            need_value(e->args[k], t);
-            need_type(e->args[k], t, ft->params[k], "argument " + std::to_string(k + 1));
+            needValue(e->args[k], t);
+            needType(e->args[k], t, ft->params[k], "argument " + std::to_string(k + 1));
         }
         return ft->ret;
     }
 
     // a.b: a field, an enum member like State.Idle, or a name from an
     // import like math.MAX.
-    Type field(Expr* e) {
-        int f = import_of(e->lhs);
-        if (f >= 0) {
-            not_private(e->text, e->pos);
+    Type field(Expr* e)
+    {
+        int f = importOf(e->lhs);
+        if (f >= 0)
+        {
+            notPrivate(e->text, e->pos);
             e->kind = E_NAME;
             e->scope = f;
             return name(e);
         }
-        if (Type t = type_named(e->lhs)) {
-            if (is_tagged(t)) return make_variant(e, t, e->text, e->pos);  // Shape.Empty
-            if (t->kind == K_ENUM) {
+        if (Type t = typeNamed(e->lhs))
+        {
+            if (isTagged(t)) return makeVariant(e, t, e->text, e->pos);  // Shape.Empty
+            if (t->kind == K_ENUM)
+            {
                 e->kind = E_ENUMVAL;
                 e->num = member(t, e->text, e->pos);
                 return t;
@@ -3823,42 +4329,48 @@ struct Checker {
         }
         Type bt = expr(e->lhs);
         if (e->text == "len" &&
-            (bt->kind == K_LIST || bt->kind == K_ARRAY || bt->kind == K_STR)) {
+            (bt->kind == K_LIST || bt->kind == K_ARRAY || bt->kind == K_STR))
+        {
             e->kind = E_LEN;
             return TY_INT;
         }
-        if (e->text == "len" && is_map(bt)) {
+        if (e->text == "len" && isMap(bt))
+        {
             e->kind = E_LEN;  // the length of its keys list
-            e->lhs = map_field(e->lhs, MAP_KEYS);
+            e->lhs = mapField(e->lhs, MAP_KEYS);
             return TY_INT;
         }
-        if (is_map(bt) && e->text[0] != '(')  // (keys) and friends are made by the compiler
+        if (isMap(bt) && e->text[0] != '(')  // (keys) and friends are made by the compiler
             fail(e->pos, bt->name + " has no field '" + e->text + "'; use m[key]");
         Type st = bt->kind == K_PTR ? bt->elem : bt;
-        if (Field* f = find_field(st, e->text)) {
+        if (Field* f = findField(st, e->text))
+        {
             e->field = f;
             return f->type;
         }
         if (st->methods.count(e->text))
             fail(e->pos, "'" + e->text + "' is a method; call it with ()");
-        if (st->kind != K_STRUCT) fail(e->pos, type_name(bt) + " has no fields");
+        if (st->kind != K_STRUCT) fail(e->pos, typeName(bt) + " has no fields");
         fail(e->pos, st->name + " has no field '" + e->text + "'");
     }
 
-    Type index(Expr* e) {
+    Type index(Expr* e)
+    {
         Type bt = expr(e->lhs);
-        if (is_map(bt)) return map_index(e, bt);
-        if (bt == TY_STR) {  // s[i]: the number of the character at i
+        if (isMap(bt)) return mapIndex(e, bt);
+        if (bt == TY_STR)  // s[i]: the number of the character at i
+        {
             Type it = expr(e->rhs);
-            if (it != TY_INT) fail(e->rhs->pos, "an index must be an int, got " + type_name(it));
+            if (it != TY_INT) fail(e->rhs->pos, "an index must be an int, got " + typeName(it));
             return TY_INT;
         }
         if (bt->kind != K_LIST && bt->kind != K_ARRAY)
-            fail(e->pos, type_name(bt) + " cannot be indexed with [ ]");
+            fail(e->pos, typeName(bt) + " cannot be indexed with [ ]");
         Type it = expr(e->rhs);
-        if (it != TY_INT) fail(e->rhs->pos, "an index must be an int, got " + type_name(it));
+        if (it != TY_INT) fail(e->rhs->pos, "an index must be an int, got " + typeName(it));
         if (bt->kind == K_ARRAY && e->rhs->kind == E_INT &&
-            (e->rhs->num < 0 || e->rhs->num >= bt->count)) {
+            (e->rhs->num < 0 || e->rhs->num >= bt->count))
+        {
             fail(e->rhs->pos, "index " + std::to_string(e->rhs->num) + " is outside " +
                               bt->name + " (0 to " + std::to_string(bt->count - 1) + ")");
         }
@@ -3866,35 +4378,43 @@ struct Checker {
     }
 
     // [a, b, c]: a list, or an array when one is expected.
-    Type list_lit(Expr* e, Type want) {
+    Type listLit(Expr* e, Type want)
+    {
         Type el = TY_NONE;
         size_t first = 0;
-        if (want && (want->kind == K_LIST || want->kind == K_ARRAY)) {
+        if (want && (want->kind == K_LIST || want->kind == K_ARRAY))
+        {
             el = want->elem;
-        } else {
+        }
+        else
+        {
             if (e->args.empty()) fail(e->pos, "an empty list needs a type, like 'var a: []int'");
             el = expr(e->args[0]);
-            need_value(e->args[0], el);
+            needValue(e->args[0], el);
             first = 1;
         }
-        for (size_t k = first; k < e->args.size(); k++) {
+        for (size_t k = first; k < e->args.size(); k++)
+        {
             Type t = expr(e->args[k], el);
-            need_value(e->args[k], t);
-            need_type(e->args[k], t, el, "this list holds " + type_name(el) + ", so each item");
+            needValue(e->args[k], t);
+            needType(e->args[k], t, el, "this list holds " + typeName(el) + ", so each item");
         }
-        if (want && want->kind == K_ARRAY) {
-            if ((int64_t)e->args.size() != want->count) {
+        if (want && want->kind == K_ARRAY)
+        {
+            if ((int64_t)e->args.size() != want->count)
+            {
                 fail(e->pos, want->name + " needs " + std::to_string(want->count) +
                              " values, got " + std::to_string(e->args.size()));
             }
             return want;
         }
-        return list_of(el);
+        return listOf(el);
     }
 
     // Make e a call of a built-in library function, with arguments that
     // are already checked.
-    Type internal_call(Expr* e, const std::string& name, const std::vector<Expr*>& args) {
+    Type internalCall(Expr* e, const std::string& name, const std::vector<Expr*>& args)
+    {
         Fn* g = fns.get(name);
         if (!g) fail(e->pos, "internal error: no " + name);
         Expr* c = new Expr;
@@ -3905,46 +4425,58 @@ struct Checker {
         e->lhs = c;
         e->args = args;
         e->self = nullptr;
-        e->list_op = 0;
+        e->listOp = 0;
         e->fn = g;
         cur->calls.push_back(g);
-        check_fn(g);
+        checkFn(g);
         e->type = g->ret;
         return g->ret;
     }
 
     // list.add(x) and the other list methods.
-    Type list_call(Expr* e, Type lt) {
+    Type listCall(Expr* e, Type lt)
+    {
         const std::string& n = e->lhs->text;
         Type el = lt->elem;
         auto item = [&](Expr* x) {
             Type t = expr(x, el);
-            need_value(x, t);
-            need_type(x, t, el, "this list holds " + type_name(el) + ", so the item");
+            needValue(x, t);
+            needType(x, t, el, "this list holds " + typeName(el) + ", so the item");
         };
-        auto at = [&](Expr* x) { int_arg(x, "the index"); };
+        auto at = [&](Expr* x) { intArg(x, "the index"); };
         Type ret = TY_VOID;
-        if (n == "add") {
-            arg_count(e, 1);
+        if (n == "add")
+        {
+            argCount(e, 1);
             item(e->args[0]);
-            e->list_op = LOP_ADD;
-        } else if (n == "insert") {
-            arg_count(e, 2);
+            e->listOp = LOP_ADD;
+        }
+        else if (n == "insert")
+        {
+            argCount(e, 2);
             at(e->args[0]);
             item(e->args[1]);
-            e->list_op = LOP_INSERT;
-        } else if (n == "remove") {
-            arg_count(e, 1);
+            e->listOp = LOP_INSERT;
+        }
+        else if (n == "remove")
+        {
+            argCount(e, 1);
             at(e->args[0]);
-            e->list_op = LOP_REMOVE;
-        } else if (n == "pop") {
-            arg_count(e, 0);
-            e->list_op = LOP_POP;
+            e->listOp = LOP_REMOVE;
+        }
+        else if (n == "pop")
+        {
+            argCount(e, 0);
+            e->listOp = LOP_POP;
             ret = el;
-        } else if (n == "clear") {
-            arg_count(e, 0);
-            e->list_op = LOP_CLEAR;
-        } else if (n == "sort_by") {
+        }
+        else if (n == "clear")
+        {
+            argCount(e, 0);
+            e->listOp = LOP_CLEAR;
+        }
+        else if (n == "sort_by")
+        {
             // list.sort_by(less) is sort_by(list, less), from the library.
             Expr* name = new Expr;
             name->kind = E_NAME;
@@ -3954,15 +4486,19 @@ struct Checker {
             e->lhs = name;
             e->args.insert(e->args.begin(), list);
             return call(e, true);
-        } else if (n == "sort") {
+        }
+        else if (n == "sort")
+        {
             // Small ints are kept as ints and f32s as f64s, so they
             // share those sorts.
-            arg_count(e, 0);
-            std::string w = packed(el) ? el->name : is_int(el) ? "int" : is_float(el) ? "f64" : el == TY_STR ? "str" : "";
+            argCount(e, 0);
+            std::string w = packed(el) ? el->name : isInt(el) ? "int" : isFloat(el) ? "f64" : el == TY_STR ? "str" : "";
             const char* which = w.empty() ? nullptr : w.c_str();
             if (!which) fail(e->lhs->pos, "sort works on lists of numbers and strings, not " + lt->name);
-            return internal_call(e, std::string("_smolder_sort_") + which, {e->lhs->lhs});
-        } else {
+            return internalCall(e, std::string("_smolder_sort_") + which, {e->lhs->lhs});
+        }
+        else
+        {
             fail(e->lhs->pos, lt->name + " has no method '" + n +
                               "' (lists have add, insert, remove, pop, clear, sort and len)");
         }
@@ -3970,35 +4506,39 @@ struct Checker {
         return ret;
     }
 
-    Type struct_lit(Expr* e) {
+    Type structLit(Expr* e)
+    {
         Type st;
         {
             int f = file;
-            if (!e->qual.empty()) {
+            if (!e->qual.empty())
+            {
                 auto im = imports.find({file, e->qual});
                 if (im == imports.end()) fail(e->pos, "unknown import '" + e->qual + "'");
                 f = im->second;
-                not_private(e->text, e->pos);
+                notPrivate(e->text, e->pos);
             }
             InFile in(file, f);
             st = types.get(e->text);
         }
         if (!st || st->kind != K_STRUCT) fail(e->pos, "unknown struct '" + e->text + "'");
         e->fields.clear();
-        for (size_t k = 0; k < e->args.size(); k++) {
-            Field* f = find_field(st, e->names[k]);
-            if (!f) fail(e->name_pos[k], st->name + " has no field '" + e->names[k] + "'");
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
+            Field* f = findField(st, e->names[k]);
+            if (!f) fail(e->namePos[k], st->name + " has no field '" + e->names[k] + "'");
             for (Field* g : e->fields)
-                if (g == f) fail(e->name_pos[k], "field '" + f->name + "' is given twice");
+                if (g == f) fail(e->namePos[k], "field '" + f->name + "' is given twice");
             Type vt = expr(e->args[k], f->type);
-            need_value(e->args[k], vt);
-            need_type(e->args[k], vt, f->type, "'" + f->name + "'");
+            needValue(e->args[k], vt);
+            needType(e->args[k], vt, f->type, "'" + f->name + "'");
             e->fields.push_back(f);
         }
         return st;
     }
 
-    static std::string count(size_t n) {
+    static std::string count(size_t n)
+    {
         return std::to_string(n) + (n == 1 ? " argument" : " arguments");
     }
 
@@ -4006,34 +4546,40 @@ struct Checker {
 
     // A value of type t is printed: printing an f64 inside it needs
     // the f64 writer from the built-in library.
-    void printed(Type t, Pos at = Pos{}) {
+    void printed(Type t, Pos at = Pos{})
+    {
         if (!t) return;
         (void)at;
-        if (is_float(t)) writes_f64 = true;
+        if (isFloat(t)) writesF64 = true;
         if (t->kind == K_LIST || t->kind == K_ARRAY) printed(t->elem, at);
         if (t->kind == K_STRUCT)
             for (Field* f : t->st->fields) printed(f->type, at);
     }
 
-    void arg_count(Expr* e, size_t n) {
-        if (e->args.size() != n) {
+    void argCount(Expr* e, size_t n)
+    {
+        if (e->args.size() != n)
+        {
             fail(e->pos, "'" + e->lhs->text + "' takes " + count(n) + ", got " +
                          std::to_string(e->args.size()));
         }
     }
 
-    void str_arg(Expr* x, const std::string& what) {
+    void strArg(Expr* x, const std::string& what)
+    {
         Type t = expr(x, TY_STR, true);
-        if (t != TY_STR) fail(x->pos, what + " must be a str, got " + type_name(t));
+        if (t != TY_STR) fail(x->pos, what + " must be a str, got " + typeName(t));
     }
 
-    void int_arg(Expr* x, const std::string& what) {
+    void intArg(Expr* x, const std::string& what)
+    {
         Type t = expr(x, TY_INT);
-        if (t != TY_INT) fail(x->pos, what + " must be an int, got " + type_name(t));
+        if (t != TY_INT) fail(x->pos, what + " must be an int, got " + typeName(t));
     }
 
     // A string known while compiling, like the "red" in color("red").
-    std::string const_str(Expr* x, const std::string& msg) {
+    std::string constStr(Expr* x, const std::string& msg)
+    {
         if (x->kind != E_STR && !(x->kind == E_NAME && consts.count(x->text))) fail(x->pos, msg);
         Val v = eval(x);
         if (v.type != TY_STR) fail(x->pos, msg);
@@ -4041,13 +4587,15 @@ struct Checker {
     }
 
     // Terminal color number (30-37, 90-97), 0 for reset, -1 if unknown.
-    static int color_code(const std::string& s) {
+    static int colorCode(const std::string& s)
+    {
         static const char* names[] = {
             "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"
         };
         if (s == "reset") return 0;
         if (s == "gray" || s == "grey") return 90;
-        for (int k = 0; k < 8; k++) {
+        for (int k = 0; k < 8; k++)
+        {
             if (s == names[k]) return 30 + k;
             if (s == std::string("bright_") + names[k]) return 90 + k;
         }
@@ -4055,9 +4603,10 @@ struct Checker {
     }
 
     // Windows key code for a key name, -1 if unknown.
-    static int key_code(const std::string& s) {
+    static int keyCode(const std::string& s)
+    {
         if (s.size() == 1 && isalpha((unsigned char)s[0])) return toupper((unsigned char)s[0]);
-        if (s.size() == 1 && is_digit(s[0])) return s[0];
+        if (s.size() == 1 && isDigit(s[0])) return s[0];
         static const struct { const char* name; int vk; } keys[] = {
             {"left", 0x25}, {"up", 0x26}, {"right", 0x27}, {"down", 0x28},
             {"space", 0x20}, {"enter", 0x0D}, {"escape", 0x1B}, {"tab", 0x09},
@@ -4065,41 +4614,47 @@ struct Checker {
         };
         for (auto& k : keys)
             if (s == k.name) return k.vk;
-        if (s.size() >= 2 && s.size() <= 3 && s[0] == 'f' && is_digit(s[1]) &&
-            (s.size() == 2 || is_digit(s[2]))) {
+        if (s.size() >= 2 && s.size() <= 3 && s[0] == 'f' && isDigit(s[1]) &&
+            (s.size() == 2 || isDigit(s[2])))
+        {
             int n = atoi(s.c_str() + 1);
             if (n >= 1 && n <= 12) return 0x6F + n;
         }
         return -1;
     }
 
-    Type builtin_call(Expr* e) {
+    Type builtinCall(Expr* e)
+    {
         const std::string& n = e->lhs->text;
 
-        if (n == "print" || n == "write") {
-            arg_count(e, 1);
-            need_value(e->args[0], expr(e->args[0], TY_NONE, true));
+        if (n == "print" || n == "write")
+        {
+            argCount(e, 1);
+            needValue(e->args[0], expr(e->args[0], TY_NONE, true));
             printed(e->args[0]->type, e->args[0]->pos);
             return TY_VOID;
         }
 
-        if (n == "draw") {
-            arg_count(e, 3);
-            int_arg(e->args[0], "x");
-            int_arg(e->args[1], "y");
-            need_value(e->args[2], expr(e->args[2], TY_NONE, true));
+        if (n == "draw")
+        {
+            argCount(e, 3);
+            intArg(e->args[0], "x");
+            intArg(e->args[1], "y");
+            needValue(e->args[2], expr(e->args[2], TY_NONE, true));
             printed(e->args[2]->type, e->args[2]->pos);
             e->fn = fns["cursor"];  // draw moves the cursor, then writes
             cur->calls.push_back(e->fn);
             return TY_VOID;
         }
 
-        if (n == "color" || n == "background") {
-            arg_count(e, 1);
-            std::string name = const_str(e->args[0],
+        if (n == "color" || n == "background")
+        {
+            argCount(e, 1);
+            std::string name = constStr(e->args[0],
                 n + " takes a color name in quotes, like " + n + "(\"red\")");
-            int code = color_code(name);
-            if (code < 0) {
+            int code = colorCode(name);
+            if (code < 0)
+            {
                 fail(e->args[0]->pos, "unknown color '" + name + "'; use black, red, green, "
                      "yellow, blue, magenta, cyan, white, gray, bright_red (or another "
                      "bright_ color), or reset");
@@ -4109,12 +4664,14 @@ struct Checker {
             return TY_VOID;
         }
 
-        if (n == "key_down" || n == "key_pressed") {
-            arg_count(e, 1);
-            std::string name = const_str(e->args[0],
+        if (n == "key_down" || n == "key_pressed")
+        {
+            argCount(e, 1);
+            std::string name = constStr(e->args[0],
                 n + " takes a key name in quotes, like " + n + "(\"left\")");
-            int vk = key_code(name);
-            if (vk < 0) {
+            int vk = keyCode(name);
+            if (vk < 0)
+            {
                 fail(e->args[0]->pos, "unknown key '" + name + "'; use a letter or digit, "
                      "left, right, up, down, space, enter, escape, tab, backspace, shift, "
                      "ctrl, alt, or f1 to f12");
@@ -4129,94 +4686,114 @@ struct Checker {
             return TY_BOOL;
         }
 
-        if (Type to = num_type(n)) {
+        if (Type to = numType(n))
+        {
             // int(x), f64(x), u8(x), ...: change a number's type. Ints
             // are cut to size (u8(300) is 44), floats cut toward zero.
-            arg_count(e, 1);
+            argCount(e, 1);
             Type t = expr(e->args[0]);
-            if (!is_num(t))
-                fail(e->args[0]->pos, n + "() takes a number, got " + type_name(t));
-            if (adapts(e->args[0], t, to)) {
+            if (!isNum(t))
+                fail(e->args[0]->pos, n + "() takes a number, got " + typeName(t));
+            if (adapts(e->args[0], t, to))
+            {
                 // u8(200) is simply a u8; u8(300) is an error, not 44.
-                const_to(e->args[0], to);
+                constTo(e->args[0], to);
             }
             return to;
         }
-        if (n == "read_file" || n == "file_exists" || n == "delete_file") {
-            arg_count(e, 1);
-            str_arg(e->args[0], "the file name");
+        if (n == "read_file" || n == "file_exists" || n == "delete_file")
+        {
+            argCount(e, 1);
+            strArg(e->args[0], "the file name");
             return n == "read_file" ? TY_STR : TY_BOOL;
         }
-        if (n == "write_file" || n == "append_file") {
-            arg_count(e, 2);
-            str_arg(e->args[0], "the file name");
-            str_arg(e->args[1], "the text");
+        if (n == "write_file" || n == "append_file")
+        {
+            argCount(e, 2);
+            strArg(e->args[0], "the file name");
+            strArg(e->args[1], "the text");
             return TY_BOOL;
         }
-        if (n == "char") {
-            arg_count(e, 1);
-            int_arg(e->args[0], "the character number");
+        if (n == "char")
+        {
+            argCount(e, 1);
+            intArg(e->args[0], "the character number");
             return TY_STR;
         }
-        if (n == "sqrt" || n == "floor" || n == "ceil") {
-            arg_count(e, 1);
+        if (n == "sqrt" || n == "floor" || n == "ceil")
+        {
+            argCount(e, 1);
             Type t = expr(e->args[0], TY_F64);
-            if (t != TY_F64) {
-                fail(e->args[0]->pos, n + "() takes an f64, got " + type_name(t) +
+            if (t != TY_F64)
+            {
+                fail(e->args[0]->pos, n + "() takes an f64, got " + typeName(t) +
                                       (t == TY_INT ? "; write f64(x)" : ""));
             }
             return TY_F64;
         }
-        if (n == "min" || n == "max" || n == "clamp") {
+        if (n == "min" || n == "max" || n == "clamp")
+        {
             // Two ints or two f64s (three for clamp). A whole number
             // written in the code joins the f64s if there are any.
-            arg_count(e, n == "clamp" ? 3 : 2);
+            argCount(e, n == "clamp" ? 3 : 2);
             std::vector<Type> ts;
             for (Expr* x : e->args) ts.push_back(expr(x));
             // The type of the first value that is not a plain constant.
             Type main = ts[0];
             for (size_t k = 0; k < ts.size(); k++)
-                if (!int_const(e->args[k]) && !f64_const(e->args[k])) main = ts[k];
-            for (size_t k = 0; k < ts.size(); k++) {
-                if (adapts(e->args[k], ts[k], main)) {
-                    const_to(e->args[k], main);
+                if (!intConst(e->args[k]) && !f64Const(e->args[k])) main = ts[k];
+            for (size_t k = 0; k < ts.size(); k++)
+            {
+                if (adapts(e->args[k], ts[k], main))
+                {
+                    constTo(e->args[k], main);
                     ts[k] = main;
-                } else if (ts[k] == TY_INT && main == TY_F64 && int_const(e->args[k])) {
-                    const_to_f64(e->args[k]);
+                }
+                else if (ts[k] == TY_INT && main == TY_F64 && intConst(e->args[k]))
+                {
+                    constToF64(e->args[k]);
                     ts[k] = TY_F64;
                 }
-                if (!is_num(ts[k]) || ts[k] != main) {
+                if (!isNum(ts[k]) || ts[k] != main)
+                {
                     fail(e->args[k]->pos, n + "() takes numbers of one type, got " +
-                                          type_name(ts[k]) + " and " + type_name(main));
+                                          typeName(ts[k]) + " and " + typeName(main));
                 }
             }
             return main;
         }
-        if (n == "abs") {
-            arg_count(e, 1);
+        if (n == "abs")
+        {
+            argCount(e, 1);
             Type t = expr(e->args[0]);
-            if (!is_num(t)) fail(e->args[0]->pos, "abs() takes a number, got " + type_name(t));
+            if (!isNum(t)) fail(e->args[0]->pos, "abs() takes a number, got " + typeName(t));
             return t;
         }
-        if (n == "free") {
-            arg_count(e, 1);
+        if (n == "free")
+        {
+            argCount(e, 1);
             Type t = expr(e->args[0]);
             if (t->kind != K_LIST && t->kind != K_PTR)
-                fail(e->args[0]->pos, "free takes a list or a pointer, got " + type_name(t));
+                fail(e->args[0]->pos, "free takes a list or a pointer, got " + typeName(t));
             return TY_VOID;
         }
-        if (n == "new") {
+        if (n == "new")
+        {
             // new(T): a T with its defaults; new(T{...}): that value.
-            arg_count(e, 1);
+            argCount(e, 1);
             Expr* x = e->args[0];
             Type t = TY_NONE;
-            if (x->kind == E_STRUCTLIT) {
+            if (x->kind == E_STRUCTLIT)
+            {
                 t = expr(x);
-            } else if (x->kind == E_NAME || x->kind == E_FIELD) {
-                t = type_named(x);
+            }
+            else if (x->kind == E_NAME || x->kind == E_FIELD)
+            {
+                t = typeNamed(x);
                 const std::string& tn = x->text;
-                if (!t && x->kind == E_NAME && !find_var(tn) && !consts.count(tn)) {
-                    if (Type nt = num_type(tn)) t = nt;
+                if (!t && x->kind == E_NAME && !findVar(tn) && !consts.count(tn))
+                {
+                    if (Type nt = numType(tn)) t = nt;
                     else if (tn == "bool") t = TY_BOOL;
                     else if (tn == "str") t = TY_STR;
                 }
@@ -4224,36 +4801,41 @@ struct Checker {
             if (!t) fail(x->pos, "new takes a type or a struct value, like new(Node) or new(Node{x = 1})");
             if (t->kind == K_STRUCT) layout(t->st);
             x->type = t;
-            return ptr_to(t);
+            return ptrTo(t);
         }
 
-        if (n == "_smolder_spawn") {
+        if (n == "_smolder_spawn")
+        {
             // _smolder_spawn(f): f is a fn() to run on a new thread.
-            arg_count(e, 1);
+            argCount(e, 1);
             Type t = expr(e->args[0]);
             if (t->kind != K_FN || !t->params.empty())
                 fail(e->args[0]->pos, "thread takes a fn with no parameters, like fn() { work() }");
             return TY_INT;
         }
         const Intrinsic* in = intrinsic(n);
-        arg_count(e, (size_t)in->params);
-        for (Expr* x : e->args) int_arg(x, "the argument of '" + n + "'");
+        argCount(e, (size_t)in->params);
+        for (Expr* x : e->args) intArg(x, "the argument of '" + n + "'");
         return in->ret;
     }
 
     // discard: the result is not used (the call is a statement).
-    Type call(Expr* e, bool discard) {
+    Type call(Expr* e, bool discard)
+    {
         Expr* c = e->lhs;
         Fn* g = nullptr;
         size_t first = 0;  // first parameter that takes an argument
 
-        if (c->kind == E_NAME) {
+        if (c->kind == E_NAME)
+        {
             const std::string& n = c->text;
-            if (builtin(n) && !hidden(n)) return builtin_call(e);
-            if (Var* v = lookup(n, c->pos)) {
-                if (v->type && v->type->kind == K_FN) {
+            if (builtin(n) && !hidden(n)) return builtinCall(e);
+            if (Var* v = lookup(n, c->pos))
+            {
+                if (v->type && v->type->kind == K_FN)
+                {
                     expr(c);
-                    return call_value(e, v->type);
+                    return callValue(e, v->type);
                 }
                 fail(c->pos, "'" + n + "' is not a function");
             }
@@ -4262,88 +4844,106 @@ struct Checker {
                 fail(c->pos, "'" + n + "' is a type; make a value with " + n + "{...}");
             g = fns.get(n);
             if (!g || hidden(n)) fail(c->pos, "unknown function '" + n + "'");
-        } else if (c->kind == E_FIELD) {
-            int f = import_of(c->lhs);
-            if (f >= 0) {
+        }
+        else if (c->kind == E_FIELD)
+        {
+            int f = importOf(c->lhs);
+            if (f >= 0)
+            {
                 // math.name(...): a function from an import.
-                not_private(c->text, c->pos);
+                notPrivate(c->text, c->pos);
                 InFile in(file, f);
                 g = fns.get(c->text);
                 if (!g || g->prelude)
-                    fail(c->pos, "'" + file_name(f) + "' has no function '" + c->text + "'");
-            } else if (Type t = type_named(c->lhs); t && is_tagged(t) && !t->methods.count(c->text)) {
-                return make_variant(e, t, c->text, c->pos);  // Shape.Circle(2.0)
-            } else if (Type t = type_named(c->lhs)) {
+                    fail(c->pos, "'" + fileName(f) + "' has no function '" + c->text + "'");
+            }
+            else if (Type t = typeNamed(c->lhs); t && isTagged(t) && !t->methods.count(c->text))
+            {
+                return makeVariant(e, t, c->text, c->pos);  // Shape.Circle(2.0)
+            }
+            else if (Type t = typeNamed(c->lhs))
+            {
                 // Type.name(...): a function declared on the type.
                 auto it = t->methods.find(c->text);
                 if (it == t->methods.end()) fail(c->pos, t->name + " has no function '" + c->text + "'");
                 g = it->second;
-            } else {
+            }
+            else
+            {
                 // value.name(...): a method; the value becomes 'self'.
                 Expr* b = c->lhs;
                 Type bt = expr(b);
-                if (bt->kind == K_LIST) {
-                    make_entry(b);  // m[k].add(x) makes m[k] if missing
-                    return list_call(e, bt);
+                if (bt->kind == K_LIST)
+                {
+                    makeEntry(b);  // m[k].add(x) makes m[k] if missing
+                    return listCall(e, bt);
                 }
-                if (is_map(bt)) return map_call(e, bt);
-                if (bt == TY_STR && c->text == "slice") {
-                    arg_count(e, 2);
-                    int_arg(e->args[0], "the start");
-                    int_arg(e->args[1], "the end");
-                    e->list_op = LOP_SLICE;
+                if (isMap(bt)) return mapCall(e, bt);
+                if (bt == TY_STR && c->text == "slice")
+                {
+                    argCount(e, 2);
+                    intArg(e->args[0], "the start");
+                    intArg(e->args[1], "the end");
+                    e->listOp = LOP_SLICE;
                     e->self = b;
                     return TY_STR;
                 }
                 Type ot = bt->kind == K_PTR ? bt->elem : bt;
-                if (Field* fd = find_field(ot, c->text); fd && fd->type->kind == K_FN) {
+                if (Field* fd = findField(ot, c->text); fd && fd->type->kind == K_FN)
+                {
                     // player.on_hit(5): a function kept in a field
                     c->field = fd;
                     c->type = fd->type;
-                    return call_value(e, fd->type);
+                    return callValue(e, fd->type);
                 }
                 auto it = ot->methods.find(c->text);
-                if (it == ot->methods.end()) {
-                    if (find_field(ot, c->text)) fail(c->pos, "'" + c->text + "' is a field, not a method");
-                    fail(c->pos, type_name(ot) + " has no method '" + c->text + "'");
+                if (it == ot->methods.end())
+                {
+                    if (findField(ot, c->text)) fail(c->pos, "'" + c->text + "' is a field, not a method");
+                    fail(c->pos, typeName(ot) + " has no method '" + c->text + "'");
                 }
                 g = it->second;
                 Type pt = g->params.empty() ? TY_NONE : g->params[0]->type;
-                if (pt != ot && (ot->kind != K_STRUCT || pt != ptr_to(ot))) {
+                if (pt != ot && (ot->kind != K_STRUCT || pt != ptrTo(ot)))
+                {
                     fail(c->pos, "'" + g->name + "' has no self parameter; call it as " +
                                  g->name + "(...)");
                 }
-                bool want_ptr = pt->kind == K_PTR, have_ptr = bt->kind == K_PTR;
-                if (want_ptr && !have_ptr) make_entry(b);
-                if (want_ptr && !have_ptr && !addressable(b))
+                bool wantPtr = pt->kind == K_PTR, havePtr = bt->kind == K_PTR;
+                if (wantPtr && !havePtr) makeEntry(b);
+                if (wantPtr && !havePtr && !addressable(b))
                     fail(b->pos, "'" + g->name + "' can change its value, so call it on a variable");
                 e->self = b;
-                e->self_mode = (want_ptr ? 1 : 0) | (have_ptr ? 2 : 0);
+                e->selfMode = (wantPtr ? 1 : 0) | (havePtr ? 2 : 0);
                 first = 1;
             }
-        } else {
+        }
+        else
+        {
             // handlers[i](x), make_adder()(x): any value of type fn(...)
             Type t = expr(c);
-            if (t->kind != K_FN) fail(c->pos, type_name(t) + " is not a function, so it cannot be called");
-            return call_value(e, t);
+            if (t->kind != K_FN) fail(c->pos, typeName(t) + " is not a function, so it cannot be called");
+            return callValue(e, t);
         }
 
-        if (!g->tparams.empty() && g->binds.empty()) g = copy_for(g, e, first);
+        if (!g->tparams.empty() && g->binds.empty()) g = copyFor(g, e, first);
         e->fn = g;
         cur->calls.push_back(g);
-        size_t n_args = g->params.size() - first;
-        if (e->args.size() != n_args)
-            fail(e->pos, "'" + g->name + "' takes " + count(n_args) + ", got " + std::to_string(e->args.size()));
-        for (size_t k = 0; k < e->args.size(); k++) {
+        size_t nArgs = g->params.size() - first;
+        if (e->args.size() != nArgs)
+            fail(e->pos, "'" + g->name + "' takes " + count(nArgs) + ", got " + std::to_string(e->args.size()));
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
             Var* p = g->params[first + k];
             Type t = expr(e->args[k], p->type);
-            need_value(e->args[k], t);
-            need_type(e->args[k], t, p->type, "'" + p->name + "' of '" + g->name + "'");
+            needValue(e->args[k], t);
+            needType(e->args[k], t, p->type, "'" + p->name + "' of '" + g->name + "'");
         }
 
-        if (g->ret_written != TY_NONE) return g->ret_written;
-        check_fn(g);
-        if (g->state == 1) {
+        if (g->retWritten != TY_NONE) return g->retWritten;
+        checkFn(g);
+        if (g->state == 1)
+        {
             // g is still being checked: it calls itself, directly or not.
             if (discard) return TY_VOID;
             fail(e->pos, "'" + g->name + "' calls itself, so its return type must be written, "
@@ -4357,7 +4957,8 @@ struct Checker {
 // Byte buffer
 // ---------------------------------------------------------------
 
-struct Buf {
+struct Buf
+{
     std::vector<u8> d;
 
     size_t size() const { return d.size(); }
@@ -4370,15 +4971,17 @@ struct Buf {
     void zeros(size_t n) { d.resize(d.size() + n); }
     void align(size_t a) { while (d.size() % a) b(0); }
 
-    void set32(size_t at, u32 x) {
+    void set32(size_t at, u32 x)
+    {
         for (int i = 0; i < 4; i++) d[at + i] = (u8)(x >> (8 * i));
     }
-    void set64(size_t at, u64 x) {
+    void set64(size_t at, u64 x)
+    {
         for (int i = 0; i < 8; i++) d[at + i] = (u8)(x >> (8 * i));
     }
 };
 
-static u32 align_up(u32 x, u32 a) { return (x + a - 1) / a * a; }
+static u32 alignUp(u32 x, u32 a) { return (x + a - 1) / a * a; }
 
 // ---------------------------------------------------------------
 // Program: code, data, imports, and the spots to patch later
@@ -4387,7 +4990,8 @@ static u32 align_up(u32 x, u32 a) { return (x + a - 1) / a * a; }
 // A 32-bit RIP-relative offset in the code that points at data, an
 // import, or a global variable. It is filled in once the final
 // addresses are known.
-struct Fix {
+struct Fix
+{
     enum Kind { Data, Import, Bss };
     Kind kind;
     size_t at;      // where the 4 bytes are in the code
@@ -4395,12 +4999,14 @@ struct Fix {
     int tail;       // bytes of the instruction after the 4 bytes
 };
 
-struct Import {
+struct Import
+{
     int dll;
     std::string name;
 };
 
-struct Program {
+struct Program
+{
     Buf code;
     Buf data;
     std::vector<Fix> fixes;
@@ -4408,11 +5014,13 @@ struct Program {
     std::vector<Import> funcs;
 
     // Get the index of an imported function, adding it if new.
-    int import(const std::string& dll, const std::string& name) {
+    int import(const std::string& dll, const std::string& name)
+    {
         int k = -1;
         for (int i = 0; i < (int)dlls.size(); i++)
             if (dlls[i] == dll) k = i;
-        if (k < 0) {
+        if (k < 0)
+        {
             k = (int)dlls.size();
             dlls.push_back(dll);
         }
@@ -4423,7 +5031,8 @@ struct Program {
     }
 
     // Put bytes in the data section and return their offset.
-    size_t add_data(const std::string& s, size_t align = 1) {
+    size_t addData(const std::string& s, size_t align = 1)
+    {
         data.align(align);
         size_t at = data.size();
         data.str(s);
@@ -4434,7 +5043,8 @@ struct Program {
     // takes no space in the .exe file.
     u32 bss = 0;
 
-    u32 add_bss(u32 size, u32 align = 8) {
+    u32 addBss(u32 size, u32 align = 8)
+    {
         bss = (bss + align - 1) / align * align;
         u32 at = bss;
         bss += size;
@@ -4454,19 +5064,22 @@ enum Reg { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
            GLOBAL = 16 };  // not a register: a base meaning "global variables"
 
 // Condition codes for jcc and setcc. cc ^ 1 is the opposite test.
-enum Cond {
+enum Cond
+{
     CC_B = 0x2, CC_AE = 0x3, CC_E = 0x4, CC_NE = 0x5, CC_BE = 0x6, CC_A = 0x7,
     CC_NS = 0x9, CC_P = 0xA, CC_NP = 0xB, CC_L = 0xC, CC_GE = 0xD, CC_LE = 0xE, CC_G = 0xF
 };
 
 // Two-operand instructions in the "r/m, reg" form.
-enum Op2 {
+enum Op2
+{
     OP_ADD = 0x01, OP_OR = 0x09, OP_AND = 0x21, OP_SUB = 0x29,
     OP_XOR = 0x31, OP_CMP = 0x39, OP_TEST = 0x85, OP_MOV = 0x89
 };
 
 // The same instructions in the "reg, r/m" form, used with memory.
-enum OpMem {
+enum OpMem
+{
     OM_ADD = 0x03, OM_OR = 0x0B, OM_AND = 0x23, OM_SUB = 0x2B, OM_XOR = 0x33, OM_CMP = 0x3B
 };
 
@@ -4475,7 +5088,8 @@ enum OpImm { IM_ADD = 0, IM_OR = 1, IM_AND = 4, IM_SUB = 5, IM_XOR = 6, IM_CMP =
 
 static bool fits8(int64_t x) { return x >= -128 && x <= 127; }
 
-struct Asm {
+struct Asm
+{
     Program& p;
     Buf& c;
 
@@ -4488,38 +5102,45 @@ struct Asm {
 
     Asm(Program& prog) : p(prog), c(prog.code) {}
 
-    int label() {
+    int label()
+    {
         labels.push_back(-1);
         return (int)labels.size() - 1;
     }
 
     void bind(int l) { labels[l] = (long long)c.size(); }
 
-    void rel32(int l) {
+    void rel32(int l)
+    {
         jumps.push_back({c.size(), l});
         c.dw(0);
     }
 
-    void finish() {
+    void finish()
+    {
         for (Jump& j : jumps)
             c.set32(j.at, (u32)(labels[j.label] - (long long)(j.at + 4)));
     }
 
     // REX prefix. w: 64-bit operand; r: reg field; b: rm field.
-    void rex(int w, int r, int b) {
+    void rex(int w, int r, int b)
+    {
         c.b((u8)(0x40 | (w << 3) | (((r >> 3) & 1) << 2) | ((b >> 3) & 1)));
     }
 
     // ModRM for two registers.
-    void modrm(int r, int m) {
+    void modrm(int r, int m)
+    {
         c.b((u8)(0xC0 | ((r & 7) << 3) | (m & 7)));
     }
 
     // ModRM for [base + disp]. With base GLOBAL it is [rip + disp32]
     // pointing at offset disp of the global variables.
-    void mem(int r, int base, int disp) {
+    void mem(int r, int base, int disp)
+    {
         rip = base == GLOBAL;
-        if (rip) {
+        if (rip)
+        {
             c.b((u8)(((r & 7) << 3) | 5));
             p.fixes.push_back({Fix::Bss, c.size(), (size_t)disp, 0});
             c.dw(0);
@@ -4533,7 +5154,8 @@ struct Asm {
     }
 
     // ModRM for [rip + disp32], with the disp32 patched to point at data.
-    void rip_data(int r, size_t off) {
+    void ripData(int r, size_t off)
+    {
         c.b((u8)(((r & 7) << 3) | 5));
         p.fixes.push_back({Fix::Data, c.size(), off, 0});
         c.dw(0);
@@ -4541,12 +5163,14 @@ struct Asm {
 
     // An 8-bit immediate if it fits, else 32-bit. op8 is the opcode
     // for the 8-bit form, op32 for the 32-bit form.
-    void imm_op(u8 op8, u8 op32, int32_t x, bool& small) {
+    void immOp(u8 op8, u8 op32, int32_t x, bool& small)
+    {
         small = fits8(x);
         c.b(small ? op8 : op32);
     }
 
-    void imm_val(int32_t x, bool small) {
+    void immVal(int32_t x, bool small)
+    {
         if (small) c.b((u8)x);
         else c.dw((u32)x);
     }
@@ -4560,7 +5184,8 @@ struct Asm {
     void leave() { c.b(0xC9); }  // mov rsp, rbp; pop rbp
 
     // call [rip + import slot]
-    void call_import(const std::string& dll, const std::string& name) {
+    void callImport(const std::string& dll, const std::string& name)
+    {
         int i = p.import(dll, name);
         c.bytes({0xFF, 0x15});
         p.fixes.push_back({Fix::Import, c.size(), (size_t)i, 0});
@@ -4569,7 +5194,8 @@ struct Asm {
 
     // ---- registers ----
 
-    void op(int code, int dst, int src) {
+    void op(int code, int dst, int src)
+    {
         rex(1, src, dst);
         c.b((u8)code);
         modrm(src, dst);
@@ -4579,58 +5205,71 @@ struct Asm {
     void test(int r) { op(OP_TEST, r, r); }
 
     // xor r32, r32 (sets r to zero)
-    void zero(int r) {
+    void zero(int r)
+    {
         if (r >= 8) c.b(0x45);
         c.b(0x31);
         modrm(r, r);
     }
 
     // add/sub/and/xor/cmp r, imm
-    void imm(int digit, int r, int32_t x) {
+    void imm(int digit, int r, int32_t x)
+    {
         bool small;
         rex(1, 0, r);
-        imm_op(0x83, 0x81, x, small);
+        immOp(0x83, 0x81, x, small);
         modrm(digit, r);
-        imm_val(x, small);
+        immVal(x, small);
     }
 
-    void mov_imm(int r, int64_t x) {
-        if (x == 0) {
+    void movImm(int r, int64_t x)
+    {
+        if (x == 0)
+        {
             zero(r);
-        } else if (x > 0 && x <= (int64_t)UINT32_MAX) {
+        }
+        else if (x > 0 && x <= (int64_t)UINT32_MAX)
+        {
             // mov r32, imm32 clears the upper half
             if (r >= 8) c.b(0x41);
             c.b((u8)(0xB8 + (r & 7)));
             c.dw((u32)x);
-        } else if (x >= INT32_MIN && x <= INT32_MAX) {
+        }
+        else if (x >= INT32_MIN && x <= INT32_MAX)
+        {
             rex(1, 0, r);  // mov r64, simm32
             c.b(0xC7);
             modrm(0, r);
             c.dw((u32)x);
-        } else {
+        }
+        else
+        {
             rex(1, 0, r);  // mov r64, imm64
             c.b((u8)(0xB8 + (r & 7)));
             c.qw((u64)x);
         }
     }
 
-    void imul(int dst, int src) {
+    void imul(int dst, int src)
+    {
         rex(1, dst, src);
         c.bytes({0x0F, 0xAF});
         modrm(dst, src);
     }
 
     // dst = src * imm
-    void imul_imm(int dst, int src, int32_t x) {
+    void imulImm(int dst, int src, int32_t x)
+    {
         bool small;
         rex(1, dst, src);
-        imm_op(0x6B, 0x69, x, small);
+        immOp(0x6B, 0x69, x, small);
         modrm(dst, src);
-        imm_val(x, small);
+        immVal(x, small);
     }
 
     // neg (3), div (6), idiv (7): opcode 0xF7 with a /digit.
-    void f7(int digit, int r) {
+    void f7(int digit, int r)
+    {
         rex(1, 0, r);
         c.b(0xF7);
         modrm(digit, r);
@@ -4639,32 +5278,39 @@ struct Asm {
     void cqo() { c.bytes({0x48, 0x99}); }  // sign-extend rax into rdx
 
     // rax = its low 'bits' bits, sign-extended or zero-extended.
-    void extend(int bits, bool unsig) {
-        if (bits == 32) {
+    void extend(int bits, bool unsig)
+    {
+        if (bits == 32)
+        {
             if (unsig) c.bytes({0x89, 0xC0});              // mov eax, eax
             else c.bytes({0x48, 0x63, 0xC0});              // movsxd rax, eax
-        } else {
+        }
+        else
+        {
             u8 op = (u8)((unsig ? 0xB6 : 0xBE) + (bits == 16));
             c.bytes({0x48, 0x0F, op, 0xC0});               // movzx/movsx rax, al/ax
         }
     }
 
     // xmm[x] = xmm[x] rounded to an f32 (and back to an f64)
-    void round_f32(int x) {
+    void roundF32(int x)
+    {
         u8 m = (u8)(0xC0 | (x << 3) | x);
         c.bytes({0xF2, 0x0F, 0x5A, m});  // cvtsd2ss
         c.bytes({0xF3, 0x0F, 0x5A, m});  // cvtss2sd
     }
 
     // shl (4) or sar (7) r by cl
-    void shift_cl(int digit, int r) {
+    void shiftCl(int digit, int r)
+    {
         rex(1, 0, r);
         c.b(0xD3);
         modrm(digit, r);
     }
 
     // shl (4) or sar (7) r by n
-    void shift_imm(int digit, int r, int n) {
+    void shiftImm(int digit, int r, int n)
+    {
         rex(1, 0, r);
         c.b(0xC1);
         modrm(digit, r);
@@ -4672,17 +5318,20 @@ struct Asm {
     }
 
     // al = condition; then rax = al
-    void setcc(int cc) {
+    void setcc(int cc)
+    {
         c.bytes({0x0F, (u8)(0x90 + cc), 0xC0});
         c.bytes({0x0F, 0xB6, 0xC0});  // movzx eax, al
     }
 
-    void push(int r) {
+    void push(int r)
+    {
         if (r >= 8) c.b(0x41);
         c.b((u8)(0x50 + (r & 7)));
     }
 
-    void pop(int r) {
+    void pop(int r)
+    {
         if (r >= 8) c.b(0x41);
         c.b((u8)(0x58 + (r & 7)));
     }
@@ -4690,7 +5339,8 @@ struct Asm {
     // sub rsp, imm32. Returns where the imm32 is, to fill in later.
     // Remove n bytes of code at 'at' (in the function being made),
     // moving labels, jumps and fixes after it.
-    void cut(size_t at, size_t n) {
+    void cut(size_t at, size_t n)
+    {
         c.d.erase(c.d.begin() + at, c.d.begin() + at + n);
         for (long long& l : labels)
             if (l > (long long)at) l -= (long long)n;
@@ -4700,56 +5350,68 @@ struct Asm {
             if (x.at > at) x.at -= n;
     }
 
-    // Fill in a 'sub rsp, imm32' made by sub_rsp32 (imm at 'at'), now
+    // Fill in a 'sub rsp, imm32' made by subRsp32 (imm at 'at'), now
     // that the frame size is known: no instruction at all for 0 bytes,
     // the 4-byte form up to 127, else the imm32.
-    void set_frame(size_t at, int bytes) {
-        if (bytes == 0) {
+    void setFrame(size_t at, int bytes)
+    {
+        if (bytes == 0)
+        {
             cut(at - 3, 7);
-        } else if (bytes <= 127) {
+        }
+        else if (bytes <= 127)
+        {
             c.d[at - 2] = 0x83;
             c.d[at] = (u8)bytes;
             cut(at + 1, 3);
-        } else {
+        }
+        else
+        {
             c.set32(at, (u32)bytes);
         }
     }
 
-    size_t sub_rsp32() {
+    size_t subRsp32()
+    {
         c.bytes({0x48, 0x81, 0xEC});
         size_t at = c.size();
         c.dw(0);
         return at;
     }
 
-    void push_imm(int32_t x) {
+    void pushImm(int32_t x)
+    {
         bool small;
-        imm_op(0x6A, 0x68, x, small);
-        imm_val(x, small);
+        immOp(0x6A, 0x68, x, small);
+        immVal(x, small);
     }
 
     // ---- memory ----
 
-    void load(int r, int base, int disp) {
+    void load(int r, int base, int disp)
+    {
         rex(1, r, base);
         c.b(0x8B);
         mem(r, base, disp);
     }
 
-    void store(int base, int disp, int r) {
+    void store(int base, int disp, int r)
+    {
         rex(1, r, base);
         c.b(0x89);
         mem(r, base, disp);
     }
 
-    void lea(int r, int base, int disp) {
+    void lea(int r, int base, int disp)
+    {
         rex(1, r, base);
         c.b(0x8D);
         mem(r, base, disp);
     }
 
     // mov qword [base + disp], simm32
-    void store_imm(int base, int disp, int32_t x) {
+    void storeImm(int base, int disp, int32_t x)
+    {
         rex(1, 0, base);
         c.b(0xC7);
         mem(0, base, disp);
@@ -4758,17 +5420,19 @@ struct Asm {
     }
 
     // add/sub/cmp qword [base + disp], imm
-    void mem_imm(int digit, int base, int disp, int32_t x) {
+    void memImm(int digit, int base, int disp, int32_t x)
+    {
         bool small;
         rex(1, 0, base);
-        imm_op(0x83, 0x81, x, small);
+        immOp(0x83, 0x81, x, small);
         mem(digit, base, disp);
-        imm_val(x, small);
+        immVal(x, small);
         if (rip) p.fixes.back().tail = small ? 1 : 4;
     }
 
     // movzx r, byte [base + disp]
-    void load8(int r, int base, int disp) {
+    void load8(int r, int base, int disp)
+    {
         rex(0, r, base);
         c.bytes({0x0F, 0xB6});
         mem(r, base, disp);
@@ -4778,9 +5442,11 @@ struct Asm {
 
     // rax = the C value of kind ck at [base + disp], as Smolder sees it
     // (an int, a bool, or the bits of an f64).
-    void load_c(int base, int disp, int ck) {
+    void loadC(int base, int disp, int ck)
+    {
         bool hi = base >= 8 && base != GLOBAL;
-        switch (ck) {
+        switch (ck)
+        {
         case CK_U8: case CK_BOOL: load8(RAX, base, disp); break;
         case CK_I8: rex(1, 0, base); c.bytes({0x0F, 0xBE}); mem(0, base, disp); break;
         case CK_U16: if (hi) c.b(0x41); c.bytes({0x0F, 0xB7}); mem(0, base, disp); break;
@@ -4792,21 +5458,23 @@ struct Asm {
             if (hi) c.b(0x41);
             c.bytes({0x0F, 0x10});      // movss xmm0, [m]
             mem(0, base, disp);
-            f32_to_f64();
+            f32ToF64();
             break;
         default: load(RAX, base, disp); break;
         }
     }
 
     // Store rax at [base + disp] as a C value of kind ck.
-    void store_c(int base, int disp, int ck) {
+    void storeC(int base, int disp, int ck)
+    {
         bool hi = base >= 8 && base != GLOBAL;
-        switch (ck) {
+        switch (ck)
+        {
         case CK_U8: case CK_I8: case CK_BOOL: store8(base, disp, RAX); break;
         case CK_U16: case CK_I16: c.b(0x66); if (hi) c.b(0x41); c.b(0x89); mem(0, base, disp); break;
         case CK_U32: case CK_I32: if (hi) c.b(0x41); c.b(0x89); mem(0, base, disp); break;
         case CK_F32:
-            movq_x(0, RAX);
+            movqX(0, RAX);
             c.bytes({0xF2, 0x0F, 0x5A, 0xC0});  // cvtsd2ss xmm0, xmm0
             c.b(0xF3);
             if (hi) c.b(0x41);
@@ -4818,41 +5486,45 @@ struct Asm {
     }
 
     // xmm0 (a float) -> rax (an f64's bits)
-    void f32_to_f64() {
+    void f32ToF64()
+    {
         c.bytes({0xF3, 0x0F, 0x5A, 0xC0});  // cvtss2sd xmm0, xmm0
-        movq_r(RAX, 0);
+        movqR(RAX, 0);
     }
 
     // rax (an f64's bits) -> eax (a float's bits)
-    void f64_to_f32() {
-        movq_x(0, RAX);
+    void f64ToF32()
+    {
+        movqX(0, RAX);
         c.bytes({0xF2, 0x0F, 0x5A, 0xC0});  // cvtsd2ss xmm0, xmm0
         c.bytes({0x66, 0x0F, 0x7E, 0xC0});  // movd eax, xmm0
     }
 
     // A C function's result, in rax or xmm0, made a Smolder value in rax.
-    void c_result(int ck) {
-        switch (ck) {
+    void cResult(int ck)
+    {
+        switch (ck)
+        {
         case CK_U8: case CK_BOOL: c.bytes({0x0F, 0xB6, 0xC0}); break;   // movzx eax, al
         case CK_I8: c.bytes({0x48, 0x0F, 0xBE, 0xC0}); break;           // movsx rax, al
         case CK_U16: c.bytes({0x0F, 0xB7, 0xC0}); break;
         case CK_I16: c.bytes({0x48, 0x0F, 0xBF, 0xC0}); break;
         case CK_U32: c.bytes({0x89, 0xC0}); break;                      // mov eax, eax
         case CK_I32: c.bytes({0x48, 0x63, 0xC0}); break;                // movsxd rax, eax
-        case CK_F32: f32_to_f64(); break;
-        case CK_F64: movq_r(RAX, 0); break;
+        case CK_F32: f32ToF64(); break;
+        case CK_F64: movqR(RAX, 0); break;
         default: break;
         }
     }
 
     // Copy rcx bytes from [rsi] to [rdi].
-    void rep_movsb() { c.bytes({0xF3, 0xA4}); }
+    void repMovsb() { c.bytes({0xF3, 0xA4}); }
 
     // ---- f64 (SSE2) ----
 
     // movq xmm, r64 / movq r64, xmm
-    void movq_x(int x, int r) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x6E}); modrm(x, r); }
-    void movq_r(int r, int x) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x7E}); modrm(x, r); }
+    void movqX(int x, int r) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x6E}); modrm(x, r); }
+    void movqR(int r, int x) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x7E}); modrm(x, r); }
 
     // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E, sqrtsd 0x51
     void sd(u8 op, int d, int s) { c.bytes({0xF2, 0x0F, op}); modrm(d, s); }
@@ -4861,7 +5533,8 @@ struct Asm {
 
     // F2 0F op with a memory operand: movsd load 0x10 / store 0x11,
     // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E.
-    void sd_mem(u8 op, int x, int base, int disp) {
+    void sdMem(u8 op, int x, int base, int disp)
+    {
         c.b(0xF2);
         if (base >= 8 && base != GLOBAL) c.b(0x41);
         c.bytes({0x0F, op});
@@ -4869,14 +5542,16 @@ struct Asm {
     }
 
     // The same with a constant in the data section.
-    void sd_data(u8 op, int x, size_t off) {
+    void sdData(u8 op, int x, size_t off)
+    {
         c.bytes({0xF2, 0x0F, op});
-        rip_data(x, off);
+        ripData(x, off);
     }
 
 
     // movsd xmm, [base + disp]
-    void movsd_load(int x, int base, int disp) {
+    void movsdLoad(int x, int base, int disp)
+    {
         c.b(0xF2);
         if (base >= 8 && base != GLOBAL) c.b(0x41);
         c.bytes({0x0F, 0x10});
@@ -4891,54 +5566,60 @@ struct Asm {
     void roundsd(int d, int s, u8 mode) { c.bytes({0x66, 0x0F, 0x3A, 0x0B}); modrm(d, s); c.b(mode); }
 
     // btr (6) / btc (7) r64, bit: clear or flip one bit.
-    void bit_op(int digit, int r, u8 bit) { rex(1, 0, r); c.bytes({0x0F, 0xBA}); modrm(digit, r); c.b(bit); }
+    void bitOp(int digit, int r, u8 bit) { rex(1, 0, r); c.bytes({0x0F, 0xBA}); modrm(digit, r); c.b(bit); }
 
     // Copy rcx 8-byte slots from [rsi] to [rdi].
-    void rep_movsq() { c.bytes({0xF3, 0x48, 0xA5}); }
+    void repMovsq() { c.bytes({0xF3, 0x48, 0xA5}); }
 
     // Store rax to rcx 8-byte slots at [rdi].
-    void rep_stosq() { c.bytes({0xF3, 0x48, 0xAB}); }
+    void repStosq() { c.bytes({0xF3, 0x48, 0xAB}); }
 
     void std_() { c.b(0xFD); }  // copy backwards
     void cld() { c.b(0xFC); }   // copy forwards again
 
     // rax = the CPU's tick counter (rdtsc, then edx:eax into rax).
     // Changes rdx.
-    void ticks() {
+    void ticks()
+    {
         c.bytes({0x0F, 0x31});              // rdtsc
         c.bytes({0x48, 0xC1, 0xE2, 0x20});  // shl rdx, 32
         op(OP_OR, RAX, RDX);
     }
 
     // add qword [base + disp], r
-    void add_mem(int base, int disp, int r) {
+    void addMem(int base, int disp, int r)
+    {
         rex(1, r, base);
         c.b(0x01);
         mem(r, base, disp);
     }
 
     // add/sub/cmp r, qword [base + disp]
-    void op_mem(int code, int r, int base, int disp) {
+    void opMem(int code, int r, int base, int disp)
+    {
         rex(1, r, base);
         c.b((u8)code);
         mem(r, base, disp);
     }
 
-    void imul_mem(int r, int base, int disp) {
+    void imulMem(int r, int base, int disp)
+    {
         rex(1, r, base);
         c.bytes({0x0F, 0xAF});
         mem(r, base, disp);
     }
 
     // push qword [base + disp]
-    void push_mem(int base, int disp) {
+    void pushMem(int base, int disp)
+    {
         if (base >= 8 && base != GLOBAL) c.b(0x41);
         c.b(0xFF);
         mem(6, base, disp);
     }
 
     // mov byte [base + disp], imm8
-    void store_imm8(int base, int disp, u8 x) {
+    void storeImm8(int base, int disp, u8 x)
+    {
         if (base >= 8 && base != GLOBAL) c.b(0x41);
         c.b(0xC6);
         mem(0, base, disp);
@@ -4947,27 +5628,31 @@ struct Asm {
     }
 
     // mov byte [base + disp], low byte of r
-    void store8(int base, int disp, int r) {
+    void store8(int base, int disp, int r)
+    {
         rex(0, r, base);
         c.b(0x88);
         mem(r, base, disp);
     }
 
     // mov qword [rsp + off], imm32 (sign-extended)
-    void store_rsp_imm(u8 off, u32 x) {
+    void storeRspImm(u8 off, u32 x)
+    {
         c.bytes({0x48, 0xC7, 0x44, 0x24, off});
         c.dw(x);
     }
 
     // lea r, [rip + data]
-    void lea_data(int r, size_t off) {
+    void leaData(int r, size_t off)
+    {
         rex(1, r, 0);
         c.b(0x8D);
-        rip_data(r, off);
+        ripData(r, off);
     }
 
     // r = the address of code label l (a function)
-    void lea_label(int r, int l) {
+    void leaLabel(int r, int l)
+    {
         rex(1, r, 0);
         c.b(0x8D);
         c.b((u8)(((r & 7) << 3) | 5));  // [rip + rel32]
@@ -4975,7 +5660,8 @@ struct Asm {
     }
 
     // call r
-    void call_reg(int r) {
+    void callReg(int r)
+    {
         if (r >= 8) c.b(0x41);
         c.b(0xFF);
         c.b((u8)(0xD0 | (r & 7)));
@@ -4990,7 +5676,7 @@ struct Asm {
 // up in its .exe. Names starting with _smolder are hidden from programs.
 // The _smolder_ functions it calls are written in machine code below.
 
-static const char* prelude_src = R"SMOLDER(
+static const char* preludeSrc = R"SMOLDER(
 var _smolder_frame_last = 0
 var _smolder_frame_ms = 0
 var _smolder_frame_count = 0
@@ -5683,7 +6369,7 @@ _smolder_log2 :: fn(n: int) -> int {
 // list.sort(): written once with T for the item type, and made for
 // int, f64 and str. Quicksort (middle of three), heapsort if it goes
 // too deep (so never slow), and insertion sort for short stretches.
-static const char* sort_src = R"SMOLDER(
+static const char* sortSrc = R"SMOLDER(
 _smolder_sort_T :: fn(list: []T) {
     _smolder_qsort_T(list, 0, list.len - 1, 2 * _smolder_log2(list.len + 1))
 }
@@ -5784,7 +6470,7 @@ _smolder_sift_T :: fn(list: []T, lo: int, root: int, n: int) {
 // kept by the compiled code, in the same order as the keys. slots has
 // a power-of-two size; a slot holds an entry's index + 1, or 0 if it is
 // empty, and a key goes in the first free slot from its hash on.
-static const char* map_src = R"SMOLDER(
+static const char* mapSrc = R"SMOLDER(
 _smolder_map_find_KEY :: fn(keys: []KEY, slots: []int, key: KEY) -> int {
     if slots.len == 0 {
         return -1
@@ -5887,7 +6573,7 @@ _smolder_map_del_KEY :: fn(keys: []KEY, slots: []int, key: KEY) -> int {
 }
 )SMOLDER";
 
-static const char* hash_src = R"SMOLDER(
+static const char* hashSrc = R"SMOLDER(
 // Mix the bits so that keys like 1, 2, 3 spread over the table.
 _smolder_hash_int :: fn(k: int) -> int {
     var h = k * 0x9E3779B97F4A7C15
@@ -5909,17 +6595,20 @@ _smolder_hash_str :: fn(s: str) -> int {
 )SMOLDER";
 
 // The built-in library, with the sort functions for each item type.
-static std::string prelude_text() {
-    std::string out = prelude_src;
-    out += hash_src;
-    for (const char* t : {"int", "str", "u8", "i8", "bool"}) {
-        std::string s = map_src;
+static std::string preludeText()
+{
+    std::string out = preludeSrc;
+    out += hashSrc;
+    for (const char* t : {"int", "str", "u8", "i8", "bool"})
+    {
+        std::string s = mapSrc;
         for (size_t at = 0; (at = s.find("KEY", at)) != std::string::npos; at += strlen(t))
             s.replace(at, 3, t);
         out += s;
     }
-    for (const char* t : {"int", "f64", "str", "u8", "i8"}) {
-        std::string s = sort_src;
+    for (const char* t : {"int", "f64", "str", "u8", "i8"})
+    {
+        std::string s = sortSrc;
         for (size_t at = 0; (at = s.find("_T", at)) != std::string::npos; at += 2)
             s.replace(at, 2, std::string("_") + t), at += strlen(t) - 1;
         for (size_t at = 0; (at = s.find("[]T", at)) != std::string::npos; at += 2)
@@ -5962,7 +6651,8 @@ static std::string prelude_text() {
 static const int VAR_REGS[] = {RBX, R12, R13, R14, R15};
 
 // Where a value lives: base is RBP (a local), GLOBAL, or a register.
-struct Loc {
+struct Loc
+{
     int base = RBP;
     int d = 0;
     bool operator==(const Loc& o) const { return base == o.base && d == o.d; }
@@ -5970,134 +6660,142 @@ struct Loc {
 
 static const int OUT_SIZE = 32768;  // output buffer bytes
 
-// Runtime error kinds for rt_panic.
+// Runtime error kinds for rtPanic.
 enum { PANIC_INDEX, PANIC_EMPTY, PANIC_DIV, PANIC_MEMORY, PANIC_TEXT, PANIC_SLICE, PANIC_NIL,
        PANIC_NOFN };
 
-struct Gen {
+struct Gen
+{
     Program& p;
     Asm a;
     Module& m;
 
     std::map<std::string, Fn*> fns;      // built-in library functions by name
-    Fn* main_fn = nullptr;
+    Fn* mainFn = nullptr;
     std::map<std::string, size_t> strs;  // string literal -> data offset
-    std::map<Type, int> enum_writers;    // enum -> label of its print helper
+    std::map<Type, int> enumWriters;    // enum -> label of its print helper
     std::map<std::tuple<int, int, int>, size_t> locs;  // error location texts
     std::vector<Fn*> reach;              // functions to generate
 
     // Runtime helper labels.
-    int rt_write = -1, rt_direct = -1, rt_flush = -1, rt_int = -1, rt_exit = -1;
-    int rt_time = -1, rt_seed = -1, rt_sleep = -1, rt_key = -1, rt_pressed = -1;
-    int rt_alloc = -1, rt_realloc = -1, rt_free = -1;
-    int rt_list_new = -1, rt_list_make = -1, rt_list_add = -1, rt_list_insert = -1;
-    int rt_list_remove = -1, rt_list_pop = -1, rt_list_free = -1;
-    int rt_panic = -1, rt_build_add = -1, rt_build_end = -1, rt_arena = -1;
-    int rt_str_eq = -1, rt_read_chunk = -1;
-    int rt_cstr = -1, rt_read_file = -1, rt_write_file = -1, rt_append_file = -1;
-    int rt_file_exists = -1, rt_delete_file = -1;
-    int init_label = -1;  // sets up global variables
+    int rtWrite = -1, rtDirect = -1, rtFlush = -1, rtInt = -1, rtExit = -1;
+    int rtTime = -1, rtSeed = -1, rtSleep = -1, rtKey = -1, rtPressed = -1;
+    int rtAlloc = -1, rtRealloc = -1, rtFree = -1;
+    int rtListNew = -1, rtListMake = -1, rtListAdd = -1, rtListInsert = -1;
+    int rtListRemove = -1, rtListPop = -1, rtListFree = -1;
+    int rtPanic = -1, rtBuildAdd = -1, rtBuildEnd = -1, rtArena = -1;
+    int rtStrEq = -1, rtReadChunk = -1;
+    int rtCstr = -1, rtReadFile = -1, rtWriteFile = -1, rtAppendFile = -1;
+    int rtFileExists = -1, rtDeleteFile = -1;
+    int initLabel = -1;  // sets up global variables
 
     // Global offsets of runtime state.
-    u32 out_buf = 0, out_len = 0, to_err = 0;
+    u32 outBuf = 0, outLen = 0, toErr = 0;
     u32 freq = 0, t0 = 0, timer = 0, keys = 0;
-    u32 saved_cp = 0, con_mode = 0, heap = 0;
-    u32 sink = 0, build_ptr = 0, build_len = 0, build_cap = 0;
-    u32 arena_ptr = 0, arena_end = 0;
+    u32 savedCp = 0, conMode = 0, heap = 0;
+    u32 sink = 0, buildPtr = 0, buildLen = 0, buildCap = 0;
+    u32 arenaPtr = 0, arenaEnd = 0;
 
     // Profiling (--profile): each timed function or DLL function has
     // four counters in the globals: calls, self ticks, total ticks,
     // and how many of its calls are running (for recursion).
-    // prof_cur points at the 'ticks spent in calls' slot of the
+    // profCur points at the 'ticks spent in calls' slot of the
     // function running now, so each function can tell its caller.
     bool profiling = false;
-    std::string prof_path;           // where the profile is written
-    std::map<Fn*, int> prof_index;
-    std::vector<Fn*> prof_fns;
-    u32 prof_base = 0, prof_cur = 0, prof_root = 0;
+    std::string profPath;           // where the profile is written
+    std::map<Fn*, int> profIndex;
+    std::vector<Fn*> profFns;
+    u32 profBase = 0, profCur = 0, profRoot = 0;
 
     static bool timed(Fn* f) { return f->name.rfind("_smolder", 0) != 0; }
 
     // Counter k's field (0 calls, 1 self, 2 total), as a global offset.
-    int prof_slot(Fn* f, int field) { return (int)prof_base + 32 * prof_index[f] + 8 * field; }
+    int profSlot(Fn* f, int field) { return (int)profBase + 32 * profIndex[f] + 8 * field; }
 
     // At the end of a timed piece of code: rax = its start tick, and
     // child = the frame slot holding ticks spent in what it called (or
     // -1 for none). Adds to the counters and to the caller's 'calls'
     // ticks. Changes rax, rcx, rdx.
-    void prof_close(Fn* f, int start, int child) {
+    void profClose(Fn* f, int start, int child)
+    {
         a.ticks();
-        a.op_mem(OM_SUB, RAX, RBP, start);         // rax = ticks taken
+        a.opMem(OM_SUB, RAX, RBP, start);         // rax = ticks taken
         // The total only counts the outermost call of a recursive function.
         int inner = a.label();
-        a.mem_imm(IM_SUB, GLOBAL, prof_slot(f, 3), 1);
+        a.memImm(IM_SUB, GLOBAL, profSlot(f, 3), 1);
         a.jcc(CC_NE, inner);
-        a.add_mem(GLOBAL, prof_slot(f, 2), RAX);
+        a.addMem(GLOBAL, profSlot(f, 2), RAX);
         a.bind(inner);
         a.mov(RCX, RAX);
-        if (child != -1) a.op_mem(OM_SUB, RCX, RBP, child);
-        a.add_mem(GLOBAL, prof_slot(f, 1), RCX);
-        a.mem_imm(IM_ADD, GLOBAL, prof_slot(f, 0), 1);
-        a.load(RCX, GLOBAL, (int)prof_cur);
-        a.add_mem(RCX, 0, RAX);                    // the caller's 'calls' ticks
+        if (child != -1) a.opMem(OM_SUB, RCX, RBP, child);
+        a.addMem(GLOBAL, profSlot(f, 1), RCX);
+        a.memImm(IM_ADD, GLOBAL, profSlot(f, 0), 1);
+        a.load(RCX, GLOBAL, (int)profCur);
+        a.addMem(RCX, 0, RAX);                    // the caller's 'calls' ticks
     }
 
     // Features used, found while generating.
-    bool used_time = false, used_sleep = false, used_keys = false, used_cmdline = false;
-    int rt_cmdline = -1;
-    bool used_console = false, used_utf8 = false, used_int = false;
-    bool used_lists = false, used_panic = false, used_build = false, used_heap = false;
-    bool used_str_eq = false, used_read = false, used_files = false, used_cstr = false;
-    bool has_setup = false;  // some globals need code to set them up
+    bool usedTime = false, usedSleep = false, usedKeys = false, usedCmdline = false;
+    int rtCmdline = -1;
+    bool usedConsole = false, usedUtf8 = false, usedInt = false;
+    bool usedLists = false, usedPanic = false, usedBuild = false, usedHeap = false;
+    bool usedStrEq = false, usedRead = false, usedFiles = false, usedCstr = false;
+    bool hasSetup = false;  // some globals need code to set them up
 
     // State for the function being generated.
-    int ret_label = -1;
+    int retLabel = -1;
     int frame = 0;      // bytes of locals so far
-    int ret_save = 0;   // frame slot that holds a return value while defers run
+    int retSave = 0;   // frame slot that holds a return value while defers run
     struct Loop { int cont, brk; size_t depth; std::string label; };
     std::vector<Loop> loops;
     std::vector<std::vector<Stmt*>> defers;  // deferred statements, per open block
 
     Gen(Program& prog, Module& mod) : p(prog), a(prog), m(mod) {}
 
-    size_t str(const std::string& s) {
+    size_t str(const std::string& s)
+    {
         auto it = strs.find(s);
         if (it != strs.end()) return it->second;
         for (char ch : s)
-            if ((u8)ch >= 0x80) used_utf8 = true;
-        size_t at = p.add_data(s);
+            if ((u8)ch >= 0x80) usedUtf8 = true;
+        size_t at = p.addData(s);
         strs[s] = at;
         return at;
     }
 
     // "file.smd:3:9: error: " for a runtime error, as an 8-byte length
     // followed by the text.
-    size_t loc(Pos pos) {
+    size_t loc(Pos pos)
+    {
         auto key = std::make_tuple(pos.file, pos.line, pos.col);
         auto it = locs.find(key);
         if (it != locs.end()) return it->second;
         std::string text = "error: ";
-        if (pos.line > 0) {
-            text = file_name(pos.file) + ":" + std::to_string(pos.line) + ":" +
+        if (pos.line > 0)
+        {
+            text = fileName(pos.file) + ":" + std::to_string(pos.line) + ":" +
                    std::to_string(pos.col) + ": " + text;
         }
         std::string data(8, '\0');
         for (int k = 0; k < 8; k++) data[k] = (char)((u64)text.size() >> (8 * k));
-        size_t at = p.add_data(data + text, 8);
+        size_t at = p.addData(data + text, 8);
         locs[key] = at;
         return at;
     }
 
     // Find every function reachable from main and the global setup.
-    void find_reachable(Fn* init) {
-        std::vector<Fn*> todo = {main_fn};
+    void findReachable(Fn* init)
+    {
+        std::vector<Fn*> todo = {mainFn};
         for (Fn* f : init->calls) todo.push_back(f);
-        if (profiling) {
+        if (profiling)
+        {
             todo.push_back(fns["_smolder_prof_begin"]);
             todo.push_back(fns["_smolder_prof_end"]);
         }
         std::map<Fn*, bool> seen;
-        while (!todo.empty()) {
+        while (!todo.empty())
+        {
             Fn* f = todo.back();
             todo.pop_back();
             if (seen[f]) continue;
@@ -6109,161 +6807,176 @@ struct Gen {
     }
 
     // Set up counters for every timed function (and DLL function).
-    void prof_setup() {
-        for (Fn* f : reach) {
+    void profSetup()
+    {
+        for (Fn* f : reach)
+        {
             if (!timed(f)) continue;
-            prof_index[f] = (int)prof_fns.size();
-            prof_fns.push_back(f);
+            profIndex[f] = (int)profFns.size();
+            profFns.push_back(f);
         }
-        prof_base = p.add_bss(32 * (u32)std::max<size_t>(1, prof_fns.size()));
-        prof_cur = p.add_bss(8);
-        prof_root = p.add_bss(8);
+        profBase = p.addBss(32 * (u32)std::max<size_t>(1, profFns.size()));
+        profCur = p.addBss(8);
+        profRoot = p.addBss(8);
     }
 
     // file|line|name for each counter, one per line.
-    std::string prof_names() {
+    std::string profNames()
+    {
         std::string text;
-        for (Fn* f : prof_fns) {
+        for (Fn* f : profFns)
+        {
             std::string name = f->name;
             if (f->ext) name += " (" + f->dll + ")";
-            text += file_name(f->pos.file) + "|" + std::to_string(f->pos.line) + "|" + name + "\n";
+            text += fileName(f->pos.file) + "|" + std::to_string(f->pos.line) + "|" + name + "\n";
         }
         return text;
     }
 
     // Returns the code offset of the entry point.
-    u32 run(Fn* init, Fn* main) {
-        main_fn = main;
+    u32 run(Fn* init, Fn* main)
+    {
+        mainFn = main;
         for (Fn* f : m.fns)
-            if (f->prelude && f->owner_name.empty()) fns[f->name] = f;  // the library's
-        find_reachable(init);
+            if (f->prelude && f->ownerName.empty()) fns[f->name] = f;  // the library's
+        findReachable(init);
         for (Fn* f : reach)
             if (f->prelude && f->name == "thread") threads = true;
-        if (profiling) prof_setup();
+        if (profiling) profSetup();
         for (Fn* f : reach) f->label = a.label();
-        for (int* l : {&rt_write, &rt_direct, &rt_flush, &rt_int, &rt_exit,
-                       &rt_time, &rt_seed, &rt_sleep, &rt_key, &rt_pressed,
-                       &rt_alloc, &rt_realloc, &rt_free, &rt_list_new, &rt_list_make,
-                       &rt_list_add, &rt_list_insert, &rt_list_remove, &rt_list_pop,
-                       &rt_list_free, &rt_panic, &rt_build_add, &rt_build_end,
-                       &rt_arena, &rt_str_eq, &rt_read_chunk, &rt_cstr, &rt_read_file,
-                       &rt_write_file, &rt_append_file, &rt_file_exists, &rt_delete_file,
-                       &rt_cmdline, &rt_spawn, &rt_thread_start, &rt_glock, &rt_gunlock,
-                       &init_label})
+        for (int* l : {&rtWrite, &rtDirect, &rtFlush, &rtInt, &rtExit,
+                       &rtTime, &rtSeed, &rtSleep, &rtKey, &rtPressed,
+                       &rtAlloc, &rtRealloc, &rtFree, &rtListNew, &rtListMake,
+                       &rtListAdd, &rtListInsert, &rtListRemove, &rtListPop,
+                       &rtListFree, &rtPanic, &rtBuildAdd, &rtBuildEnd,
+                       &rtArena, &rtStrEq, &rtReadChunk, &rtCstr, &rtReadFile,
+                       &rtWriteFile, &rtAppendFile, &rtFileExists, &rtDeleteFile,
+                       &rtCmdline, &rtSpawn, &rtThreadStart, &rtGlock, &rtGunlock,
+                       &initLabel})
             *l = a.label();
 
-        out_len = p.add_bss(8);
-        to_err = p.add_bss(8);
-        sink = p.add_bss(8);
-        out_buf = p.add_bss(OUT_SIZE, 16);
+        outLen = p.addBss(8);
+        toErr = p.addBss(8);
+        sink = p.addBss(8);
+        outBuf = p.addBss(OUT_SIZE, 16);
         for (Stmt* s : m.globals)
-            s->var->addr = (int)p.add_bss(8 * slots(s->var->type));
+            s->var->addr = (int)p.addBss(8 * slots(s->var->type));
 
-        for (Fn* f : reach) find_globals(f->body);
+        for (Fn* f : reach) findGlobals(f->body);
         for (Stmt* s : m.globals)
-            if (!s->var->prelude) find_globals(s->e);  // the program's own globals' starting values
+            if (!s->var->prelude) findGlobals(s->e);  // the program's own globals' starting values
         for (Fn* f : reach)
             if (!f->ext) fn(f);
-        global_setup();
+        globalSetup();
 
         // Helpers, each only if something uses it.
-        if (used_read) {
-            read_fn();
-            used_build = true;  // it uses the never-freed area
+        if (usedRead)
+        {
+            readFn();
+            usedBuild = true;  // it uses the never-freed area
         }
-        if (used_files || used_cstr) {
-            cstr_fn();
-            used_build = true;
+        if (usedFiles || usedCstr)
+        {
+            cstrFn();
+            usedBuild = true;
         }
-        if (used_files) {
-            file_fns();
-            used_build = true;
+        if (usedFiles)
+        {
+            fileFns();
+            usedBuild = true;
         }
-        if (used_lists) list_fns();
-        if (used_build) build_fns();
-        if (used_lists || used_build || used_heap) heap_fns();
-        if (used_str_eq) str_eq_fn();
-        if (used_panic) panic_fn();
-        write_fn();
-        direct_fn();
-        flush_fn();
-        if (used_int) int_fn();
-        for (auto& [t, label] : enum_writers) enum_writer(t, label);
-        if (used_time) time_fns();
-        if (used_cmdline) cmdline_fn();
-        if (threads) thread_fns();
-        if (used_sleep) sleep_fn();
-        if (used_keys) key_fns();
+        if (usedLists) listFns();
+        if (usedBuild) buildFns();
+        if (usedLists || usedBuild || usedHeap) heapFns();
+        if (usedStrEq) strEqFn();
+        if (usedPanic) panicFn();
+        writeFn();
+        directFn();
+        flushFn();
+        if (usedInt) intFn();
+        for (auto& [t, label] : enumWriters) enumWriter(t, label);
+        if (usedTime) timeFns();
+        if (usedCmdline) cmdlineFn();
+        if (threads) threadFns();
+        if (usedSleep) sleepFn();
+        if (usedKeys) keyFns();
 
         // The entry point comes last: by now we know what it must set up.
         u32 entry = (u32)p.code.size();
         start();
-        exit_fn();
+        exitFn();
         a.finish();
         return entry;
     }
 
     // ---- entry and exit ----
 
-    void start() {
+    void start()
+    {
         a.imm(IM_SUB, RSP, 40);  // shadow space; keeps rsp aligned
-        if (used_utf8 || used_console) {
+        if (usedUtf8 || usedConsole)
+        {
             // Show UTF-8 text correctly; the old code page comes back at exit.
-            saved_cp = p.add_bss(8);
-            a.call_import("KERNEL32.dll", "GetConsoleOutputCP");
-            a.store(GLOBAL, (int)saved_cp, RAX);
-            a.mov_imm(RCX, 65001);
-            a.call_import("KERNEL32.dll", "SetConsoleOutputCP");
+            savedCp = p.addBss(8);
+            a.callImport("KERNEL32.dll", "GetConsoleOutputCP");
+            a.store(GLOBAL, (int)savedCp, RAX);
+            a.movImm(RCX, 65001);
+            a.callImport("KERNEL32.dll", "SetConsoleOutputCP");
         }
-        if (used_console) {
+        if (usedConsole)
+        {
             // Turn on terminal codes (colors, cursor moves) in the console.
-            con_mode = p.add_bss(16);  // the mode, then the handle
-            a.mov_imm(RCX, 0xFFFFFFF5);
-            a.call_import("KERNEL32.dll", "GetStdHandle");
-            a.store(GLOBAL, (int)con_mode + 8, RAX);
+            conMode = p.addBss(16);  // the mode, then the handle
+            a.movImm(RCX, 0xFFFFFFF5);
+            a.callImport("KERNEL32.dll", "GetStdHandle");
+            a.store(GLOBAL, (int)conMode + 8, RAX);
             a.mov(RCX, RAX);
-            a.lea(RDX, GLOBAL, (int)con_mode);
-            a.call_import("KERNEL32.dll", "GetConsoleMode");
-            a.load(RCX, GLOBAL, (int)con_mode + 8);
-            a.load(RDX, GLOBAL, (int)con_mode);
+            a.lea(RDX, GLOBAL, (int)conMode);
+            a.callImport("KERNEL32.dll", "GetConsoleMode");
+            a.load(RCX, GLOBAL, (int)conMode + 8);
+            a.load(RDX, GLOBAL, (int)conMode);
             a.imm(IM_OR, RDX, 5);  // processed output + virtual terminal
-            a.call_import("KERNEL32.dll", "SetConsoleMode");
+            a.callImport("KERNEL32.dll", "SetConsoleMode");
         }
-        Fn* mf = main_fn;
-        if (profiling) {
-            a.lea(RAX, GLOBAL, (int)prof_root);
-            a.store(GLOBAL, (int)prof_cur, RAX);
+        Fn* mf = mainFn;
+        if (profiling)
+        {
+            a.lea(RAX, GLOBAL, (int)profRoot);
+            a.store(GLOBAL, (int)profCur, RAX);
             a.call(fns["_smolder_prof_begin"]->label);
         }
-        if (has_setup) a.call(init_label);
+        if (hasSetup) a.call(initLabel);
         a.call(mf->label);
         if (mf->ret == TY_INT) a.mov(RCX, RAX);
         else a.zero(RCX);
-        a.call(rt_exit);
+        a.call(rtExit);
     }
 
     // exit(rcx = code): put the console back, write out the buffer, stop.
-    void exit_fn() {
-        a.bind(rt_exit);
+    void exitFn()
+    {
+        a.bind(rtExit);
         a.push(RCX);  // the exit code; exit never returns, so no frame
         if (profiling) a.call(fns["_smolder_prof_end"]->label);
-        if (used_console) write_text("\x1b[0m\x1b[?25h");  // reset colors, show cursor
-        a.call(rt_flush);
+        if (usedConsole) writeText("\x1b[0m\x1b[?25h");  // reset colors, show cursor
+        a.call(rtFlush);
         a.pop(RBX);
         a.imm(IM_AND, RSP, -16);
         a.imm(IM_SUB, RSP, 32);
-        if (saved_cp) {
-            a.load(RCX, GLOBAL, (int)saved_cp);
-            a.call_import("KERNEL32.dll", "SetConsoleOutputCP");
+        if (savedCp)
+        {
+            a.load(RCX, GLOBAL, (int)savedCp);
+            a.callImport("KERNEL32.dll", "SetConsoleOutputCP");
         }
         a.mov(RCX, RBX);
-        a.call_import("KERNEL32.dll", "ExitProcess");
+        a.callImport("KERNEL32.dll", "ExitProcess");
     }
 
     // Start a runtime helper that calls Windows: rbp frame with
     // 'locals' bytes, then rsp aligned with shadow space and room
     // for a 5th argument.
-    void frame_start(int locals) {
+    void frameStart(int locals)
+    {
         a.push(RBP);
         a.mov(RBP, RSP);
         if (locals) a.imm(IM_SUB, RSP, locals);
@@ -6272,137 +6985,148 @@ struct Gen {
     }
 
     // Does this global need code to set it up? Globals start as zeros.
-    bool needs_setup(Stmt* s) {
+    bool needsSetup(Stmt* s)
+    {
         // A global of the built-in library that the program never uses
         // (like parallel_for's lists) costs nothing.
-        if (s->var->prelude && !used_globals.count(s->var)) return false;
+        if (s->var->prelude && !usedGlobals.count(s->var)) return false;
         int32_t x;
-        if (s->e) return !(is_imm(s->e, &x) && x == 0);
-        return needs_init(s->var->type);
+        if (s->e) return !(isImm(s->e, &x) && x == 0);
+        return needsInit(s->var->type);
     }
 
     // The globals the reached functions use.
-    std::set<Var*> used_globals;
+    std::set<Var*> usedGlobals;
 
-    void find_globals(Expr* e) {
+    void findGlobals(Expr* e)
+    {
         if (!e) return;
-        if (e->kind == E_NAME && e->var && e->var->global) used_globals.insert(e->var);
-        find_globals(e->lhs);
-        find_globals(e->rhs);
-        find_globals(e->self);
-        for (Expr* x : e->args) find_globals(x);
+        if (e->kind == E_NAME && e->var && e->var->global) usedGlobals.insert(e->var);
+        findGlobals(e->lhs);
+        findGlobals(e->rhs);
+        findGlobals(e->self);
+        for (Expr* x : e->args) findGlobals(x);
     }
 
-    void find_globals(const std::vector<Stmt*>& list) {
-        for (Stmt* s : list) {
-            find_globals(s->e);
-            find_globals(s->e2);
-            if (s->var && s->var->global) used_globals.insert(s->var);
-            find_globals(s->body);
-            find_globals(s->els);
-            for (Arm& a : s->arms) find_globals(a.body);
+    void findGlobals(const std::vector<Stmt*>& list)
+    {
+        for (Stmt* s : list)
+        {
+            findGlobals(s->e);
+            findGlobals(s->e2);
+            if (s->var && s->var->global) usedGlobals.insert(s->var);
+            findGlobals(s->body);
+            findGlobals(s->els);
+            for (Arm& a : s->arms) findGlobals(a.body);
         }
     }
 
     // Global variables get their starting values here, before main.
-    void global_setup() {
-        for (Stmt* s : m.globals) has_setup = has_setup || needs_setup(s);
-        if (!has_setup) return;
-        a.bind(init_label);
+    void globalSetup()
+    {
+        for (Stmt* s : m.globals) hasSetup = hasSetup || needsSetup(s);
+        if (!hasSetup) return;
+        a.bind(initLabel);
         a.push(RBP);
         a.mov(RBP, RSP);
-        size_t frame_at = a.sub_rsp32();
+        size_t frameAt = a.subRsp32();
         frame = 0;
-        for (Stmt* s : m.globals) {
-            if (!needs_setup(s)) continue;
+        for (Stmt* s : m.globals)
+        {
+            if (!needsSetup(s)) continue;
             Var* v = s->var;
-            if (s->e) set_at(Loc{GLOBAL, v->addr}, v->type, s->e);
-            else init_value(v->type, GLOBAL, v->addr);
+            if (s->e) setAt(Loc{GLOBAL, v->addr}, v->type, s->e);
+            else initValue(v->type, GLOBAL, v->addr);
         }
         a.leave();
         a.ret();
-        a.set_frame(frame_at, frame);
+        a.setFrame(frameAt, frame);
     }
 
     // ---- output ----
 
     // write(rcx = text, rdx = length): copy into the buffer, writing
     // it out first if it is full.
-    void write_fn() {
+    void writeFn()
+    {
         int fits = a.label();
-        a.bind(rt_write);
-        if (used_build) {
+        a.bind(rtWrite);
+        if (usedBuild)
+        {
             // Making a "{...}" string: the text goes into it instead.
             int out = a.label();
-            a.mem_imm(IM_CMP, GLOBAL, (int)sink, 0);
+            a.memImm(IM_CMP, GLOBAL, (int)sink, 0);
             a.jcc(CC_E, out);
-            a.jmp(rt_build_add);
+            a.jmp(rtBuildAdd);
             a.bind(out);
         }
-        a.load(RAX, GLOBAL, (int)out_len);
+        a.load(RAX, GLOBAL, (int)outLen);
         a.op(OP_ADD, RAX, RDX);
         a.imm(IM_CMP, RAX, OUT_SIZE);
         a.jcc(CC_LE, fits);
 
         a.push(RCX);
         a.push(RDX);
-        a.call(rt_flush);
+        a.call(rtFlush);
         a.pop(RDX);
         a.pop(RCX);
         a.imm(IM_CMP, RDX, OUT_SIZE);
         a.jcc(CC_LE, fits);
-        a.jmp(rt_direct);  // too big for the buffer
+        a.jmp(rtDirect);  // too big for the buffer
 
         a.bind(fits);
-        a.load(RAX, GLOBAL, (int)out_len);
-        a.lea(RDI, GLOBAL, (int)out_buf);
+        a.load(RAX, GLOBAL, (int)outLen);
+        a.lea(RDI, GLOBAL, (int)outBuf);
         a.op(OP_ADD, RDI, RAX);
         a.op(OP_ADD, RAX, RDX);
-        a.store(GLOBAL, (int)out_len, RAX);
+        a.store(GLOBAL, (int)outLen, RAX);
         a.mov(RSI, RCX);
         a.mov(RCX, RDX);
-        a.rep_movsb();
+        a.repMovsb();
         a.ret();
     }
 
     // Write rcx = text, rdx = length straight to stdout (or to stderr
     // after a runtime error).
-    void direct_fn() {
-        a.bind(rt_direct);
-        frame_start(16);
+    void directFn()
+    {
+        a.bind(rtDirect);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
-        a.mov_imm(RCX, 0xFFFFFFF5);  // STD_OUTPUT_HANDLE (-11 as a DWORD)
-        if (used_panic) a.op_mem(OM_SUB, RCX, GLOBAL, (int)to_err);  // -12: stderr
-        a.call_import("KERNEL32.dll", "GetStdHandle");
+        a.movImm(RCX, 0xFFFFFFF5);  // STD_OUTPUT_HANDLE (-11 as a DWORD)
+        if (usedPanic) a.opMem(OM_SUB, RCX, GLOBAL, (int)toErr);  // -12: stderr
+        a.callImport("KERNEL32.dll", "GetStdHandle");
         a.mov(RCX, RAX);             // handle
         a.load(RDX, RBP, -8);        // text
         a.load(R8, RBP, -16);        // length
         a.lea(R9, RBP, -16);         // bytes written (reuses the slot)
-        a.store_rsp_imm(32, 0);      // no OVERLAPPED
-        a.call_import("KERNEL32.dll", "WriteFile");
+        a.storeRspImm(32, 0);      // no OVERLAPPED
+        a.callImport("KERNEL32.dll", "WriteFile");
         a.leave();
         a.ret();
     }
 
-    void flush_fn() {
+    void flushFn()
+    {
         int done = a.label();
-        a.bind(rt_flush);
-        a.load(RDX, GLOBAL, (int)out_len);
+        a.bind(rtFlush);
+        a.load(RDX, GLOBAL, (int)outLen);
         a.test(RDX);
         a.jcc(CC_E, done);
-        a.store_imm(GLOBAL, (int)out_len, 0);
-        a.lea(RCX, GLOBAL, (int)out_buf);
-        a.jmp(rt_direct);
+        a.storeImm(GLOBAL, (int)outLen, 0);
+        a.lea(RCX, GLOBAL, (int)outBuf);
+        a.jmp(rtDirect);
         a.bind(done);
         a.ret();
     }
 
     // write_int(rcx = value): digits are built backwards in a buffer
     // just below rbp.
-    void int_fn() {
+    void intFn()
+    {
         int pos = a.label(), loop = a.label(), done = a.label();
-        a.bind(rt_int);
+        a.bind(rtInt);
         a.push(RBP);
         a.mov(RBP, RSP);
         a.imm(IM_SUB, RSP, 32);
@@ -6413,7 +7137,7 @@ struct Gen {
         a.jcc(CC_NS, pos);
         a.f7(3, RAX);              // neg rax (then treated as unsigned)
         a.bind(pos);
-        a.mov_imm(R10, 10);
+        a.movImm(R10, 10);
 
         a.bind(loop);
         a.zero(RDX);
@@ -6427,57 +7151,60 @@ struct Gen {
         a.test(RCX);               // add '-' for negative numbers
         a.jcc(CC_NS, done);
         a.imm(IM_SUB, R8, 1);
-        a.mov_imm(RAX, '-');
+        a.movImm(RAX, '-');
         a.store8(R8, 0, RAX);
         a.bind(done);
 
         a.mov(RCX, R8);            // text
         a.mov(RDX, RBP);
         a.op(OP_SUB, RDX, R8);     // length
-        a.call(rt_write);
+        a.call(rtWrite);
         a.leave();
         a.ret();
     }
 
     // Print an enum member's name: rcx = value. One helper per enum.
-    void enum_writer(Type t, int label) {
+    void enumWriter(Type t, int label)
+    {
         a.bind(label);
         const std::vector<std::string>& items = t->en->items;
-        for (size_t k = 0; k < items.size(); k++) {
+        for (size_t k = 0; k < items.size(); k++)
+        {
             int next = a.label();
             a.imm(IM_CMP, RCX, (int32_t)k);
             a.jcc(CC_NE, next);
-            a.lea_data(RCX, str(items[k]));
-            a.mov_imm(RDX, (int64_t)items[k].size());
-            a.jmp(rt_write);
+            a.leaData(RCX, str(items[k]));
+            a.movImm(RDX, (int64_t)items[k].size());
+            a.jmp(rtWrite);
             a.bind(next);
         }
-        a.lea_data(RCX, str("?"));
-        a.mov_imm(RDX, 1);
-        a.jmp(rt_write);
+        a.leaData(RCX, str("?"));
+        a.movImm(RDX, 1);
+        a.jmp(rtWrite);
     }
 
     // ---- runtime errors ----
 
     // panic(rcx = kind, rdx = a, r8 = b, r9 = location): write
     // "file:line:col: error: ..." to stderr and exit with code 1.
-    void panic_fn() {
-        used_int = true;
-        a.bind(rt_panic);
+    void panicFn()
+    {
+        usedInt = true;
+        a.bind(rtPanic);
         a.imm(IM_AND, RSP, -16);
         a.imm(IM_SUB, RSP, 64);
         a.store(RSP, 32, RCX);
         a.store(RSP, 40, RDX);
         a.store(RSP, 48, R8);
         a.store(RSP, 56, R9);
-        a.call(rt_flush);                     // normal output first
-        a.store_imm(GLOBAL, (int)to_err, 1);  // the rest goes to stderr
-        a.store_imm(GLOBAL, (int)sink, 0);
+        a.call(rtFlush);                     // normal output first
+        a.storeImm(GLOBAL, (int)toErr, 1);  // the rest goes to stderr
+        a.storeImm(GLOBAL, (int)sink, 0);
 
         a.load(R9, RSP, 56);                  // the location
         a.load(RDX, R9, 0);
         a.lea(RCX, R9, 8);
-        a.call(rt_write);
+        a.call(rtWrite);
 
         int done = a.label();
         struct Msg { int kind; const char* before; const char* middle; const char* after; };
@@ -6491,39 +7218,43 @@ struct Gen {
             {PANIC_NIL, "the pointer is nil", nullptr, nullptr},
             {PANIC_NOFN, "this function value was never set", nullptr, nullptr},
         };
-        for (const Msg& msg : msgs) {
+        for (const Msg& msg : msgs)
+        {
             int next = a.label();
             a.load(RAX, RSP, 32);
             a.imm(IM_CMP, RAX, msg.kind);
             a.jcc(CC_NE, next);
-            write_text(msg.before);
-            if (msg.middle) {
+            writeText(msg.before);
+            if (msg.middle)
+            {
                 a.load(RCX, RSP, 40);
-                a.call(rt_int);
-                write_text(msg.middle);
+                a.call(rtInt);
+                writeText(msg.middle);
                 a.load(RCX, RSP, 48);
-                a.call(rt_int);
-                write_text(msg.after);
+                a.call(rtInt);
+                writeText(msg.after);
             }
             a.jmp(done);
             a.bind(next);
         }
         a.bind(done);
-        write_text("\n");
-        a.mov_imm(RCX, 1);
-        a.jmp(rt_exit);
+        writeText("\n");
+        a.movImm(RCX, 1);
+        a.jmp(rtExit);
     }
 
     // Jump to a runtime error. a in rdx, b in r8 are already set.
-    void panic(int kind, Pos pos) {
-        used_panic = true;
-        a.mov_imm(RCX, kind);
-        a.lea_data(R9, loc(pos));
-        a.call(rt_panic);
+    void panic(int kind, Pos pos)
+    {
+        usedPanic = true;
+        a.movImm(RCX, kind);
+        a.leaData(R9, loc(pos));
+        a.call(rtPanic);
     }
 
     // Stop with an error if the pointer in rax is nil.
-    void nil_check(Pos pos) {
+    void nilCheck(Pos pos)
+    {
         int ok = a.label();
         a.test(RAX);
         a.jcc(CC_NE, ok);
@@ -6532,32 +7263,34 @@ struct Gen {
     }
 
     // rax = the pointer e, checked unless it can never be nil.
-    void ptr_value(Expr* e) {
+    void ptrValue(Expr* e)
+    {
         expr(e);
-        if (!(e->kind == E_NAME && e->var && e->var->sure)) nil_check(e->pos);
+        if (!(e->kind == E_NAME && e->var && e->var->sure)) nilCheck(e->pos);
     }
 
     // ---- memory ----
 
     // alloc(rcx = bytes) -> rax: zeroed memory from the Windows heap.
     // realloc(rcx = old, rdx = bytes) -> rax. free(rcx).
-    void heap_fns() {
-        used_panic = true;
-        heap = p.add_bss(8);
+    void heapFns()
+    {
+        usedPanic = true;
+        heap = p.addBss(8);
         int ok = a.label(), have = a.label();
-        a.bind(rt_alloc);
-        frame_start(16);
+        a.bind(rtAlloc);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.load(RAX, GLOBAL, (int)heap);
         a.test(RAX);
         a.jcc(CC_NE, have);
-        a.call_import("KERNEL32.dll", "GetProcessHeap");
+        a.callImport("KERNEL32.dll", "GetProcessHeap");
         a.store(GLOBAL, (int)heap, RAX);
         a.bind(have);
         a.mov(RCX, RAX);
-        a.mov_imm(RDX, 8);  // HEAP_ZERO_MEMORY
+        a.movImm(RDX, 8);  // HEAP_ZERO_MEMORY
         a.load(R8, RBP, -8);
-        a.call_import("KERNEL32.dll", "HeapAlloc");
+        a.callImport("KERNEL32.dll", "HeapAlloc");
         a.test(RAX);
         a.jcc(CC_NE, ok);
         panic(PANIC_MEMORY, Pos{0, 0});
@@ -6566,17 +7299,17 @@ struct Gen {
         a.ret();
 
         int fresh = a.label(), ok2 = a.label();
-        a.bind(rt_realloc);
+        a.bind(rtRealloc);
         a.test(RCX);
         a.jcc(CC_E, fresh);
-        frame_start(16);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
         a.load(RCX, GLOBAL, (int)heap);
-        a.mov_imm(RDX, 8);  // HEAP_ZERO_MEMORY: new bytes are zero
+        a.movImm(RDX, 8);  // HEAP_ZERO_MEMORY: new bytes are zero
         a.load(R8, RBP, -8);
         a.load(R9, RBP, -16);
-        a.call_import("KERNEL32.dll", "HeapReAlloc");
+        a.callImport("KERNEL32.dll", "HeapReAlloc");
         a.test(RAX);
         a.jcc(CC_NE, ok2);
         panic(PANIC_MEMORY, Pos{0, 0});
@@ -6585,17 +7318,17 @@ struct Gen {
         a.ret();
         a.bind(fresh);
         a.mov(RCX, RDX);
-        a.jmp(rt_alloc);
+        a.jmp(rtAlloc);
 
         int none = a.label();
-        a.bind(rt_free);
+        a.bind(rtFree);
         a.test(RCX);
         a.jcc(CC_E, none);
-        frame_start(0);
+        frameStart(0);
         a.mov(R8, RCX);
         a.load(RCX, GLOBAL, (int)heap);
         a.zero(RDX);
-        a.call_import("KERNEL32.dll", "HeapFree");
+        a.callImport("KERNEL32.dll", "HeapFree");
         a.leave();
         a.bind(none);
         a.ret();
@@ -6603,28 +7336,29 @@ struct Gen {
 
     // List helpers. A list header is {data, length, capacity};
     // element sizes are in bytes.
-    void list_fns() {
-        used_panic = true;
+    void listFns()
+    {
+        usedPanic = true;
 
         // new() -> rax: an empty list.
-        a.bind(rt_list_new);
-        a.mov_imm(RCX, 24);
-        a.jmp(rt_alloc);
+        a.bind(rtListNew);
+        a.movImm(RCX, 24);
+        a.jmp(rtAlloc);
 
         // make(rcx = count, rdx = element size) -> rax: a list with
         // room for count elements, all zero, length count.
         int empty = a.label();
-        a.bind(rt_list_make);
-        frame_start(32);
+        a.bind(rtListMake);
+        frameStart(32);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
-        a.call(rt_list_new);
+        a.call(rtListNew);
         a.store(RBP, -24, RAX);
         a.load(RCX, RBP, -8);
         a.test(RCX);
         a.jcc(CC_E, empty);
-        a.imul_mem(RCX, RBP, -16);
-        a.call(rt_alloc);
+        a.imulMem(RCX, RBP, -16);
+        a.call(rtAlloc);
         a.load(RCX, RBP, -24);
         a.store(RCX, 0, RAX);
         a.load(RAX, RBP, -8);
@@ -6638,69 +7372,69 @@ struct Gen {
         // add(rcx = list, rdx = element size) -> rax: the address of a
         // new zero element at the end. Grows the list when it is full.
         int room = a.label(), big = a.label();
-        a.bind(rt_list_add);
-        frame_start(16);
+        a.bind(rtListAdd);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
         a.load(RAX, RCX, 8);
-        a.op_mem(OM_CMP, RAX, RCX, 16);
+        a.opMem(OM_CMP, RAX, RCX, 16);
         a.jcc(CC_L, room);
         a.load(RAX, RCX, 16);       // capacity * 2, at least 4
         a.op(OP_ADD, RAX, RAX);
         a.imm(IM_CMP, RAX, 4);
         a.jcc(CC_GE, big);
-        a.mov_imm(RAX, 4);
+        a.movImm(RAX, 4);
         a.bind(big);
         a.store(RCX, 16, RAX);
-        a.imul_mem(RAX, RBP, -16);
+        a.imulMem(RAX, RBP, -16);
         a.mov(RDX, RAX);
         a.load(RCX, RCX, 0);
-        a.call(rt_realloc);
+        a.call(rtRealloc);
         a.load(RCX, RBP, -8);
         a.store(RCX, 0, RAX);
         a.bind(room);
         a.load(RCX, RBP, -8);
         a.load(RAX, RCX, 8);
-        a.imul_mem(RAX, RBP, -16);
-        a.op_mem(OM_ADD, RAX, RCX, 0);
-        a.mem_imm(IM_ADD, RCX, 8, 1);
+        a.imulMem(RAX, RBP, -16);
+        a.opMem(OM_ADD, RAX, RCX, 0);
+        a.memImm(IM_ADD, RCX, 8, 1);
         a.leave();
         a.ret();
 
         // insert(rcx = list, rdx = size, r8 = index, r9 = location) ->
         // rax: the address of a new element at index; later ones move up.
-        int in_range = a.label();
-        a.bind(rt_list_insert);
-        frame_start(32);
+        int inRange = a.label();
+        a.bind(rtListInsert);
+        frameStart(32);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
         a.store(RBP, -24, R8);
         a.load(RAX, RCX, 8);
         a.op(OP_CMP, R8, RAX);
-        a.jcc(CC_BE, in_range);     // 0 <= index <= length
+        a.jcc(CC_BE, inRange);     // 0 <= index <= length
         a.mov(RDX, R8);
         a.mov(R8, RAX);
-        a.mov_imm(RCX, PANIC_INDEX);
-        a.call(rt_panic);
-        a.bind(in_range);
-        a.call(rt_list_add);
+        a.movImm(RCX, PANIC_INDEX);
+        a.call(rtPanic);
+        a.bind(inRange);
+        a.call(rtListAdd);
         // Move elements index .. length-2 up by one element, from the end.
         a.load(RCX, RBP, -8);
         a.load(RAX, RCX, 8);
         a.imm(IM_SUB, RAX, 1);
-        a.op_mem(OM_SUB, RAX, RBP, -24);
-        a.imul_mem(RAX, RBP, -16);  // bytes to move
+        a.opMem(OM_SUB, RAX, RBP, -24);
+        a.imulMem(RAX, RBP, -16);  // bytes to move
         a.load(RSI, RBP, -24);
-        a.imul_mem(RSI, RBP, -16);
-        a.op_mem(OM_ADD, RSI, RCX, 0);  // rsi = address of element index
+        a.imulMem(RSI, RBP, -16);
+        a.opMem(OM_ADD, RSI, RCX, 0);  // rsi = address of element index
         a.push(RSI);
         a.mov(RCX, RAX);
         a.op(OP_ADD, RSI, RCX);
         a.imm(IM_SUB, RSI, 1);          // last byte to move
         a.mov(RDI, RSI);
-        a.op_mem(OM_ADD, RDI, RBP, -16);
+        a.opMem(OM_ADD, RDI, RBP, -16);
         a.std_();
-        a.rep_movsb();
+        a.repMovsb();
         a.cld();
         a.pop(RAX);
         a.leave();
@@ -6709,14 +7443,14 @@ struct Gen {
         // remove(rcx = list, rdx = size, r8 = index, r9 = location):
         // later elements move down by one.
         int ok = a.label();
-        a.bind(rt_list_remove);
+        a.bind(rtListRemove);
         a.load(RAX, RCX, 8);
         a.op(OP_CMP, R8, RAX);
         a.jcc(CC_B, ok);            // 0 <= index < length
         a.mov(RDX, R8);
         a.mov(R8, RAX);
-        a.mov_imm(RCX, PANIC_INDEX);
-        a.call(rt_panic);
+        a.movImm(RCX, PANIC_INDEX);
+        a.call(rtPanic);
         a.bind(ok);
         a.imm(IM_SUB, RAX, 1);
         a.store(RCX, 8, RAX);       // one shorter
@@ -6728,53 +7462,54 @@ struct Gen {
         a.mov(RSI, RDI);
         a.op(OP_ADD, RSI, RDX);     // rsi = the one after it
         a.mov(RCX, RAX);
-        a.rep_movsb();
+        a.repMovsb();
         a.ret();
 
         // pop(rcx = list, rdx = size, r9 = location) -> rax: the address
         // of the last element, which is no longer in the list.
         int has = a.label();
-        a.bind(rt_list_pop);
+        a.bind(rtListPop);
         a.load(RAX, RCX, 8);
         a.test(RAX);
         a.jcc(CC_NE, has);
-        a.mov_imm(RCX, PANIC_EMPTY);
-        a.call(rt_panic);
+        a.movImm(RCX, PANIC_EMPTY);
+        a.call(rtPanic);
         a.bind(has);
         a.imm(IM_SUB, RAX, 1);
         a.store(RCX, 8, RAX);
         a.imul(RAX, RDX);
-        a.op_mem(OM_ADD, RAX, RCX, 0);
+        a.opMem(OM_ADD, RAX, RCX, 0);
         a.ret();
 
         // free(rcx = list): give back its memory; it becomes empty.
-        a.bind(rt_list_free);
+        a.bind(rtListFree);
         a.push(RCX);
         a.load(RCX, RCX, 0);
-        a.call(rt_free);
+        a.call(rtFree);
         a.pop(RCX);
-        a.store_imm(RCX, 0, 0);
-        a.store_imm(RCX, 8, 0);
-        a.store_imm(RCX, 16, 0);
+        a.storeImm(RCX, 0, 0);
+        a.storeImm(RCX, 8, 0);
+        a.storeImm(RCX, 16, 0);
         a.ret();
     }
 
     // Making "{...}" strings: build_add(rcx = text, rdx = length) adds
     // to a growing buffer; build_end -> rax, rdx: the finished string,
     // copied to memory that is never freed. arena(rcx = bytes) -> rax.
-    void build_fns() {
-        build_len_slot();
+    void buildFns()
+    {
+        buildLenSlot();
 
         int room = a.label(), use = a.label(), min = a.label();
-        a.bind(rt_build_add);
-        frame_start(16);
+        a.bind(rtBuildAdd);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
-        a.load(RAX, GLOBAL, (int)build_len);
+        a.load(RAX, GLOBAL, (int)buildLen);
         a.op(OP_ADD, RAX, RDX);
-        a.op_mem(OM_CMP, RAX, GLOBAL, (int)build_cap);
+        a.opMem(OM_CMP, RAX, GLOBAL, (int)buildCap);
         a.jcc(CC_LE, room);
-        a.load(R8, GLOBAL, (int)build_cap);  // max(needed, capacity * 2, 64)
+        a.load(R8, GLOBAL, (int)buildCap);  // max(needed, capacity * 2, 64)
         a.op(OP_ADD, R8, R8);
         a.op(OP_CMP, RAX, R8);
         a.jcc(CC_LE, use);
@@ -6782,81 +7517,82 @@ struct Gen {
         a.bind(use);
         a.imm(IM_CMP, R8, 64);
         a.jcc(CC_GE, min);
-        a.mov_imm(R8, 64);
+        a.movImm(R8, 64);
         a.bind(min);
-        a.store(GLOBAL, (int)build_cap, R8);
-        a.load(RCX, GLOBAL, (int)build_ptr);
+        a.store(GLOBAL, (int)buildCap, R8);
+        a.load(RCX, GLOBAL, (int)buildPtr);
         a.mov(RDX, R8);
-        a.call(rt_realloc);
-        a.store(GLOBAL, (int)build_ptr, RAX);
+        a.call(rtRealloc);
+        a.store(GLOBAL, (int)buildPtr, RAX);
         a.bind(room);
-        a.load(RDI, GLOBAL, (int)build_ptr);
-        a.op_mem(OM_ADD, RDI, GLOBAL, (int)build_len);
+        a.load(RDI, GLOBAL, (int)buildPtr);
+        a.opMem(OM_ADD, RDI, GLOBAL, (int)buildLen);
         a.load(RSI, RBP, -8);
         a.load(RCX, RBP, -16);
-        a.load(RAX, GLOBAL, (int)build_len);
+        a.load(RAX, GLOBAL, (int)buildLen);
         a.op(OP_ADD, RAX, RCX);
-        a.store(GLOBAL, (int)build_len, RAX);
-        a.rep_movsb();
+        a.store(GLOBAL, (int)buildLen, RAX);
+        a.repMovsb();
         a.leave();
         a.ret();
 
-        a.bind(rt_build_end);
-        a.store_imm(GLOBAL, (int)sink, 0);
-        frame_start(0);
-        a.load(RCX, GLOBAL, (int)build_len);
-        a.call(rt_arena);
+        a.bind(rtBuildEnd);
+        a.storeImm(GLOBAL, (int)sink, 0);
+        frameStart(0);
+        a.load(RCX, GLOBAL, (int)buildLen);
+        a.call(rtArena);
         a.mov(RDI, RAX);
-        a.load(RSI, GLOBAL, (int)build_ptr);
-        a.load(RCX, GLOBAL, (int)build_len);
-        a.rep_movsb();
-        a.load(RDX, GLOBAL, (int)build_len);
+        a.load(RSI, GLOBAL, (int)buildPtr);
+        a.load(RCX, GLOBAL, (int)buildLen);
+        a.repMovsb();
+        a.load(RDX, GLOBAL, (int)buildLen);
         a.leave();
         a.ret();
 
         // arena(rcx = bytes) -> rax: take from the current 64 KB block,
         // or start a new one.
         int fits = a.label(), big = a.label();
-        a.bind(rt_arena);
-        a.load(RAX, GLOBAL, (int)arena_ptr);
+        a.bind(rtArena);
+        a.load(RAX, GLOBAL, (int)arenaPtr);
         a.mov(RDX, RAX);
         a.op(OP_ADD, RDX, RCX);
         a.imm(IM_ADD, RDX, 7);
         a.imm(IM_AND, RDX, -8);
-        a.op_mem(OM_CMP, RDX, GLOBAL, (int)arena_end);
+        a.opMem(OM_CMP, RDX, GLOBAL, (int)arenaEnd);
         a.jcc(CC_BE, fits);
-        frame_start(16);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.mov(RAX, RCX);
         a.imm(IM_ADD, RAX, 8);
         a.imm(IM_CMP, RAX, 65536);
         a.jcc(CC_GE, big);
-        a.mov_imm(RAX, 65536);
+        a.movImm(RAX, 65536);
         a.bind(big);
         a.store(RBP, -16, RAX);
         a.mov(RCX, RAX);
-        a.call(rt_alloc);
+        a.call(rtAlloc);
         a.load(RCX, RBP, -16);
         a.op(OP_ADD, RCX, RAX);
-        a.store(GLOBAL, (int)arena_end, RCX);
+        a.store(GLOBAL, (int)arenaEnd, RCX);
         a.mov(RDX, RAX);
-        a.op_mem(OM_ADD, RDX, RBP, -8);
+        a.opMem(OM_ADD, RDX, RBP, -8);
         a.imm(IM_ADD, RDX, 7);
         a.imm(IM_AND, RDX, -8);
-        a.store(GLOBAL, (int)arena_ptr, RDX);
+        a.store(GLOBAL, (int)arenaPtr, RDX);
         a.leave();
         a.ret();
         a.bind(fits);
-        a.store(GLOBAL, (int)arena_ptr, RDX);
+        a.store(GLOBAL, (int)arenaPtr, RDX);
         a.ret();
     }
 
     // ---- strings ----
 
     // str_eq(rcx, rdx = a, r8, r9 = b) -> rax: 1 if the same bytes.
-    void str_eq_fn() {
+    void strEqFn()
+    {
         int done = a.label();
-        a.bind(rt_str_eq);
+        a.bind(rtStrEq);
         a.zero(RAX);
         a.op(OP_CMP, RDX, R9);
         a.jcc(CC_NE, done);
@@ -6872,26 +7608,27 @@ struct Gen {
     // read_chunk() -> rax, rdx: the next piece of standard input (up
     // to 4 KB, often one typed line), copied to never-freed memory;
     // empty at the end of input.
-    void read_fn() {
-        u32 buf = p.add_bss(4096, 16);
-        a.bind(rt_read_chunk);
-        frame_start(16);
-        a.call(rt_flush);                   // show any prompt first
-        a.mov_imm(RCX, 0xFFFFFFF6);         // STD_INPUT_HANDLE (-10)
-        a.call_import("KERNEL32.dll", "GetStdHandle");
+    void readFn()
+    {
+        u32 buf = p.addBss(4096, 16);
+        a.bind(rtReadChunk);
+        frameStart(16);
+        a.call(rtFlush);                   // show any prompt first
+        a.movImm(RCX, 0xFFFFFFF6);         // STD_INPUT_HANDLE (-10)
+        a.callImport("KERNEL32.dll", "GetStdHandle");
         a.mov(RCX, RAX);
         a.lea(RDX, GLOBAL, (int)buf);
-        a.mov_imm(R8, 4096);
+        a.movImm(R8, 4096);
         a.lea(R9, RBP, -8);
-        a.store_imm(RBP, -8, 0);
-        a.store_rsp_imm(32, 0);
-        a.call_import("KERNEL32.dll", "ReadFile");
+        a.storeImm(RBP, -8, 0);
+        a.storeRspImm(32, 0);
+        a.callImport("KERNEL32.dll", "ReadFile");
         a.load(RCX, RBP, -8);               // bytes read (0 at the end)
-        a.call(rt_arena);
+        a.call(rtArena);
         a.mov(RDI, RAX);
         a.lea(RSI, GLOBAL, (int)buf);
         a.load(RCX, RBP, -8);
-        a.rep_movsb();
+        a.repMovsb();
         a.load(RDX, RBP, -8);
         a.leave();
         a.ret();
@@ -6901,60 +7638,62 @@ struct Gen {
 
     // cstr(rcx = text, rdx = length) -> rax: a copy with a 0 byte at
     // the end, as Windows wants file names.
-    void cstr_fn() {
-        a.bind(rt_cstr);
-        frame_start(16);
+    void cstrFn()
+    {
+        a.bind(rtCstr);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
         a.lea(RCX, RDX, 1);
-        a.call(rt_arena);
+        a.call(rtArena);
         a.mov(RDI, RAX);
         a.load(RSI, RBP, -8);
         a.load(RCX, RBP, -16);
-        a.rep_movsb();
-        a.store_imm8(RDI, 0, 0);
+        a.repMovsb();
+        a.storeImm8(RDI, 0, 0);
         a.leave();
         a.ret();
     }
 
-    void file_fns() {
+    void fileFns()
+    {
         // read_file(rcx, rdx = name) -> rax, rdx: the whole file, or "".
-        int fail_read = a.label();
-        a.bind(rt_read_file);
-        frame_start(32);
+        int failRead = a.label();
+        a.bind(rtReadFile);
+        frameStart(32);
         a.imm(IM_SUB, RSP, 16);                 // room for 7 arguments
-        a.call(rt_cstr);
+        a.call(rtCstr);
         a.mov(RCX, RAX);
-        a.mov_imm(RDX, 0x80000000);             // GENERIC_READ
-        a.mov_imm(R8, 1);                       // others may read too
+        a.movImm(RDX, 0x80000000);             // GENERIC_READ
+        a.movImm(R8, 1);                       // others may read too
         a.zero(R9);
-        a.store_rsp_imm(32, 3);                 // OPEN_EXISTING
-        a.store_rsp_imm(40, 0x80);              // FILE_ATTRIBUTE_NORMAL
-        a.store_rsp_imm(48, 0);
-        a.call_import("KERNEL32.dll", "CreateFileA");
+        a.storeRspImm(32, 3);                 // OPEN_EXISTING
+        a.storeRspImm(40, 0x80);              // FILE_ATTRIBUTE_NORMAL
+        a.storeRspImm(48, 0);
+        a.callImport("KERNEL32.dll", "CreateFileA");
         a.imm(IM_CMP, RAX, -1);
-        a.jcc(CC_E, fail_read);
+        a.jcc(CC_E, failRead);
         a.store(RBP, -8, RAX);                  // handle
         a.mov(RCX, RAX);
         a.lea(RDX, RBP, -16);
-        a.call_import("KERNEL32.dll", "GetFileSizeEx");
+        a.callImport("KERNEL32.dll", "GetFileSizeEx");
         a.load(RCX, RBP, -16);
-        a.call(rt_arena);
+        a.call(rtArena);
         a.store(RBP, -24, RAX);                 // where the text goes
-        a.store_imm(RBP, -32, 0);
+        a.storeImm(RBP, -32, 0);
         a.load(RCX, RBP, -8);
         a.load(RDX, RBP, -24);
         a.load(R8, RBP, -16);
         a.lea(R9, RBP, -32);                    // bytes read
-        a.store_rsp_imm(32, 0);
-        a.call_import("KERNEL32.dll", "ReadFile");
+        a.storeRspImm(32, 0);
+        a.callImport("KERNEL32.dll", "ReadFile");
         a.load(RCX, RBP, -8);
-        a.call_import("KERNEL32.dll", "CloseHandle");
+        a.callImport("KERNEL32.dll", "CloseHandle");
         a.load(RAX, RBP, -24);
         a.load(RDX, RBP, -32);
         a.leave();
         a.ret();
-        a.bind(fail_read);
+        a.bind(failRead);
         a.zero(RAX);
         a.zero(RDX);
         a.leave();
@@ -6963,74 +7702,74 @@ struct Gen {
         // write_file / append_file(rcx, rdx = name, r8, r9 = text) -> rax:
         // 1 if it worked. append_file adds to the end; write_file
         // replaces the file.
-        int body = a.label(), app = a.label(), go = a.label(), fail_write = a.label();
-        a.bind(rt_append_file);
-        a.mov_imm(R10, 1);
+        int body = a.label(), app = a.label(), go = a.label(), failWrite = a.label();
+        a.bind(rtAppendFile);
+        a.movImm(R10, 1);
         a.jmp(body);
-        a.bind(rt_write_file);
+        a.bind(rtWriteFile);
         a.zero(R10);
         a.bind(body);
-        frame_start(48);
+        frameStart(48);
         a.imm(IM_SUB, RSP, 16);
         a.store(RBP, -8, R8);
         a.store(RBP, -16, R9);
         a.store(RBP, -24, R10);
-        a.call(rt_cstr);
+        a.call(rtCstr);
         a.mov(RCX, RAX);
         a.load(RAX, RBP, -24);
         a.test(RAX);
         a.jcc(CC_NE, app);
-        a.mov_imm(RDX, 0x40000000);             // GENERIC_WRITE
-        a.mov_imm(RAX, 2);                      // CREATE_ALWAYS
+        a.movImm(RDX, 0x40000000);             // GENERIC_WRITE
+        a.movImm(RAX, 2);                      // CREATE_ALWAYS
         a.jmp(go);
         a.bind(app);
-        a.mov_imm(RDX, 4);                      // FILE_APPEND_DATA
-        a.mov_imm(RAX, 4);                      // OPEN_ALWAYS
+        a.movImm(RDX, 4);                      // FILE_APPEND_DATA
+        a.movImm(RAX, 4);                      // OPEN_ALWAYS
         a.bind(go);
         a.store(RSP, 32, RAX);
-        a.mov_imm(R8, 1);
+        a.movImm(R8, 1);
         a.zero(R9);
-        a.store_rsp_imm(40, 0x80);
-        a.store_rsp_imm(48, 0);
-        a.call_import("KERNEL32.dll", "CreateFileA");
+        a.storeRspImm(40, 0x80);
+        a.storeRspImm(48, 0);
+        a.callImport("KERNEL32.dll", "CreateFileA");
         a.imm(IM_CMP, RAX, -1);
-        a.jcc(CC_E, fail_write);
+        a.jcc(CC_E, failWrite);
         a.store(RBP, -32, RAX);                 // handle
         a.mov(RCX, RAX);
         a.load(RDX, RBP, -8);
         a.load(R8, RBP, -16);
         a.lea(R9, RBP, -40);
-        a.store_rsp_imm(32, 0);
-        a.call_import("KERNEL32.dll", "WriteFile");
+        a.storeRspImm(32, 0);
+        a.callImport("KERNEL32.dll", "WriteFile");
         a.store(RBP, -48, RAX);
         a.load(RCX, RBP, -32);
-        a.call_import("KERNEL32.dll", "CloseHandle");
+        a.callImport("KERNEL32.dll", "CloseHandle");
         a.load(RAX, RBP, -48);
         a.test(RAX);
         a.setcc(CC_NE);
         a.leave();
         a.ret();
-        a.bind(fail_write);
+        a.bind(failWrite);
         a.zero(RAX);
         a.leave();
         a.ret();
 
         // file_exists / delete_file(rcx, rdx = name) -> rax.
-        a.bind(rt_file_exists);
-        frame_start(0);
-        a.call(rt_cstr);
+        a.bind(rtFileExists);
+        frameStart(0);
+        a.call(rtCstr);
         a.mov(RCX, RAX);
-        a.call_import("KERNEL32.dll", "GetFileAttributesA");
+        a.callImport("KERNEL32.dll", "GetFileAttributesA");
         a.c.bytes({0x83, 0xF8, 0xFF});          // cmp eax, -1 (not found)
         a.setcc(CC_NE);
         a.leave();
         a.ret();
 
-        a.bind(rt_delete_file);
-        frame_start(0);
-        a.call(rt_cstr);
+        a.bind(rtDeleteFile);
+        frameStart(0);
+        a.call(rtCstr);
         a.mov(RCX, RAX);
-        a.call_import("KERNEL32.dll", "DeleteFileA");
+        a.callImport("KERNEL32.dll", "DeleteFileA");
         a.test(RAX);
         a.setcc(CC_NE);
         a.leave();
@@ -7039,57 +7778,61 @@ struct Gen {
 
     // Compare the strings a and b (evaluated in that order): rax = 1
     // if they are equal.
-    void str_equal(Expr* x, Expr* y) {
-        used_str_eq = true;
+    void strEqual(Expr* x, Expr* y)
+    {
+        usedStrEq = true;
         expr(x);
-        Loc k = keep_value();
+        Loc k = keepValue();
         expr(y);
         a.mov(R8, RAX);
         a.mov(R9, RDX);
         a.load(RCX, RBP, k.d);
         a.load(RDX, RBP, k.d + 8);
-        a.call(rt_str_eq);
+        a.call(rtStrEq);
     }
 
     // ---- time, keys ----
 
-    // rax = milliseconds since the first call; rt_seed: rax = raw counter.
-    u32 freq_slot() {
-        if (!freq) {
-            freq = p.add_bss(8);
-            t0 = p.add_bss(8);
+    // rax = milliseconds since the first call; rtSeed: rax = raw counter.
+    u32 freqSlot()
+    {
+        if (!freq)
+        {
+            freq = p.addBss(8);
+            t0 = p.addBss(8);
         }
         return freq;
     }
 
-    void time_fns() {
-        freq_slot();
+    void timeFns()
+    {
+        freqSlot();
         int ready = a.label();
-        a.bind(rt_time);
-        frame_start(0);
+        a.bind(rtTime);
+        frameStart(0);
         a.load(RAX, GLOBAL, (int)freq);
         a.test(RAX);
         a.jcc(CC_NE, ready);
         a.lea(RCX, GLOBAL, (int)freq);
-        a.call_import("KERNEL32.dll", "QueryPerformanceFrequency");
+        a.callImport("KERNEL32.dll", "QueryPerformanceFrequency");
         a.lea(RCX, GLOBAL, (int)t0);
-        a.call_import("KERNEL32.dll", "QueryPerformanceCounter");
+        a.callImport("KERNEL32.dll", "QueryPerformanceCounter");
         a.bind(ready);
         a.lea(RCX, RSP, 40);
-        a.call_import("KERNEL32.dll", "QueryPerformanceCounter");
+        a.callImport("KERNEL32.dll", "QueryPerformanceCounter");
         a.load(RAX, RSP, 40);
-        a.op_mem(OM_SUB, RAX, GLOBAL, (int)t0);
-        a.imul_imm(RAX, RAX, 1000);
+        a.opMem(OM_SUB, RAX, GLOBAL, (int)t0);
+        a.imulImm(RAX, RAX, 1000);
         a.cqo();
         a.load(RCX, GLOBAL, (int)freq);
         a.f7(7, RCX);  // idiv: ticks * 1000 / ticks per second
         a.leave();
         a.ret();
 
-        a.bind(rt_seed);
-        frame_start(0);
+        a.bind(rtSeed);
+        frameStart(0);
         a.lea(RCX, RSP, 40);
-        a.call_import("KERNEL32.dll", "QueryPerformanceCounter");
+        a.callImport("KERNEL32.dll", "QueryPerformanceCounter");
         a.load(RAX, RSP, 40);
         a.leave();
         a.ret();
@@ -7097,40 +7840,41 @@ struct Gen {
 
     // ---- threads ----
     //
-    // thread(f) starts f on a new thread (rt_spawn: rcx = f's record,
+    // thread(f) starts f on a new thread (rtSpawn: rcx = f's record,
     // rax = the thread's handle). The output buffer and the string area
     // are shared, so in a program with threads, print and building a
-    // "{...}" string hold rt_glock, a lock the same thread may take again
-    // inside itself. rt_glock and rt_gunlock change no registers.
+    // "{...}" string hold rtGlock, a lock the same thread may take again
+    // inside itself. rtGlock and rtGunlock change no registers.
 
     bool threads = false;
-    int rt_spawn = -1, rt_thread_start = -1, rt_glock = -1, rt_gunlock = -1;
-    u32 glock_owner = 0, glock_count = 0;
+    int rtSpawn = -1, rtThreadStart = -1, rtGlock = -1, rtGunlock = -1;
+    u32 glockOwner = 0, glockCount = 0;
 
-    void lock_out() { if (threads) a.call(rt_glock); }
-    void unlock_out() { if (threads) a.call(rt_gunlock); }
+    void lockOut() { if (threads) a.call(rtGlock); }
+    void unlockOut() { if (threads) a.call(rtGunlock); }
 
-    void thread_fns() {
-        glock_owner = p.add_bss(8);
-        glock_count = p.add_bss(8);
+    void threadFns()
+    {
+        glockOwner = p.addBss(8);
+        glockCount = p.addBss(8);
 
-        // CreateThread(0, 0, rt_thread_start, record, 0, 0)
-        a.bind(rt_spawn);
-        frame_start(0);
+        // CreateThread(0, 0, rtThreadStart, record, 0, 0)
+        a.bind(rtSpawn);
+        frameStart(0);
         a.mov(R9, RCX);
-        a.lea_label(R8, rt_thread_start);
+        a.leaLabel(R8, rtThreadStart);
         a.zero(RDX);
         a.zero(RCX);
-        a.store_imm(RSP, 32, 0);
-        a.store_imm(RSP, 40, 0);
-        a.call_import("KERNEL32.dll", "CreateThread");
+        a.storeImm(RSP, 32, 0);
+        a.storeImm(RSP, 40, 0);
+        a.callImport("KERNEL32.dll", "CreateThread");
         a.leave();
         a.ret();
 
         // Windows starts a thread here with rcx = the fn's record. Keep
         // what Windows expects kept (rdi, rsi, xmm6, xmm7), then call
         // the fn as a fn value is called: its record pushed first.
-        a.bind(rt_thread_start);
+        a.bind(rtThreadStart);
         a.push(RBP);
         a.mov(RBP, RSP);
         a.push(RDI);
@@ -7141,7 +7885,7 @@ struct Gen {
         a.imm(IM_AND, RSP, -16);
         a.push(RCX);
         a.load(RAX, RCX, 0);
-        a.call_reg(RAX);
+        a.callReg(RAX);
         a.c.bytes({0xF3, 0x0F, 0x6F, 0x75, 0xD0});  // movdqu xmm6, [rbp-48]
         a.c.bytes({0xF3, 0x0F, 0x6F, 0x7D, 0xC0});  // movdqu xmm7, [rbp-64]
         a.load(RDI, RBP, -8);
@@ -7153,45 +7897,46 @@ struct Gen {
         // The lock: owner = the thread id holding it (0 if free), count =
         // how many times it took it.
         int mine = a.label(), spin = a.label(), got = a.label();
-        a.bind(rt_glock);
+        a.bind(rtGlock);
         a.push(RAX);
         a.push(RCX);
         a.c.bytes({0x65, 0x8B, 0x0C, 0x25, 0x48, 0x00, 0x00, 0x00});  // mov ecx, gs:[0x48] (thread id)
         a.c.b(0x39);                                                   // cmp [owner], ecx
-        a.mem(RCX, GLOBAL, (int)glock_owner);
+        a.mem(RCX, GLOBAL, (int)glockOwner);
         a.jcc(CC_E, mine);
         a.bind(spin);
         a.zero(RAX);
         a.c.bytes({0xF0, 0x0F, 0xB1});                                 // lock cmpxchg [owner], ecx
-        a.mem(RCX, GLOBAL, (int)glock_owner);
+        a.mem(RCX, GLOBAL, (int)glockOwner);
         a.jcc(CC_E, got);
         a.c.bytes({0xF3, 0x90});                                       // pause
         a.jmp(spin);
         a.bind(got);
-        a.store_imm(GLOBAL, (int)glock_count, 1);
+        a.storeImm(GLOBAL, (int)glockCount, 1);
         a.pop(RCX);
         a.pop(RAX);
         a.ret();
         a.bind(mine);
-        a.mem_imm(IM_ADD, GLOBAL, (int)glock_count, 1);
+        a.memImm(IM_ADD, GLOBAL, (int)glockCount, 1);
         a.pop(RCX);
         a.pop(RAX);
         a.ret();
 
         int still = a.label();
-        a.bind(rt_gunlock);
-        a.mem_imm(IM_SUB, GLOBAL, (int)glock_count, 1);
+        a.bind(rtGunlock);
+        a.memImm(IM_SUB, GLOBAL, (int)glockCount, 1);
         a.jcc(CC_NE, still);
-        a.store_imm(GLOBAL, (int)glock_owner, 0);
+        a.storeImm(GLOBAL, (int)glockOwner, 0);
         a.bind(still);
         a.ret();
     }
 
     // rax, rdx = the command line, as Windows gives it (program name first).
-    void cmdline_fn() {
-        a.bind(rt_cmdline);
-        frame_start(0);
-        a.call_import("KERNEL32.dll", "GetCommandLineA");
+    void cmdlineFn()
+    {
+        a.bind(rtCmdline);
+        frameStart(0);
+        a.callImport("KERNEL32.dll", "GetCommandLineA");
         int loop = a.label(), end = a.label();
         a.mov(RCX, RAX);
         a.bind(loop);
@@ -7209,43 +7954,45 @@ struct Gen {
 
     // sleep(rcx = ms). The first call asks Windows for a 1 ms timer,
     // so frames are timed closely.
-    void sleep_fn() {
-        timer = p.add_bss(8);
+    void sleepFn()
+    {
+        timer = p.addBss(8);
         int ready = a.label();
-        a.bind(rt_sleep);
-        frame_start(16);
+        a.bind(rtSleep);
+        frameStart(16);
         a.store(RBP, -8, RCX);
         a.load(RAX, GLOBAL, (int)timer);
         a.test(RAX);
         a.jcc(CC_NE, ready);
-        a.store_imm(GLOBAL, (int)timer, 1);
-        a.mov_imm(RCX, 1);
-        a.call_import("winmm.dll", "timeBeginPeriod");
+        a.storeImm(GLOBAL, (int)timer, 1);
+        a.movImm(RCX, 1);
+        a.callImport("winmm.dll", "timeBeginPeriod");
         a.bind(ready);
         a.load(RCX, RBP, -8);
-        a.call_import("KERNEL32.dll", "Sleep");
+        a.callImport("KERNEL32.dll", "Sleep");
         a.leave();
         a.ret();
     }
 
     // key(rcx = key code): rax = 1 if it is down.
     // pressed(rcx): rax = 1 if it is down now but was not last time.
-    void key_fns() {
-        keys = p.add_bss(256);
-        a.bind(rt_key);
-        frame_start(0);
-        a.call_import("USER32.dll", "GetAsyncKeyState");
+    void keyFns()
+    {
+        keys = p.addBss(256);
+        a.bind(rtKey);
+        frameStart(0);
+        a.callImport("USER32.dll", "GetAsyncKeyState");
         a.imm(IM_AND, RAX, 0x8000);
         a.setcc(CC_NE);
         a.leave();
         a.ret();
 
         int done = a.label();
-        a.bind(rt_pressed);
-        frame_start(16);
+        a.bind(rtPressed);
+        frameStart(16);
         a.imm(IM_AND, RCX, 255);
         a.store(RBP, -8, RCX);
-        a.call(rt_key);
+        a.call(rtKey);
         a.load(RCX, RBP, -8);
         a.lea(RDX, GLOBAL, (int)keys);
         a.op(OP_ADD, RDX, RCX);      // rdx = this key's 'was down' byte
@@ -7262,80 +8009,91 @@ struct Gen {
     // ---- functions ----
 
     // Give a local a place in the stack frame.
-    int alloc(int bytes) {
+    int alloc(int bytes)
+    {
         frame += bytes;
         return -frame;
     }
 
     Loc local(int bytes) { return Loc{RBP, alloc(bytes)}; }
 
-    static bool returns_block(Fn* f) { return is_block(f->ret); }
+    static bool returnsBlock(Fn* f) { return isBlock(f->ret); }
 
     // ---- choosing registers ----
 
     std::map<Var*, long> uses;   // how often each variable is used
-    std::map<Var*, bool> no_reg; // variables that must stay in memory
+    std::map<Var*, bool> noReg; // variables that must stay in memory
 
     static long deeper(long w) { return w < 100000 ? w * 8 : w; }
 
-    void count_expr(Expr* e, long w) {
+    void countExpr(Expr* e, long w)
+    {
         if (!e) return;
         if (e->kind == E_NAME && e->var) uses[e->var] += w;
-        count_expr(e->lhs, w);
-        count_expr(e->rhs, w);
-        for (Expr* x : e->args) count_expr(x, w);
-        if (e->self) count_expr(e->self, w);
+        countExpr(e->lhs, w);
+        countExpr(e->rhs, w);
+        for (Expr* x : e->args) countExpr(x, w);
+        if (e->self) countExpr(e->self, w);
     }
 
-    void count_block(const std::vector<Stmt*>& list, long w) {
-        for (Stmt* s : list) count_stmt(s, w);
+    void countBlock(const std::vector<Stmt*>& list, long w)
+    {
+        for (Stmt* s : list) countStmt(s, w);
     }
 
-    void count_stmt(Stmt* s, long w) {
-        count_expr(s->e, w);
-        count_expr(s->e2, w);
-        switch (s->kind) {
+    void countStmt(Stmt* s, long w)
+    {
+        countExpr(s->e, w);
+        countExpr(s->e2, w);
+        switch (s->kind)
+        {
         case S_VAR:
             uses[s->var] += w;
             break;
         case S_WHILE:
-            count_expr(s->e, deeper(w));
-            count_block(s->body, deeper(w));
+            countExpr(s->e, deeper(w));
+            countBlock(s->body, deeper(w));
             break;
         case S_FOR:
-            if (s->each) {
-                no_reg[s->var] = true;  // for-each loops keep their own slots
-                if (s->var2) no_reg[s->var2] = true;
-            } else {
+            if (s->each)
+            {
+                noReg[s->var] = true;  // for-each loops keep their own slots
+                if (s->var2) noReg[s->var2] = true;
+            }
+            else
+            {
                 uses[s->var] += 2 * deeper(w);  // add and compare each pass
             }
-            count_block(s->body, deeper(w));
+            countBlock(s->body, deeper(w));
             break;
         case S_MATCH:
-            for (Arm& arm : s->arms) count_block(arm.body, w);
+            for (Arm& arm : s->arms) countBlock(arm.body, w);
             break;
         default:
-            count_block(s->body, w);
-            count_block(s->els, w);
+            countBlock(s->body, w);
+            countBlock(s->els, w);
             break;
         }
     }
 
     // Give the most used simple variables of f a register each.
-    std::vector<int> choose_regs(Fn* f) {
+    std::vector<int> chooseRegs(Fn* f)
+    {
         uses.clear();
-        no_reg.clear();
+        noReg.clear();
         for (Var* p : f->params) uses[p] += 1;
-        count_block(f->body, 1);
+        countBlock(f->body, 1);
         std::vector<std::pair<long, Var*>> order;
-        for (auto& [v, n] : uses) {
-            if (v->global || v->ref || no_reg[v] || v->addr_taken || !is_scalar(v->type)) continue;
+        for (auto& [v, n] : uses)
+        {
+            if (v->global || v->ref || noReg[v] || v->addrTaken || !isScalar(v->type)) continue;
             order.push_back({n, v});
         }
         std::stable_sort(order.begin(), order.end(),
                          [](auto& x, auto& y) { return x.first > y.first; });
         std::vector<int> used;
-        for (auto& [n, v] : order) {
+        for (auto& [n, v] : order)
+        {
             if (used.size() == 5 || n < 2) break;
             v->reg = VAR_REGS[used.size()];
             used.push_back(v->reg);
@@ -7343,27 +8101,30 @@ struct Gen {
         return used;
     }
 
-    void fn(Fn* f) {
+    void fn(Fn* f)
+    {
         a.bind(f->label);
         a.push(RBP);
         a.mov(RBP, RSP);
-        size_t frame_at = a.sub_rsp32();  // size patched below
+        size_t frameAt = a.subRsp32();  // size patched below
 
         // The last argument was pushed last, so it is nearest to rbp.
-        int off = returns_block(f) ? 24 : 16;
-        for (auto it = f->params.rbegin(); it != f->params.rend(); ++it) {
+        int off = returnsBlock(f) ? 24 : 16;
+        for (auto it = f->params.rbegin(); it != f->params.rend(); ++it)
+        {
             (*it)->addr = off;
             off += 8 * slots((*it)->type);
         }
 
         frame = 0;
-        ret_save = 0;
+        retSave = 0;
 
         // Save the registers this function uses, then load parameters
         // that live in registers.
-        std::vector<int> regs = choose_regs(f);
+        std::vector<int> regs = chooseRegs(f);
         std::vector<int> saved;
-        for (int r : regs) {
+        for (int r : regs)
+        {
             saved.push_back(alloc(8));
             a.store(RBP, saved.back(), r);
         }
@@ -7372,121 +8133,139 @@ struct Gen {
 
         // A fn written inline: copy the variables it uses out of its
         // record, which the caller pushed above the arguments.
-        int rec_off = returns_block(f) ? 24 : 16;
-        for (Var* p : f->params) rec_off += 8 * slots(p->type);
-        for (auto& c : f->captures) {
+        int recOff = returnsBlock(f) ? 24 : 16;
+        for (Var* p : f->params) recOff += 8 * slots(p->type);
+        for (auto& c : f->captures)
+        {
             Var* in = c.second;
             Type t = in->type;
             if (in->reg < 0) in->addr = alloc(8 * slots(t));
         }
         int coff = 8;
-        for (auto& c : f->captures) {
+        for (auto& c : f->captures)
+        {
             Var* in = c.second;
             Type t = in->type;
-            a.load(RCX, RBP, rec_off);
-            load_at(RCX, coff, t);
+            a.load(RCX, RBP, recOff);
+            loadAt(RCX, coff, t);
             if (in->reg >= 0) a.mov(in->reg, RAX);
-            else store_at(RBP, in->addr, t);
+            else storeAt(RBP, in->addr, t);
             coff += 8 * slots(t);
         }
 
         // Profiling: note the start tick and become the running function.
-        bool timing = profiling && prof_index.count(f);
-        int prof_start = 0, prof_child = 0, prof_saved = 0;
-        if (timing) {
-            prof_start = alloc(8);
-            prof_child = alloc(8);
-            prof_saved = alloc(8);
-            a.store_imm(RBP, prof_child, 0);
-            a.load(RAX, GLOBAL, (int)prof_cur);
-            a.store(RBP, prof_saved, RAX);
-            a.lea(RAX, RBP, prof_child);
-            a.store(GLOBAL, (int)prof_cur, RAX);
-            a.mem_imm(IM_ADD, GLOBAL, prof_slot(f, 3), 1);
+        bool timing = profiling && profIndex.count(f);
+        int profStart = 0, profChild = 0, profSaved = 0;
+        if (timing)
+        {
+            profStart = alloc(8);
+            profChild = alloc(8);
+            profSaved = alloc(8);
+            a.storeImm(RBP, profChild, 0);
+            a.load(RAX, GLOBAL, (int)profCur);
+            a.store(RBP, profSaved, RAX);
+            a.lea(RAX, RBP, profChild);
+            a.store(GLOBAL, (int)profCur, RAX);
+            a.memImm(IM_ADD, GLOBAL, profSlot(f, 3), 1);
             a.ticks();
-            a.store(RBP, prof_start, RAX);
+            a.store(RBP, profStart, RAX);
         }
 
         loops.clear();
         defers.clear();
-        ret_label = a.label();
+        retLabel = a.label();
 
         defers.push_back({});
-        for (size_t k = 0; k < f->body.size(); k++) {
+        for (size_t k = 0; k < f->body.size(); k++)
+        {
             Stmt* s = f->body[k];
             // A return at the very end needs no jump.
-            if (k + 1 == f->body.size() && s->kind == S_RETURN && !any_defers()) {
+            if (k + 1 == f->body.size() && s->kind == S_RETURN && !anyDefers())
+            {
                 if (s->e) expr(s->e);
-            } else {
+            }
+            else
+            {
                 stmt(s);
             }
         }
-        if (!defers.back().empty() && !leaves(f->body)) {
+        if (!defers.back().empty() && !leaves(f->body))
+        {
             // Run the function's own defers, keeping its result.
-            save_result();
-            run_defers(defers.back());
-            load_result();
+            saveResult();
+            runDefers(defers.back());
+            loadResult();
         }
         defers.pop_back();
 
-        a.bind(ret_label);
-        if (returns_block(f)) {
+        a.bind(retLabel);
+        if (returnsBlock(f))
+        {
             // Copy the result to where the caller wants it.
             a.load(RCX, RBP, 16);
             copy(RCX, 0, RAX, 0, slots(f->ret));
             a.load(RAX, RBP, 16);
         }
-        if (timing) {
+        if (timing)
+        {
             // Keep the result while the counters are updated.
             a.push(RAX);
             a.push(RDX);
-            a.load(RAX, RBP, prof_saved);
-            a.store(GLOBAL, (int)prof_cur, RAX);   // the caller runs again
-            prof_close(f, prof_start, prof_child);
+            a.load(RAX, RBP, profSaved);
+            a.store(GLOBAL, (int)profCur, RAX);   // the caller runs again
+            profClose(f, profStart, profChild);
             a.pop(RDX);
             a.pop(RAX);
         }
         for (size_t k = 0; k < regs.size(); k++) a.load(regs[k], RBP, saved[k]);
         a.leave();
         a.ret();
-        a.set_frame(frame_at, frame);
+        a.setFrame(frameAt, frame);
     }
 
     // If e is a variable in a register, say which.
-    static bool reg_of(Expr* e, int* r) {
+    static bool regOf(Expr* e, int* r)
+    {
         if (e->kind != E_NAME || !e->var || e->var->reg < 0) return false;
         *r = e->var->reg;
         return true;
     }
 
     // Set a register variable to e.
-    void assign_reg(int reg, Type t, Expr* e) {
+    void assignReg(int reg, Type t, Expr* e)
+    {
         int32_t x;
         int r2;
-        if (!no_fexpr && is_float(t) && farith(e) && !has_call(e->rhs)) {
+        if (!noFexpr && isFloat(t) && farith(e) && !hasCall(e->rhs))
+        {
             fexpr(e, 2);
-            a.movq_r(reg, 2);
+            a.movqR(reg, 2);
             return;
         }
-        if (is_imm(e, &x)) {
-            a.mov_imm(reg, x);
+        if (isImm(e, &x))
+        {
+            a.movImm(reg, x);
             return;
         }
         // x = x + y and x = x - y change the register in place.
         if (t == TY_INT && e->kind == E_BINARY && (e->op == T_PLUS || e->op == T_MINUS) &&
-            reg_of(e->lhs, &r2) && r2 == reg) {
+            regOf(e->lhs, &r2) && r2 == reg)
+            {
             bool add = e->op == T_PLUS;
             Loc l;
-            if (is_imm(e->rhs, &x)) {
+            if (isImm(e->rhs, &x))
+            {
                 a.imm(add ? IM_ADD : IM_SUB, reg, x);
                 return;
             }
-            if (reg_of(e->rhs, &r2)) {
+            if (regOf(e->rhs, &r2))
+            {
                 a.op(add ? OP_ADD : OP_SUB, reg, r2);
                 return;
             }
-            if (is_mem(e->rhs, &l)) {
-                a.op_mem(add ? OM_ADD : OM_SUB, reg, l.base, l.d);
+            if (isMem(e->rhs, &l))
+            {
+                a.opMem(add ? OM_ADD : OM_SUB, reg, l.base, l.d);
                 return;
             }
         }
@@ -7496,34 +8275,40 @@ struct Gen {
 
     // ---- defer ----
 
-    bool any_defers() {
+    bool anyDefers()
+    {
         for (auto& d : defers)
             if (!d.empty()) return true;
         return false;
     }
 
-    void save_result() {
-        if (!ret_save) ret_save = alloc(16);
-        a.store(RBP, ret_save, RAX);
-        a.store(RBP, ret_save + 8, RDX);
+    void saveResult()
+    {
+        if (!retSave) retSave = alloc(16);
+        a.store(RBP, retSave, RAX);
+        a.store(RBP, retSave + 8, RDX);
     }
 
-    void load_result() {
-        a.load(RAX, RBP, ret_save);
-        a.load(RDX, RBP, ret_save + 8);
+    void loadResult()
+    {
+        a.load(RAX, RBP, retSave);
+        a.load(RDX, RBP, retSave + 8);
     }
 
     // Deferred statements run last first.
-    void run_defers(const std::vector<Stmt*>& list) {
+    void runDefers(const std::vector<Stmt*>& list)
+    {
         for (auto it = list.rbegin(); it != list.rend(); ++it) block((*it)->body);
     }
 
     // Run the defers of every open block from the innermost down to
     // block number 'depth'.
-    void unwind(size_t depth) {
-        for (size_t k = defers.size(); k > depth; k--) {
+    void unwind(size_t depth)
+    {
+        for (size_t k = defers.size(); k > depth; k--)
+        {
             std::vector<Stmt*> list = defers[k - 1];  // a copy: block() changes defers
-            run_defers(list);
+            runDefers(list);
         }
     }
 
@@ -7531,9 +8316,12 @@ struct Gen {
 
     // Copy n 8-byte slots from [src + so] to [dst + d].
     // Uses r11, or rsi, rdi and rcx for long copies.
-    void copy(int dst, int d, int src, int so, int n) {
-        if (n <= 6) {
-            for (int k = 0; k < n; k++) {
+    void copy(int dst, int d, int src, int so, int n)
+    {
+        if (n <= 6)
+        {
+            for (int k = 0; k < n; k++)
+            {
                 a.load(R11, src, so + 8 * k);
                 a.store(dst, d + 8 * k, R11);
             }
@@ -7541,51 +8329,65 @@ struct Gen {
         }
         a.lea(RDI, dst, d);
         a.lea(RSI, src, so);
-        a.mov_imm(RCX, n);
-        a.rep_movsq();
+        a.movImm(RCX, n);
+        a.repMovsq();
     }
 
     // Load a value of type t from [base + off] into rax (and rdx).
     // For a struct or array, rax gets its address.
-    void load_at(int base, int off, Type t) {
-        if (is_block(t)) {
+    void loadAt(int base, int off, Type t)
+    {
+        if (isBlock(t))
+        {
             a.lea(RAX, base, off);
-        } else if (t->kind == K_STR) {
+        }
+        else if (t->kind == K_STR)
+        {
             a.load(RDX, base, off + 8);
             a.load(RAX, base, off);
-        } else {
+        }
+        else
+        {
             a.load(RAX, base, off);
         }
     }
 
     // Store the value in rax (and rdx) to [base + off].
-    void store_at(int base, int off, Type t) {
-        if (is_block(t)) {
+    void storeAt(int base, int off, Type t)
+    {
+        if (isBlock(t))
+        {
             copy(base, off, RAX, 0, slots(t));
-        } else {
+        }
+        else
+        {
             a.store(base, off, RAX);
             if (t->kind == K_STR) a.store(base, off + 8, RDX);
         }
     }
 
-    // A list item: like load_at and store_at, but 1-byte items for
+    // A list item: like loadAt and storeAt, but 1-byte items for
     // bool, u8 and i8 (see packed).
-    void load_item(int base, int off, Type t) {
-        if (!packed(t)) {
-            load_at(base, off, t);
+    void loadItem(int base, int off, Type t)
+    {
+        if (!packed(t))
+        {
+            loadAt(base, off, t);
             return;
         }
         a.load8(RAX, base, off);
         if (!t->unsig && t->kind == K_INT) a.extend(8, false);  // i8: keep the sign
     }
 
-    void store_item(int base, int off, Type t) {
+    void storeItem(int base, int off, Type t)
+    {
         if (packed(t)) a.store8(base, off, RAX);
-        else store_at(base, off, t);
+        else storeAt(base, off, t);
     }
 
     // Is this place a packed list item (or the item a for loop is on)?
-    static bool packed_place(Expr* e) {
+    static bool packedPlace(Expr* e)
+    {
         if (!packed(e->type)) return false;
         if (e->kind == E_INDEX) return e->lhs->type->kind == K_LIST;
         if (e->kind == E_MAPAT || e->kind == E_DEREF) return true;
@@ -7594,129 +8396,158 @@ struct Gen {
     }
 
     // Does a value of this type start as something other than zeros?
-    static bool needs_init(Type t) {
+    static bool needsInit(Type t)
+    {
         if (t->kind == K_LIST) return true;
-        if (t->kind == K_ARRAY) return needs_init(t->elem);
+        if (t->kind == K_ARRAY) return needsInit(t->elem);
         if (t->kind != K_STRUCT) return false;
-        for (Field* f : t->st->fields) {
-            if (needs_init(f->type)) return true;
-            if (f->has_def && (f->num != 0 || !f->text.empty())) return true;
+        for (Field* f : t->st->fields)
+        {
+            if (needsInit(f->type)) return true;
+            if (f->hasDef && (f->num != 0 || !f->text.empty())) return true;
         }
         return false;
     }
 
     // In init code, base RCX means "the address on top of the stack":
     // it is loaded into rcx right before each use.
-    int at_base(int base) {
+    int atBase(int base)
+    {
         if (base == RCX) a.load(RCX, RSP, 0);
         return base;
     }
 
-    void store_const(int base, int d, int64_t v) {
-        if (v >= INT32_MIN && v <= INT32_MAX) {
-            a.store_imm(at_base(base), d, (int32_t)v);
-        } else {
-            a.mov_imm(RAX, v);
-            a.store(at_base(base), d, RAX);
+    void storeConst(int base, int d, int64_t v)
+    {
+        if (v >= INT32_MIN && v <= INT32_MAX)
+        {
+            a.storeImm(atBase(base), d, (int32_t)v);
+        }
+        else
+        {
+            a.movImm(RAX, v);
+            a.store(atBase(base), d, RAX);
         }
     }
 
     // Fill n slots at [base + d] with zeros.
-    void zero_fill(int base, int d, int n) {
-        if (n <= 6) {
-            for (int k = 0; k < n; k++) a.store_imm(at_base(base), d + 8 * k, 0);
+    void zeroFill(int base, int d, int n)
+    {
+        if (n <= 6)
+        {
+            for (int k = 0; k < n; k++) a.storeImm(atBase(base), d + 8 * k, 0);
             return;
         }
-        a.lea(RDI, at_base(base), d);
-        a.mov_imm(RCX, n);
+        a.lea(RDI, atBase(base), d);
+        a.movImm(RCX, n);
         a.zero(RAX);
-        a.rep_stosq();
+        a.repStosq();
     }
 
     // Write the starting value of a t (zeros, defaults, empty lists)
     // at [base + d].
-    void init_value(Type t, int base, int d) {
-        switch (t->kind) {
+    void initValue(Type t, int base, int d)
+    {
+        switch (t->kind)
+        {
         case K_STRUCT:
-            if (t->st->c_layout) {
+            if (t->st->cLayout)
+            {
                 // An extern struct: zeros, then the defaults at C sizes.
-                zero_fill(base, d, slots(t));
-                for (Field* f : t->st->fields) {
-                    if (!f->ck) {
-                        if (needs_init(f->type)) init_value(f->type, base, d + f->off);
-                    } else if (f->has_def && f->num != 0) {
-                        a.mov_imm(RAX, f->num);
-                        a.store_c(at_base(base), d + f->off, f->ck);
+                zeroFill(base, d, slots(t));
+                for (Field* f : t->st->fields)
+                {
+                    if (!f->ck)
+                    {
+                        if (needsInit(f->type)) initValue(f->type, base, d + f->off);
+                    }
+                    else if (f->hasDef && f->num != 0)
+                    {
+                        a.movImm(RAX, f->num);
+                        a.storeC(atBase(base), d + f->off, f->ck);
                     }
                 }
                 break;
             }
-            for (Field* f : t->st->fields) init_field(f, base, d + f->off);
+            for (Field* f : t->st->fields) initField(f, base, d + f->off);
             break;
-        case K_ARRAY: {
+        case K_ARRAY:
+        {
             Type el = t->elem;
-            if (!needs_init(el)) {
-                zero_fill(base, d, slots(t));
+            if (!needsInit(el))
+            {
+                zeroFill(base, d, slots(t));
                 break;
             }
             // Loop over the elements with their address on the stack.
             int loop = a.label();
-            a.lea(RAX, at_base(base), d);
-            a.push_imm((int32_t)t->count);
+            a.lea(RAX, atBase(base), d);
+            a.pushImm((int32_t)t->count);
             a.push(RAX);
             a.bind(loop);
-            init_value(el, RCX, 0);
-            a.mem_imm(IM_ADD, RSP, 0, 8 * slots(el));
-            a.mem_imm(IM_SUB, RSP, 8, 1);
+            initValue(el, RCX, 0);
+            a.memImm(IM_ADD, RSP, 0, 8 * slots(el));
+            a.memImm(IM_SUB, RSP, 8, 1);
             a.jcc(CC_NE, loop);
             a.imm(IM_ADD, RSP, 16);
             break;
         }
         case K_LIST:
-            a.call(rt_list_new);
-            used_lists = true;
-            a.store(at_base(base), d, RAX);
+            a.call(rtListNew);
+            usedLists = true;
+            a.store(atBase(base), d, RAX);
             break;
         default:
-            zero_fill(base, d, slots(t));
+            zeroFill(base, d, slots(t));
             break;
         }
     }
 
     // Give a field its default value.
-    void init_field(Field* f, int base, int d) {
+    void initField(Field* f, int base, int d)
+    {
         Type t = f->type;
-        if (t->kind == K_STR && f->has_def && !f->text.empty()) {
-            a.lea_data(RAX, str(f->text));
-            a.store(at_base(base), d, RAX);
-            a.store_imm(at_base(base), d + 8, (int32_t)f->text.size());
-        } else if (is_scalar(t) && t->kind != K_LIST) {
-            store_const(base, d, f->has_def ? f->num : 0);
-        } else {
-            init_value(t, base, d);
+        if (t->kind == K_STR && f->hasDef && !f->text.empty())
+        {
+            a.leaData(RAX, str(f->text));
+            a.store(atBase(base), d, RAX);
+            a.storeImm(atBase(base), d + 8, (int32_t)f->text.size());
+        }
+        else if (isScalar(t) && t->kind != K_LIST)
+        {
+            storeConst(base, d, f->hasDef ? f->num : 0);
+        }
+        else
+        {
+            initValue(t, base, d);
         }
     }
 
     // If e lives at a fixed place (a local or global variable, a field
     // of one, or an array element with a fixed index), say where.
-    static bool loc_of(Expr* e, Loc* l) {
+    static bool locOf(Expr* e, Loc* l)
+    {
         // self.x where self is a pointer held in a register: [reg + x]
         if (e->kind == E_FIELD && e->lhs->kind == E_NAME && e->lhs->var &&
-            e->lhs->var->reg >= 0 && e->lhs->var->sure && e->lhs->type->kind == K_PTR) {
+            e->lhs->var->reg >= 0 && e->lhs->var->sure && e->lhs->type->kind == K_PTR)
+        {
             *l = Loc{e->lhs->var->reg, e->field->off};
             return true;
         }
-        if (e->kind == E_NAME && e->var && !e->var->ref && e->var->reg < 0) {
+        if (e->kind == E_NAME && e->var && !e->var->ref && e->var->reg < 0)
+        {
             *l = Loc{e->var->global ? GLOBAL : RBP, e->var->addr};
             return true;
         }
-        if (e->kind == E_FIELD && e->lhs->type->kind != K_PTR && loc_of(e->lhs, l)) {
+        if (e->kind == E_FIELD && e->lhs->type->kind != K_PTR && locOf(e->lhs, l))
+        {
             l->d += e->field->off;
             return true;
         }
         int32_t i;
-        if (e->kind == E_INDEX && e->lhs->type->kind == K_ARRAY && is_imm(e->rhs, &i) &&
-            i >= 0 && i < e->lhs->type->count && loc_of(e->lhs, l)) {
+        if (e->kind == E_INDEX && e->lhs->type->kind == K_ARRAY && isImm(e->rhs, &i) &&
+            i >= 0 && i < e->lhs->type->count && locOf(e->lhs, l))
+        {
             l->d += i * 8 * slots(e->type);
             return true;
         }
@@ -7725,29 +8556,32 @@ struct Gen {
 
     // rax = the address of e: a variable, a field, or a list or array
     // element. May use rcx, rdx and the stack.
-    void addr_of(Expr* e) {
+    void addrOf(Expr* e)
+    {
         Loc l;
-        if (loc_of(e, &l)) {
+        if (locOf(e, &l))
+        {
             a.lea(RAX, l.base, l.d);
             return;
         }
-        switch (e->kind) {
+        switch (e->kind)
+        {
         case E_NAME:  // for x in list: x holds the element's address
             a.load(RAX, RBP, e->var->addr);
             break;
         case E_FIELD:
-            if (e->lhs->type->kind == K_PTR) ptr_value(e->lhs);
-            else addr_of(e->lhs);
+            if (e->lhs->type->kind == K_PTR) ptrValue(e->lhs);
+            else addrOf(e->lhs);
             if (e->field->off) a.lea(RAX, RAX, e->field->off);
             break;
         case E_INDEX:
-            index_addr(e);
+            indexAddr(e);
             break;
         case E_DEREF:
-            ptr_value(e->lhs);
+            ptrValue(e->lhs);
             break;
         case E_MAPAT:
-            map_at(e);
+            mapAt(e);
             break;
         default:
             expr(e);  // a struct or array value: rax is its address
@@ -7756,85 +8590,101 @@ struct Gen {
     }
 
     // rax = list number k (MAP_KEYS, ...) of the map m.
-    void map_list(Expr* m, int k) {
-        addr_of(m);
+    void mapList(Expr* m, int k)
+    {
+        addrOf(m);
         a.load(RAX, RAX, 8 * k);
     }
 
     // m[k]: rax = the address of the value. Reading a missing key gives
     // the address of a zero value; writing (e->num 1) adds the entry.
-    void map_at(Expr* e) {
+    void mapAt(Expr* e)
+    {
         Type vt = e->type;
-        int n = slots(vt), esz = item_size(vt);
-        call_fn(e->fn, nullptr, e->args);  // rax = the entry's index, or -1
+        int n = slots(vt), esz = itemSize(vt);
+        callFn(e->fn, nullptr, e->args);  // rax = the entry's index, or -1
         Loc idx = local(8);
         a.store(RBP, idx.d, RAX);
         int have = a.label(), done = a.label();
-        if (e->num == 0) {
+        if (e->num == 0)
+        {
             a.test(RAX);
             a.jcc(CC_NS, have);
             Loc z = local(8 * n);
-            init_value(vt, RBP, z.d);
+            initValue(vt, RBP, z.d);
             a.lea(RAX, RBP, z.d);
             a.jmp(done);
-        } else {
+        }
+        else
+        {
             // A new key was added at the end of the keys: add its value.
-            used_lists = true;
-            map_list(e->lhs, MAP_VALS);
+            usedLists = true;
+            mapList(e->lhs, MAP_VALS);
             a.mov(RCX, RAX);
             a.load(RAX, RBP, idx.d);
-            a.op_mem(OM_CMP, RAX, RCX, 8);
+            a.opMem(OM_CMP, RAX, RCX, 8);
             a.jcc(CC_L, have);
-            a.mov_imm(RDX, esz);
-            a.call(rt_list_add);  // rax = the new value's place
-            if (packed(vt)) {
+            a.movImm(RDX, esz);
+            a.call(rtListAdd);  // rax = the new value's place
+            if (packed(vt))
+            {
                 a.zero(RCX);
                 a.store8(RAX, 0, RCX);
-            } else if (!needs_init(vt)) {
-                for (int k = 0; k < n; k++) a.store_imm(RAX, 8 * k, 0);
-            } else {
+            }
+            else if (!needsInit(vt))
+            {
+                for (int k = 0; k < n; k++) a.storeImm(RAX, 8 * k, 0);
+            }
+            else
+            {
                 Loc at = local(8), z = local(esz);
                 a.store(RBP, at.d, RAX);
-                init_value(vt, RBP, z.d);
+                initValue(vt, RBP, z.d);
                 a.load(RCX, RBP, at.d);
-                for (int k = 0; k < n; k++) {
+                for (int k = 0; k < n; k++)
+                {
                     a.load(RAX, RBP, z.d + 8 * k);
                     a.store(RCX, 8 * k, RAX);
                 }
             }
         }
         a.bind(have);
-        map_list(e->lhs, MAP_VALS);
+        mapList(e->lhs, MAP_VALS);
         a.load(RCX, RAX, 0);  // the values' data
         a.load(RAX, RBP, idx.d);
-        if (esz != 1) a.imul_imm(RAX, RAX, esz);
+        if (esz != 1) a.imulImm(RAX, RAX, esz);
         a.op(OP_ADD, RAX, RCX);
         a.bind(done);
     }
 
     // rax = the address of element e->rhs of list or array e->lhs,
     // after checking the index.
-    void index_addr(Expr* e) {
+    void indexAddr(Expr* e)
+    {
         Type bt = e->lhs->type;
-        int esz = bt->kind == K_LIST ? item_size(e->type) : 8 * slots(e->type);
+        int esz = bt->kind == K_LIST ? itemSize(e->type) : 8 * slots(e->type);
         int32_t iv;
         int ir;
-        bool imm = is_imm(e->rhs, &iv);
-        bool in_reg = reg_of(e->rhs, &ir);
-        if (!imm && !in_reg) {
+        bool imm = isImm(e->rhs, &iv);
+        bool inReg = regOf(e->rhs, &ir);
+        if (!imm && !inReg)
+        {
             expr(e->rhs);
             a.push(RAX);
         }
-        if (bt->kind == K_ARRAY) addr_of(e->lhs);
+        if (bt->kind == K_ARRAY) addrOf(e->lhs);
         else expr(e->lhs);
-        if (imm) a.mov_imm(RCX, iv);
-        else if (in_reg) a.mov(RCX, ir);
+        if (imm) a.movImm(RCX, iv);
+        else if (inReg) a.mov(RCX, ir);
         else a.pop(RCX);
-        if (bt->kind == K_LIST) {
+        if (bt->kind == K_LIST)
+        {
             a.load(RDX, RAX, 8);
             a.load(RAX, RAX, 0);
-        } else {
-            a.mov_imm(RDX, bt->count);
+        }
+        else
+        {
+            a.movImm(RDX, bt->count);
         }
         int ok = a.label();
         a.op(OP_CMP, RCX, RDX);
@@ -7843,23 +8693,25 @@ struct Gen {
         a.mov(RDX, RCX);
         panic(PANIC_INDEX, e->pos);
         a.bind(ok);
-        if (esz != 1) a.imul_imm(RCX, RCX, esz);
+        if (esz != 1) a.imulImm(RCX, RCX, esz);
         a.op(OP_ADD, RAX, RCX);
     }
 
     // s[i]: rax = the byte at index i of a string, after a check.
-    void text_at(Expr* e) {
+    void textAt(Expr* e)
+    {
         int32_t iv;
         int ir;
-        bool imm = is_imm(e->rhs, &iv);
-        bool in_reg = reg_of(e->rhs, &ir);
-        if (!imm && !in_reg) {
+        bool imm = isImm(e->rhs, &iv);
+        bool inReg = regOf(e->rhs, &ir);
+        if (!imm && !inReg)
+        {
             expr(e->rhs);
             a.push(RAX);
         }
         expr(e->lhs);  // rax = text, rdx = length
-        if (imm) a.mov_imm(RCX, iv);
-        else if (in_reg) a.mov(RCX, ir);
+        if (imm) a.movImm(RCX, iv);
+        else if (inReg) a.mov(RCX, ir);
         else a.pop(RCX);
         int ok = a.label();
         a.op(OP_CMP, RCX, RDX);
@@ -7873,40 +8725,52 @@ struct Gen {
     }
 
     // Set the value at l to e.
-    void set_at(Loc l, Type t, Expr* e) {
+    void setAt(Loc l, Type t, Expr* e)
+    {
         int32_t x;
-        if (is_scalar(t) && t->kind != K_LIST && is_imm(e, &x)) {
-            a.store_imm(l.base, l.d, x);
+        if (isScalar(t) && t->kind != K_LIST && isImm(e, &x))
+        {
+            a.storeImm(l.base, l.d, x);
             return;
         }
-        if (is_float(t) && !no_fexpr) {
+        if (isFloat(t) && !noFexpr)
+        {
             fexpr(e, 2);
-            a.sd_mem(0x11, 2, l.base, l.d);  // movsd [place], xmm2
+            a.sdMem(0x11, 2, l.base, l.d);  // movsd [place], xmm2
             return;
         }
         // x = x + 1 and x = x - 1 change the value in place.
         Loc l2;
         if (t == TY_INT && e->kind == E_BINARY && (e->op == T_PLUS || e->op == T_MINUS) &&
-            loc_of(e->lhs, &l2) && l2 == l && is_imm(e->rhs, &x)) {
-            a.mem_imm(e->op == T_PLUS ? IM_ADD : IM_SUB, l.base, l.d, x);
+            locOf(e->lhs, &l2) && l2 == l && isImm(e->rhs, &x))
+            {
+            a.memImm(e->op == T_PLUS ? IM_ADD : IM_SUB, l.base, l.d, x);
             return;
         }
         expr(e);
-        store_at(l.base, l.d, t);
+        storeAt(l.base, l.d, t);
     }
 
     // ---- simple operands ----
 
     // A number that fits right inside an instruction.
-    static bool is_imm(Expr* e, int32_t* v = nullptr) {
+    static bool isImm(Expr* e, int32_t* v = nullptr)
+    {
         int64_t x;
-        if (e->kind == E_INT || e->kind == E_BOOL || e->kind == E_ENUMVAL) {
+        if (e->kind == E_INT || e->kind == E_BOOL || e->kind == E_ENUMVAL)
+        {
             x = e->num;
-        } else if (e->kind == E_NAME && e->con && e->con->type != TY_STR) {
+        }
+        else if (e->kind == E_NAME && e->con && e->con->type != TY_STR)
+        {
             x = e->con->num;
-        } else if (e->kind == E_UNARY && e->op == T_MINUS && e->lhs->kind == E_INT) {
+        }
+        else if (e->kind == E_UNARY && e->op == T_MINUS && e->lhs->kind == E_INT)
+        {
             x = -e->lhs->num;
-        } else {
+        }
+        else
+        {
             return false;
         }
         if (x < INT32_MIN || x > INT32_MAX) return false;
@@ -7915,22 +8779,25 @@ struct Gen {
     }
 
     // A one-register value at a fixed place.
-    static bool is_mem(Expr* e, Loc* l) {
-        return is_scalar(e->type) && !c_field(e) && loc_of(e, l);
+    static bool isMem(Expr* e, Loc* l)
+    {
+        return isScalar(e->type) && !cField(e) && locOf(e, l);
     }
 
     // A field of an extern struct with a C type (u8, f32, ...): it must
     // be read and written with its own size.
-    static bool c_field(Expr* e) {
+    static bool cField(Expr* e)
+    {
         return e->kind == E_FIELD && e->field && e->field->ck != CK_NONE;
     }
 
-    static bool has_call(Expr* e) {
+    static bool hasCall(Expr* e)
+    {
         if (!e) return false;
         if (e->kind == E_CALL || e->kind == E_LIST || e->kind == E_INTERP || e->kind == E_MAPAT) return true;
-        if (has_call(e->lhs) || has_call(e->rhs)) return true;
+        if (hasCall(e->lhs) || hasCall(e->rhs)) return true;
         for (Expr* x : e->args)
-            if (has_call(x)) return true;
+            if (hasCall(x)) return true;
         return false;
     }
 
@@ -7938,7 +8805,8 @@ struct Gen {
 
     // Where the right side of a binary operator is: in rcx, in the
     // instruction, or in memory.
-    struct Operand {
+    struct Operand
+    {
         int kind = IN_REG;
         int r = RCX;  // IN_REG: which register
         int32_t v = 0;
@@ -7946,26 +8814,36 @@ struct Gen {
     };
 
     // Put l in rax and get r ready as an operand.
-    Operand operands(Expr* l, Expr* r) {
+    Operand operands(Expr* l, Expr* r)
+    {
         Operand o;
         Loc tmp;
         int rr;
-        if (is_imm(r, &o.v)) {
+        if (isImm(r, &o.v))
+        {
             expr(l);
             o.kind = IN_IMM;
-        } else if (reg_of(r, &o.r)) {
+        }
+        else if (regOf(r, &o.r))
+        {
             expr(l);  // a register variable cannot change while l runs
             o.kind = IN_REG;
-        } else if (is_mem(r, &o.l)) {
+        }
+        else if (isMem(r, &o.l))
+        {
             expr(l);
             o.kind = IN_MEM;
-        } else if ((is_imm(l) || is_mem(l, &tmp) || reg_of(l, &rr)) && !has_call(r)) {
+        }
+        else if ((isImm(l) || isMem(l, &tmp) || regOf(l, &rr)) && !hasCall(r))
+        {
             // l is a number or a variable and r calls nothing that
             // could change it, so r can go first.
             expr(r);
             a.mov(RCX, RAX);
             expr(l);
-        } else {
+        }
+        else
+        {
             expr(l);
             a.push(RAX);
             expr(r);
@@ -7975,9 +8853,10 @@ struct Gen {
         return o;
     }
 
-    void load_operand(int r, Operand o) {
+    void loadOperand(int r, Operand o)
+    {
         if (o.kind == IN_REG && r != o.r) a.mov(r, o.r);
-        if (o.kind == IN_IMM) a.mov_imm(r, o.v);
+        if (o.kind == IN_IMM) a.movImm(r, o.v);
         if (o.kind == IN_MEM) a.load(r, o.l.base, o.l.d);
     }
 
@@ -7994,16 +8873,19 @@ struct Gen {
 
     std::map<int64_t, size_t> fconsts;
 
-    size_t fconst(int64_t bits) {
+    size_t fconst(int64_t bits)
+    {
         auto it = fconsts.find(bits);
         if (it != fconsts.end()) return it->second;
-        size_t at = p.add_data(std::string((const char*)&bits, 8));
+        size_t at = p.addData(std::string((const char*)&bits, 8));
         fconsts[bits] = at;
         return at;
     }
 
-    static u8 sd_op(Tok op) {
-        switch (op) {
+    static u8 sdOp(Tok op)
+    {
+        switch (op)
+        {
         case T_PLUS: return 0x58;
         case T_STAR: return 0x59;
         case T_MINUS: return 0x5C;
@@ -8011,51 +8893,66 @@ struct Gen {
         }
     }
 
-    static bool farith(Expr* e) {
-        return e->kind == E_BINARY && is_float(e->type) &&
+    static bool farith(Expr* e)
+    {
+        return e->kind == E_BINARY && isFloat(e->type) &&
                (e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR || e->op == T_SLASH);
     }
 
-    void fexpr(Expr* e, int x) {
+    void fexpr(Expr* e, int x)
+    {
         Loc l;
         int r;
-        if (e->kind == E_FLOAT) {
-            a.sd_data(0x10, x, fconst(e->num));
-        } else if (reg_of(e, &r)) {
-            a.movq_x(x, r);
-        } else if (is_mem(e, &l)) {
-            a.sd_mem(0x10, x, l.base, l.d);
-        } else if (farith(e) && x < 7 && !has_call(e->rhs)) {
+        if (e->kind == E_FLOAT)
+        {
+            a.sdData(0x10, x, fconst(e->num));
+        }
+        else if (regOf(e, &r))
+        {
+            a.movqX(x, r);
+        }
+        else if (isMem(e, &l))
+        {
+            a.sdMem(0x10, x, l.base, l.d);
+        }
+        else if (farith(e) && x < 7 && !hasCall(e->rhs))
+        {
             fexpr(e->lhs, x);
             Expr* y = e->rhs;
-            u8 op = sd_op(e->op);
-            if (y->kind == E_FLOAT) a.sd_data(op, x, fconst(y->num));
-            else if (is_mem(y, &l)) a.sd_mem(op, x, l.base, l.d);
-            else {
+            u8 op = sdOp(e->op);
+            if (y->kind == E_FLOAT) a.sdData(op, x, fconst(y->num));
+            else if (isMem(y, &l)) a.sdMem(op, x, l.base, l.d);
+            else
+            {
                 fexpr(y, x + 1);
                 a.sd(op, x, x + 1);
             }
-            if (e->type == TY_F32) a.round_f32(x);
-        } else if (e->kind == E_UNARY && e->op == T_MINUS && is_float(e->type)) {
+            if (e->type == TY_F32) a.roundF32(x);
+        }
+        else if (e->kind == E_UNARY && e->op == T_MINUS && isFloat(e->type))
+        {
             fexpr(e->lhs, x);
-            a.movq_r(RAX, x);
-            a.bit_op(7, RAX, 63);  // flip the sign bit
-            a.movq_x(x, RAX);
-        } else {
+            a.movqR(RAX, x);
+            a.bitOp(7, RAX, 63);  // flip the sign bit
+            a.movqX(x, RAX);
+        }
+        else
+        {
             // While xmm2..xmm(x-1) hold values, the rest is worked out the
             // plain way (xmm0 and xmm1 only).
-            bool old = no_fexpr;
-            if (x > 2) no_fexpr = true;
+            bool old = noFexpr;
+            if (x > 2) noFexpr = true;
             expr(e);
-            no_fexpr = old;
-            a.movq_x(x, RAX);
+            noFexpr = old;
+            a.movqX(x, RAX);
         }
     }
-    bool no_fexpr = false;
+    bool noFexpr = false;
 
     // Compare two decimals for a jump or setcc, as apply() does: a < b is
     // tested as b > a, so a NaN makes it false.
-    void fcompare(Expr* e) {
+    void fcompare(Expr* e)
+    {
         fexpr(e->lhs, 2);
         fexpr(e->rhs, 3);
         if (e->op == T_LT || e->op == T_LE) a.ucomisd(3, 2);
@@ -8063,34 +8960,47 @@ struct Gen {
     }
 
     // Cut rax to the size of a small int type (nothing for int).
-    void cut(Type t) {
-        if (is_small(t)) a.extend(t->bits, t->unsig);
+    void cut(Type t)
+    {
+        if (isSmall(t)) a.extend(t->bits, t->unsig);
     }
 
-    void apply(Tok op, Operand o, Pos pos, Type t) {
-        apply_op(op, o, pos, t);
-        if (is_compare(op)) return;
-        if (t == TY_F32) {
-            a.movq_x(0, RAX);
-            a.round_f32(0);
-            a.movq_r(RAX, 0);
-        } else if (is_small(t) && op != T_AMP && op != T_PIPE && op != T_TILDE && op != T_SHR) {
+    void apply(Tok op, Operand o, Pos pos, Type t)
+    {
+        applyOp(op, o, pos, t);
+        if (isCompare(op)) return;
+        if (t == TY_F32)
+        {
+            a.movqX(0, RAX);
+            a.roundF32(0);
+            a.movqR(RAX, 0);
+        }
+        else if (isSmall(t) && op != T_AMP && op != T_PIPE && op != T_TILDE && op != T_SHR)
+        {
             cut(t);  // & | ~ >> of two values in range stay in range
         }
     }
 
-    void apply_op(Tok op, Operand o, Pos pos, Type t) {
-        if (is_float(t)) {
-            a.movq_x(0, RAX);
-            if (o.kind == IN_REG) {
-                a.movq_x(1, o.r);
-            } else if (o.kind == IN_MEM) {
-                a.movsd_load(1, o.l.base, o.l.d);
-            } else {
-                load_operand(RCX, o);
-                a.movq_x(1, RCX);
+    void applyOp(Tok op, Operand o, Pos pos, Type t)
+    {
+        if (isFloat(t))
+        {
+            a.movqX(0, RAX);
+            if (o.kind == IN_REG)
+            {
+                a.movqX(1, o.r);
             }
-            switch (op) {
+            else if (o.kind == IN_MEM)
+            {
+                a.movsdLoad(1, o.l.base, o.l.d);
+            }
+            else
+            {
+                loadOperand(RCX, o);
+                a.movqX(1, RCX);
+            }
+            switch (op)
+            {
             case T_PLUS: a.sd(0x58, 0, 1); break;
             case T_MINUS: a.sd(0x5C, 0, 1); break;
             case T_STAR: a.sd(0x59, 0, 1); break;
@@ -8099,28 +9009,32 @@ struct Gen {
             case T_LT: case T_LE: a.ucomisd(1, 0); return;
             default: a.ucomisd(0, 1); return;
             }
-            a.movq_r(RAX, 0);
+            a.movqR(RAX, 0);
             return;
         }
-        switch (op) {
+        switch (op)
+        {
         case T_PLUS:
         case T_MINUS:
-        case T_EQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: {
+        case T_EQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE:
+        {
             bool add = op == T_PLUS, sub = op == T_MINUS;
             if (o.kind == IN_IMM) a.imm(add ? IM_ADD : sub ? IM_SUB : IM_CMP, RAX, o.v);
-            else if (o.kind == IN_MEM) a.op_mem(add ? OM_ADD : sub ? OM_SUB : OM_CMP, RAX, o.l.base, o.l.d);
+            else if (o.kind == IN_MEM) a.opMem(add ? OM_ADD : sub ? OM_SUB : OM_CMP, RAX, o.l.base, o.l.d);
             else a.op(add ? OP_ADD : sub ? OP_SUB : OP_CMP, RAX, o.r);
             break;
         }
         case T_STAR:
-            if (o.kind == IN_IMM) a.imul_imm(RAX, RAX, o.v);
-            else if (o.kind == IN_MEM) a.imul_mem(RAX, o.l.base, o.l.d);
+            if (o.kind == IN_IMM) a.imulImm(RAX, RAX, o.v);
+            else if (o.kind == IN_MEM) a.imulMem(RAX, o.l.base, o.l.d);
             else a.imul(RAX, o.r);
             break;
         case T_SLASH:
-        case T_PERCENT: {
-            load_operand(RCX, o);
-            if (o.kind != IN_IMM || o.v == 0) {
+        case T_PERCENT:
+        {
+            loadOperand(RCX, o);
+            if (o.kind != IN_IMM || o.v == 0)
+            {
                 int ok = a.label();
                 a.test(RCX);
                 a.jcc(CC_NE, ok);
@@ -8132,23 +9046,28 @@ struct Gen {
             if (op == T_PERCENT) a.mov(RAX, RDX);
             break;
         }
-        case T_AMP: case T_PIPE: case T_TILDE: {
+        case T_AMP: case T_PIPE: case T_TILDE:
+        {
             int im = op == T_AMP ? IM_AND : op == T_PIPE ? IM_OR : IM_XOR;
             int om = op == T_AMP ? OM_AND : op == T_PIPE ? OM_OR : OM_XOR;
             int rr = op == T_AMP ? OP_AND : op == T_PIPE ? OP_OR : OP_XOR;
             if (o.kind == IN_IMM) a.imm(im, RAX, o.v);
-            else if (o.kind == IN_MEM) a.op_mem(om, RAX, o.l.base, o.l.d);
+            else if (o.kind == IN_MEM) a.opMem(om, RAX, o.l.base, o.l.d);
             else a.op(rr, RAX, o.r);
             break;
         }
-        case T_SHL: case T_SHR: {
+        case T_SHL: case T_SHR:
+        {
             // Only the low 6 bits of the count are used, as x86 does.
             int digit = op == T_SHL ? 4 : 7;  // shl, sar
-            if (o.kind == IN_IMM) {
-                a.shift_imm(digit, RAX, o.v);
-            } else {
-                load_operand(RCX, o);
-                a.shift_cl(digit, RAX);
+            if (o.kind == IN_IMM)
+            {
+                a.shiftImm(digit, RAX, o.v);
+            }
+            else
+            {
+                loadOperand(RCX, o);
+                a.shiftCl(digit, RAX);
             }
             break;
         }
@@ -8157,8 +9076,10 @@ struct Gen {
         }
     }
 
-    static int cond_code(Tok op) {
-        switch (op) {
+    static int condCode(Tok op)
+    {
+        switch (op)
+        {
         case T_EQ: return CC_E;
         case T_NE: return CC_NE;
         case T_LT: return CC_L;
@@ -8170,21 +9091,24 @@ struct Gen {
 
     // A comparison of a register variable with a number, a register or
     // memory: compare in place, without copying to rax first.
-    bool cmp_reg(Expr* e) {
+    bool cmpReg(Expr* e)
+    {
         int rl, rr;
         int32_t x;
         Loc l;
-        if (!reg_of(e->lhs, &rl)) return false;
-        if (is_imm(e->rhs, &x)) a.imm(IM_CMP, rl, x);
-        else if (reg_of(e->rhs, &rr)) a.op(OP_CMP, rl, rr);
-        else if (is_mem(e->rhs, &l)) a.op_mem(OM_CMP, rl, l.base, l.d);
+        if (!regOf(e->lhs, &rl)) return false;
+        if (isImm(e->rhs, &x)) a.imm(IM_CMP, rl, x);
+        else if (regOf(e->rhs, &rr)) a.op(OP_CMP, rl, rr);
+        else if (isMem(e->rhs, &l)) a.opMem(OM_CMP, rl, l.base, l.d);
         else return false;
         return true;
     }
 
     // Condition codes after ucomisd, as apply() arranges it.
-    static int f64_code(Tok op) {
-        switch (op) {
+    static int f64Code(Tok op)
+    {
+        switch (op)
+        {
         case T_EQ: return CC_E;
         case T_NE: return CC_NE;
         case T_LT: case T_GT: return CC_A;
@@ -8192,73 +9116,89 @@ struct Gen {
         }
     }
 
-    static bool is_compare(Tok op) {
+    static bool isCompare(Tok op)
+    {
         return op == T_EQ || op == T_NE || op == T_LT || op == T_LE ||
                op == T_GT || op == T_GE;
     }
 
     // Jump to 'to' if e is 'when'. Comparisons, && and || become
     // direct jumps instead of building a bool first.
-    void cond_jump(Expr* e, bool when, int to) {
-        if (e->kind == E_UNARY && e->op == T_NOT) {
-            cond_jump(e->lhs, !when, to);
+    void condJump(Expr* e, bool when, int to)
+    {
+        if (e->kind == E_UNARY && e->op == T_NOT)
+        {
+            condJump(e->lhs, !when, to);
             return;
         }
-        if (e->kind == E_BINARY && (e->op == T_AND || e->op == T_OR)) {
-            bool is_and = e->op == T_AND;
-            if (is_and != when) {
+        if (e->kind == E_BINARY && (e->op == T_AND || e->op == T_OR))
+        {
+            bool isAnd = e->op == T_AND;
+            if (isAnd != when)
+            {
                 // (a && b) is false, or (a || b) is true, if either side is.
-                cond_jump(e->lhs, when, to);
-                cond_jump(e->rhs, when, to);
-            } else {
+                condJump(e->lhs, when, to);
+                condJump(e->rhs, when, to);
+            }
+            else
+            {
                 // Both sides are needed to decide.
                 int skip = a.label();
-                cond_jump(e->lhs, !when, skip);
-                cond_jump(e->rhs, when, to);
+                condJump(e->lhs, !when, skip);
+                condJump(e->rhs, when, to);
                 a.bind(skip);
             }
             return;
         }
-        if (e->kind == E_BINARY && is_compare(e->op) && e->lhs->type == TY_STR) {
+        if (e->kind == E_BINARY && isCompare(e->op) && e->lhs->type == TY_STR)
+        {
             expr(e);  // 1 or 0
             a.test(RAX);
             a.jcc(when ? CC_NE : CC_E, to);
             return;
         }
-        if (e->kind == E_BINARY && is_compare(e->op)) {
+        if (e->kind == E_BINARY && isCompare(e->op))
+        {
             Type t = e->lhs->type;
-            if (!is_float(t) && cmp_reg(e)) {
-                int cc = cond_code(e->op);
+            if (!isFloat(t) && cmpReg(e))
+            {
+                int cc = condCode(e->op);
                 a.jcc(when ? cc : cc ^ 1, to);
                 return;
             }
-            if (!no_fexpr && is_float(t) && !has_call(e->rhs)) fcompare(e);
+            if (!noFexpr && isFloat(t) && !hasCall(e->rhs)) fcompare(e);
             else apply(e->op, operands(e->lhs, e->rhs), e->pos, t);
-            if (!is_float(t)) {
-                int cc = cond_code(e->op);
+            if (!isFloat(t))
+            {
+                int cc = condCode(e->op);
                 a.jcc(when ? cc : cc ^ 1, to);
                 return;
             }
             // f64: a NaN sets the parity flag and equals nothing.
-            bool jump_if_equal = (e->op == T_EQ) == when;
-            if (e->op == T_EQ || e->op == T_NE) {
-                if (jump_if_equal) {
+            bool jumpIfEqual = (e->op == T_EQ) == when;
+            if (e->op == T_EQ || e->op == T_NE)
+            {
+                if (jumpIfEqual)
+                {
                     int skip = a.label();
                     a.jcc(CC_P, skip);
                     a.jcc(CC_E, to);
                     a.bind(skip);
-                } else {
+                }
+                else
+                {
                     a.jcc(CC_P, to);
                     a.jcc(CC_NE, to);
                 }
                 return;
             }
-            int cc = f64_code(e->op);
+            int cc = f64Code(e->op);
             a.jcc(when ? cc : cc ^ 1, to);
             return;
         }
         int32_t v;
-        if (is_imm(e, &v)) {
+        if (isImm(e, &v))
+        {
             if ((v != 0) == when) a.jmp(to);
             return;
         }
@@ -8270,59 +9210,73 @@ struct Gen {
     // ---- statements ----
 
     // A block opens a scope for defers, which run when it ends.
-    void block(const std::vector<Stmt*>& list) {
+    void block(const std::vector<Stmt*>& list)
+    {
         defers.push_back({});
         for (Stmt* s : list) stmt(s);
-        if (!leaves(list) && !defers.back().empty()) {
+        if (!leaves(list) && !defers.back().empty())
+        {
             // A value the block ends with must outlive its defers.
             bool keep = list.back()->tail;
             std::vector<Stmt*> mine = defers.back();
-            if (keep) save_result();
-            run_defers(mine);
-            if (keep) load_result();
+            if (keep) saveResult();
+            runDefers(mine);
+            if (keep) loadResult();
         }
         defers.pop_back();
     }
 
     // True if a block always leaves by return, break or continue.
-    static bool leaves(const std::vector<Stmt*>& list) {
+    static bool leaves(const std::vector<Stmt*>& list)
+    {
         if (list.empty()) return false;
         StmtKind k = list.back()->kind;
         return k == S_RETURN || k == S_BREAK || k == S_CONTINUE;
     }
 
-    void stmt(Stmt* s) {
-        switch (s->kind) {
+    void stmt(Stmt* s)
+    {
+        switch (s->kind)
+        {
         case S_EXPR:
             expr(s->e);  // a tail value is left in rax for the return
             break;
-        case S_VAR: {
+        case S_VAR:
+        {
             Var* v = s->var;
-            if (v->reg >= 0) {
-                if (s->e) {
-                    assign_reg(v->reg, v->type, s->e);
-                } else if (v->type->kind == K_LIST) {
-                    used_lists = true;
-                    a.call(rt_list_new);  // a list starts empty, not as zero
+            if (v->reg >= 0)
+            {
+                if (s->e)
+                {
+                    assignReg(v->reg, v->type, s->e);
+                }
+                else if (v->type->kind == K_LIST)
+                {
+                    usedLists = true;
+                    a.call(rtListNew);  // a list starts empty, not as zero
                     a.mov(v->reg, RAX);
-                } else {
+                }
+                else
+                {
                     a.zero(v->reg);
                 }
                 break;
             }
             v->addr = alloc(8 * slots(v->type));
-            if (s->e) set_at(Loc{RBP, v->addr}, v->type, s->e);
-            else init_value(v->type, RBP, v->addr);
+            if (s->e) setAt(Loc{RBP, v->addr}, v->type, s->e);
+            else initValue(v->type, RBP, v->addr);
             break;
         }
         case S_ASSIGN:
             assign(s->e2, s->e);
             break;
-        case S_IF: {
+        case S_IF:
+        {
             int other = a.label();
-            cond_jump(s->e, false, other);
+            condJump(s->e, false, other);
             block(s->body);
-            if (s->els.empty()) {
+            if (s->els.empty())
+            {
                 a.bind(other);
                 break;
             }
@@ -8333,7 +9287,8 @@ struct Gen {
             a.bind(end);
             break;
         }
-        case S_WHILE: {
+        case S_WHILE:
+        {
             // The test is at the bottom, so each pass takes one jump.
             int top = a.label(), test = a.label(), end = a.label();
             a.jmp(test);
@@ -8342,13 +9297,13 @@ struct Gen {
             block(s->body);
             loops.pop_back();
             a.bind(test);
-            cond_jump(s->e, true, top);
+            condJump(s->e, true, top);
             a.bind(end);
             break;
         }
         case S_FOR:
-            if (s->each) for_each(s);
-            else for_range(s);
+            if (s->each) forEach(s);
+            else forRange(s);
             break;
         case S_MATCH:
             match(s);
@@ -8358,15 +9313,17 @@ struct Gen {
             break;
         case S_RETURN:
             if (s->e) expr(s->e);
-            if (any_defers()) {
-                save_result();
+            if (anyDefers())
+            {
+                saveResult();
                 unwind(0);
-                load_result();
+                loadResult();
             }
-            a.jmp(ret_label);
+            a.jmp(retLabel);
             break;
         case S_BREAK:
-        case S_CONTINUE: {
+        case S_CONTINUE:
+        {
             // break name: the loop with that label, else the innermost.
             Loop l = loops.back();
             for (Loop& x : loops)
@@ -8378,76 +9335,86 @@ struct Gen {
         }
     }
 
-    void assign(Expr* target, Expr* value) {
+    void assign(Expr* target, Expr* value)
+    {
         int r;
-        if (reg_of(target, &r)) {
-            assign_reg(r, target->type, value);
+        if (regOf(target, &r))
+        {
+            assignReg(r, target->type, value);
             return;
         }
-        if (c_field(target)) {
+        if (cField(target))
+        {
             int ck = target->field->ck;
             Loc l;
-            if (loc_of(target, &l)) {
+            if (locOf(target, &l))
+            {
                 expr(value);
-                a.store_c(l.base, l.d, ck);
+                a.storeC(l.base, l.d, ck);
                 return;
             }
             expr(value);
             Loc keep = local(8);
             a.store(RBP, keep.d, RAX);
-            addr_of(target);
+            addrOf(target);
             a.mov(RCX, RAX);
             a.load(RAX, RBP, keep.d);
-            a.store_c(RCX, 0, ck);
+            a.storeC(RCX, 0, ck);
             return;
         }
         Loc l;
-        if (loc_of(target, &l)) {
-            set_at(l, target->type, value);
+        if (locOf(target, &l))
+        {
+            setAt(l, target->type, value);
             return;
         }
         // Work out the value, keep it, then find where it goes.
         Type t = target->type;
         int32_t x;
-        bool imm = is_scalar(t) && t->kind != K_LIST && is_imm(value, &x);
+        bool imm = isScalar(t) && t->kind != K_LIST && isImm(value, &x);
         Loc keep;
-        if (!imm) {
+        if (!imm)
+        {
             expr(value);
             keep = local(16);
             a.store(RBP, keep.d, RAX);
             if (t->kind == K_STR) a.store(RBP, keep.d + 8, RDX);
         }
-        addr_of(target);
-        bool pk = packed_place(target);
-        if (imm && pk) {
-            a.mov_imm(RCX, x);
+        addrOf(target);
+        bool pk = packedPlace(target);
+        if (imm && pk)
+        {
+            a.movImm(RCX, x);
             a.store8(RAX, 0, RCX);
             return;
         }
-        if (imm) {
-            a.store_imm(RAX, 0, x);
+        if (imm)
+        {
+            a.storeImm(RAX, 0, x);
             return;
         }
         a.mov(RCX, RAX);
         a.load(RAX, RBP, keep.d);
         if (t->kind == K_STR) a.load(RDX, RBP, keep.d + 8);
         if (pk) a.store8(RCX, 0, RAX);
-        else store_at(RCX, 0, t);
+        else storeAt(RCX, 0, t);
     }
 
-    void for_range(Stmt* s) {
+    void forRange(Stmt* s)
+    {
         // The end of the range is worked out once, before the loop.
         Var* v = s->var;
         int reg = v->reg;
         if (reg < 0) v->addr = alloc(8);
         int32_t hi = 0;
-        bool hi_imm = is_imm(s->e2, &hi);
-        int end_at = hi_imm ? 0 : alloc(8);
-        if (reg >= 0) assign_reg(reg, TY_INT, s->e);
-        else set_at(Loc{RBP, v->addr}, TY_INT, s->e);
-        if (!hi_imm) {
+        bool hiImm = isImm(s->e2, &hi);
+        int endAt = hiImm ? 0 : alloc(8);
+        if (reg >= 0) assignReg(reg, TY_INT, s->e);
+        else setAt(Loc{RBP, v->addr}, TY_INT, s->e);
+        if (!hiImm)
+        {
             expr(s->e2);
-            a.store(RBP, end_at, RAX);
+            a.store(RBP, endAt, RAX);
         }
 
         int top = a.label(), next = a.label(), test = a.label(), done = a.label();
@@ -8458,58 +9425,66 @@ struct Gen {
         loops.pop_back();
         a.bind(next);
         if (reg >= 0) a.imm(IM_ADD, reg, 1);
-        else a.mem_imm(IM_ADD, RBP, v->addr, 1);
+        else a.memImm(IM_ADD, RBP, v->addr, 1);
         a.bind(test);
         int i = reg;
-        if (reg < 0) {
+        if (reg < 0)
+        {
             a.load(RAX, RBP, v->addr);
             i = RAX;
         }
-        if (hi_imm) a.imm(IM_CMP, i, hi);
-        else a.op_mem(OM_CMP, i, RBP, end_at);
+        if (hiImm) a.imm(IM_CMP, i, hi);
+        else a.opMem(OM_CMP, i, RBP, endAt);
         a.jcc(s->incl ? CC_LE : CC_L, top);
         a.bind(done);
     }
 
     // for x, i in list: x holds the element's address, found again on
     // each pass, so the list can grow inside the loop.
-    void for_each(Stmt* s) {
+    void forEach(Stmt* s)
+    {
         Type ct = s->e->type;
         bool list = ct->kind == K_LIST;
-        int esz = list ? item_size(ct->elem) : 8 * slots(ct->elem);
+        int esz = list ? itemSize(ct->elem) : 8 * slots(ct->elem);
         Var* v = s->var;
         v->packed = list && packed(ct->elem);
         v->addr = alloc(8);
         int idx = s->var2 ? (s->var2->addr = alloc(8)) : alloc(8);
         int coll = alloc(8);  // the list header, or the array's address
-        if (ct->kind == K_ARRAY) addr_of(s->e);
+        if (ct->kind == K_ARRAY) addrOf(s->e);
         else expr(s->e);
         a.store(RBP, coll, RAX);
-        a.store_imm(RBP, idx, 0);
+        a.storeImm(RBP, idx, 0);
 
         int top = a.label(), next = a.label(), test = a.label(), done = a.label();
         a.jmp(test);
         a.bind(top);
         a.load(RAX, RBP, idx);
-        if (esz != 1) a.imul_imm(RAX, RAX, esz);
-        if (ct->kind == K_LIST) {
+        if (esz != 1) a.imulImm(RAX, RAX, esz);
+        if (ct->kind == K_LIST)
+        {
             a.load(RCX, RBP, coll);
-            a.op_mem(OM_ADD, RAX, RCX, 0);
-        } else {
-            a.op_mem(OM_ADD, RAX, RBP, coll);
+            a.opMem(OM_ADD, RAX, RCX, 0);
+        }
+        else
+        {
+            a.opMem(OM_ADD, RAX, RBP, coll);
         }
         a.store(RBP, v->addr, RAX);
         loops.push_back({next, done, defers.size(), s->label});
         block(s->body);
         loops.pop_back();
         a.bind(next);
-        a.mem_imm(IM_ADD, RBP, idx, 1);
+        a.memImm(IM_ADD, RBP, idx, 1);
         a.bind(test);
         a.load(RAX, RBP, idx);
-        if (ct->kind == K_LIST) {
+        if (ct->kind == K_LIST)
+        {
             a.load(RCX, RBP, coll);
-            a.op_mem(OM_CMP, RAX, RCX, 8);
-        } else {
+            a.opMem(OM_CMP, RAX, RCX, 8);
+        }
+        else
+        {
             a.imm(IM_CMP, RAX, (int32_t)ct->count);
         }
         a.jcc(CC_L, top);
@@ -8517,42 +9492,51 @@ struct Gen {
     }
 
     // Compare the value once against every case, then run the arm.
-    void match(Stmt* s) {
+    void match(Stmt* s)
+    {
         expr(s->e);
         int end = a.label();
         int other = end;
-        std::vector<int> arm_labels;
+        std::vector<int> armLabels;
         Loc subject;
-        if (s->e->type == TY_STR) {
-            used_str_eq = true;
-            subject = keep_value();
+        if (s->e->type == TY_STR)
+        {
+            usedStrEq = true;
+            subject = keepValue();
         }
-        for (Arm& arm : s->arms) {
+        for (Arm& arm : s->arms)
+        {
             int l = a.label();
-            arm_labels.push_back(l);
+            armLabels.push_back(l);
             if (arm.other) other = l;
-            for (const std::string& text : arm.texts) {
+            for (const std::string& text : arm.texts)
+            {
                 a.load(RCX, RBP, subject.d);
                 a.load(RDX, RBP, subject.d + 8);
-                a.lea_data(R8, str(text));
-                a.mov_imm(R9, (int64_t)text.size());
-                a.call(rt_str_eq);
+                a.leaData(R8, str(text));
+                a.movImm(R9, (int64_t)text.size());
+                a.call(rtStrEq);
                 a.test(RAX);
                 a.jcc(CC_NE, l);
             }
-            for (int64_t v : arm.vals) {
-                if (v >= INT32_MIN && v <= INT32_MAX) {
+            for (int64_t v : arm.vals)
+            {
+                if (v >= INT32_MIN && v <= INT32_MAX)
+                {
                     a.imm(IM_CMP, RAX, (int32_t)v);
-                } else {
-                    a.mov_imm(RCX, v);
+                }
+                else
+                {
+                    a.movImm(RCX, v);
                     a.op(OP_CMP, RAX, RCX);
                 }
                 a.jcc(CC_E, l);
             }
         }
         a.jmp(other);
-        for (size_t k = 0; k < s->arms.size(); k++) {
-            a.bind(arm_labels[k]);
+        for (size_t k = 0; k < s->arms.size(); k++)
+        {
+            a.bind(armLabels[k]);
             block(s->arms[k].body);
             if (k + 1 < s->arms.size() && !leaves(s->arms[k].body)) a.jmp(end);
         }
@@ -8561,77 +9545,102 @@ struct Gen {
 
     // ---- expressions ----
 
-    void str_value(const std::string& s) {
-        a.lea_data(RAX, str(s));
-        a.mov_imm(RDX, (int64_t)s.size());
+    void strValue(const std::string& s)
+    {
+        a.leaData(RAX, str(s));
+        a.movImm(RDX, (int64_t)s.size());
     }
 
-    void expr(Expr* e) {
+    void expr(Expr* e)
+    {
         int32_t v;
-        if (e->kind == E_UNARY && is_imm(e, &v)) {
-            a.mov_imm(RAX, v);
+        if (e->kind == E_UNARY && isImm(e, &v))
+        {
+            a.movImm(RAX, v);
             return;
         }
-        switch (e->kind) {
+        switch (e->kind)
+        {
         case E_INT:
         case E_FLOAT:
         case E_BOOL:
         case E_ENUMVAL:
-            a.mov_imm(RAX, e->num);
+            a.movImm(RAX, e->num);
             break;
         case E_STR:
-            str_value(e->text);
+            strValue(e->text);
             break;
         case E_NAME:
-            if (e->con) {
-                if (e->con->type == TY_STR) str_value(e->con->text);
-                else a.mov_imm(RAX, e->con->num);
-            } else if (e->var->reg >= 0) {
+            if (e->con)
+            {
+                if (e->con->type == TY_STR) strValue(e->con->text);
+                else a.movImm(RAX, e->con->num);
+            }
+            else if (e->var->reg >= 0)
+            {
                 a.mov(RAX, e->var->reg);
-            } else if (e->var->ref) {
+            }
+            else if (e->var->ref)
+            {
                 a.load(RAX, RBP, e->var->addr);
-                if (e->var->packed) load_item(RAX, 0, e->type);
-                else load_at(RAX, 0, e->type);
-            } else {
+                if (e->var->packed) loadItem(RAX, 0, e->type);
+                else loadAt(RAX, 0, e->type);
+            }
+            else
+            {
                 Loc l;
-                loc_of(e, &l);
-                load_at(l.base, l.d, e->type);
+                locOf(e, &l);
+                loadAt(l.base, l.d, e->type);
             }
             break;
-        case E_FIELD: {
+        case E_FIELD:
+        {
             Loc l;
             int ck = e->field->ck;
-            if (loc_of(e, &l)) {
-                if (ck) a.load_c(l.base, l.d, ck);
-                else load_at(l.base, l.d, e->type);
-            } else {
+            if (locOf(e, &l))
+            {
+                if (ck) a.loadC(l.base, l.d, ck);
+                else loadAt(l.base, l.d, e->type);
+            }
+            else
+            {
                 // rax = address of the struct, or the pointer
-                if (e->lhs->type->kind == K_PTR) ptr_value(e->lhs);
+                if (e->lhs->type->kind == K_PTR) ptrValue(e->lhs);
                 else expr(e->lhs);
-                if (ck) a.load_c(RAX, e->field->off, ck);
-                else load_at(RAX, e->field->off, e->type);
+                if (ck) a.loadC(RAX, e->field->off, ck);
+                else loadAt(RAX, e->field->off, e->type);
             }
             break;
         }
-        case E_INDEX: {
+        case E_INDEX:
+        {
             Loc l;
-            if (e->lhs->type == TY_STR) {
-                text_at(e);
-            } else if (loc_of(e, &l)) {
-                load_at(l.base, l.d, e->type);
-            } else {
-                index_addr(e);
-                if (e->lhs->type->kind == K_LIST) load_item(RAX, 0, e->type);
-                else load_at(RAX, 0, e->type);
+            if (e->lhs->type == TY_STR)
+            {
+                textAt(e);
+            }
+            else if (locOf(e, &l))
+            {
+                loadAt(l.base, l.d, e->type);
+            }
+            else
+            {
+                indexAddr(e);
+                if (e->lhs->type->kind == K_LIST) loadItem(RAX, 0, e->type);
+                else loadAt(RAX, 0, e->type);
             }
             break;
         }
-        case E_LEN: {
+        case E_LEN:
+        {
             Type bt = e->lhs->type;
-            if (bt->kind == K_ARRAY) {
-                if (has_call(e->lhs)) expr(e->lhs);
-                a.mov_imm(RAX, bt->count);
-            } else {
+            if (bt->kind == K_ARRAY)
+            {
+                if (hasCall(e->lhs)) expr(e->lhs);
+                a.movImm(RAX, bt->count);
+            }
+            else
+            {
                 expr(e->lhs);
                 if (bt->kind == K_LIST) a.load(RAX, RAX, 8);
                 else a.mov(RAX, RDX);
@@ -8639,24 +9648,24 @@ struct Gen {
             break;
         }
         case E_LIST:
-            list_lit(e);
+            listLit(e);
             break;
         case E_STRUCTLIT:
-            struct_lit(e);
+            structLit(e);
             break;
         case E_INTERP:
-            used_build = true;
-            lock_out();
-            write_value(e, "", true);
-            a.call(rt_build_end);
-            unlock_out();
+            usedBuild = true;
+            lockOut();
+            writeValue(e, "", true);
+            a.call(rtBuildEnd);
+            unlockOut();
             break;
         case E_CALL:
             call(e);
             break;
         case E_UNARY:
             expr(e->lhs);
-            if (is_float(e->type)) a.bit_op(7, RAX, 63);  // flip the sign bit
+            if (isFloat(e->type)) a.bitOp(7, RAX, 63);  // flip the sign bit
             else if (e->op == T_MINUS) a.f7(3, RAX);       // neg rax
             else if (e->op == T_TILDE) a.f7(2, RAX);       // not rax
             else a.imm(IM_XOR, RAX, 1);                    // flip a bool
@@ -8666,12 +9675,13 @@ struct Gen {
             binary(e);
             break;
         case E_DEREF:
-            ptr_value(e->lhs);
-            load_item(RAX, 0, e->type);  // ^u8 may point into a list of bytes
+            ptrValue(e->lhs);
+            loadItem(RAX, 0, e->type);  // ^u8 may point into a list of bytes
             break;
-        case E_IF: {
+        case E_IF:
+        {
             int other = a.label(), end = a.label();
-            cond_jump(e->lhs, false, other);
+            condJump(e->lhs, false, other);
             expr(e->rhs);
             a.jmp(end);
             a.bind(other);
@@ -8680,14 +9690,14 @@ struct Gen {
             break;
         }
         case E_FNREF:
-            fn_record(e->fn);
+            fnRecord(e->fn);
             break;
         case E_ADDR:
-            addr_of(e->lhs);
+            addrOf(e->lhs);
             break;
         case E_MAPAT:
-            map_at(e);
-            load_item(RAX, 0, e->type);
+            mapAt(e);
+            loadItem(RAX, 0, e->type);
             break;
         case E_DOTNAME:
         case E_NIL:
@@ -8698,75 +9708,89 @@ struct Gen {
     }
 
     // Build the struct in a slot of the frame; rax = its address.
-    void struct_lit(Expr* e) {
+    void structLit(Expr* e)
+    {
         Loc at = local(8 * slots(e->type));
-        if (e->type->st->c_layout) {
+        if (e->type->st->cLayout)
+        {
             // Zeros and defaults first, then the given fields.
-            init_value(e->type, RBP, at.d);
-            for (size_t k = 0; k < e->args.size(); k++) {
+            initValue(e->type, RBP, at.d);
+            for (size_t k = 0; k < e->args.size(); k++)
+            {
                 Field* f = e->fields[k];
-                if (f->ck) {
+                if (f->ck)
+                {
                     expr(e->args[k]);
-                    a.store_c(RBP, at.d + f->off, f->ck);
-                } else {
-                    set_at(Loc{RBP, at.d + f->off}, f->type, e->args[k]);
+                    a.storeC(RBP, at.d + f->off, f->ck);
+                }
+                else
+                {
+                    setAt(Loc{RBP, at.d + f->off}, f->type, e->args[k]);
                 }
             }
             a.lea(RAX, RBP, at.d);
             return;
         }
-        for (Field* f : e->type->st->fields) {
+        for (Field* f : e->type->st->fields)
+        {
             bool given = false;
             for (Field* g : e->fields) given = given || g == f;
-            if (!given) init_field(f, RBP, at.d + f->off);
+            if (!given) initField(f, RBP, at.d + f->off);
         }
-        for (size_t k = 0; k < e->args.size(); k++) {
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
             Field* f = e->fields[k];
-            set_at(Loc{RBP, at.d + f->off}, f->type, e->args[k]);
+            setAt(Loc{RBP, at.d + f->off}, f->type, e->args[k]);
         }
         a.lea(RAX, RBP, at.d);
     }
 
     // [a, b, c]: an array in the frame, or a new list.
-    void list_lit(Expr* e) {
+    void listLit(Expr* e)
+    {
         Type t = e->type;
         Type el = t->elem;
         int esz = 8 * slots(el);
-        if (t->kind == K_ARRAY) {
+        if (t->kind == K_ARRAY)
+        {
             Loc at = local(8 * slots(t));
             for (size_t k = 0; k < e->args.size(); k++)
-                set_at(Loc{RBP, at.d + (int)k * esz}, el, e->args[k]);
+                setAt(Loc{RBP, at.d + (int)k * esz}, el, e->args[k]);
             a.lea(RAX, RBP, at.d);
             return;
         }
-        used_lists = true;
-        esz = item_size(el);
+        usedLists = true;
+        esz = itemSize(el);
         Loc h = local(8);
-        a.mov_imm(RCX, (int64_t)e->args.size());
-        a.mov_imm(RDX, esz);
-        a.call(rt_list_make);
+        a.movImm(RCX, (int64_t)e->args.size());
+        a.movImm(RDX, esz);
+        a.call(rtListMake);
         a.store(RBP, h.d, RAX);
-        for (size_t k = 0; k < e->args.size(); k++) {
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
             expr(e->args[k]);
             a.load(RCX, RBP, h.d);
             a.load(RCX, RCX, 0);
-            store_item(RCX, (int)k * esz, el);
+            storeItem(RCX, (int)k * esz, el);
         }
         a.load(RAX, RBP, h.d);
     }
 
-    void binary(Expr* e) {
+    void binary(Expr* e)
+    {
         Tok op = e->op;
 
-        if ((op == T_EQ || op == T_NE) && e->lhs->type == TY_STR) {
-            str_equal(e->lhs, e->rhs);
+        if ((op == T_EQ || op == T_NE) && e->lhs->type == TY_STR)
+        {
+            strEqual(e->lhs, e->rhs);
             if (op == T_NE) a.imm(IM_XOR, RAX, 1);
             return;
         }
 
         // && and || skip the right side when the left decides it.
         // rax is already 0 (for &&) or 1 (for ||) when they skip.
-        if (op == T_AND || op == T_OR) {
+        if (op == T_AND || op == T_OR)
+        {
             int end = a.label();
             expr(e->lhs);
             a.test(RAX);
@@ -8777,24 +9801,30 @@ struct Gen {
         }
 
         Type t = e->lhs->type;
-        if (!no_fexpr && farith(e) && !has_call(e->rhs)) {
+        if (!noFexpr && farith(e) && !hasCall(e->rhs))
+        {
             fexpr(e, 2);
-            a.movq_r(RAX, 2);
+            a.movqR(RAX, 2);
             return;
         }
-        if (!no_fexpr && is_float(t) && is_compare(op) && !has_call(e->rhs)) fcompare(e);
+        if (!noFexpr && isFloat(t) && isCompare(op) && !hasCall(e->rhs)) fcompare(e);
         else apply(op, operands(e->lhs, e->rhs), e->pos, t);
-        if (!is_compare(op)) return;
-        if (!is_float(t)) {
-            a.setcc(cond_code(op));
-        } else if (op == T_EQ || op == T_NE) {
+        if (!isCompare(op)) return;
+        if (!isFloat(t))
+        {
+            a.setcc(condCode(op));
+        }
+        else if (op == T_EQ || op == T_NE)
+        {
             // equal and not NaN / not equal or NaN
             a.c.bytes({0x0F, (u8)(0x90 + (op == T_EQ ? CC_E : CC_NE)), 0xC0});   // setcc al
             a.c.bytes({0x0F, (u8)(0x90 + (op == T_EQ ? CC_NP : CC_P)), 0xC1});   // setcc cl
             a.c.bytes({(u8)(op == T_EQ ? 0x20 : 0x08), 0xC8});                    // and/or al, cl
             a.c.bytes({0x0F, 0xB6, 0xC0});                                        // movzx eax, al
-        } else {
-            a.setcc(f64_code(op));
+        }
+        else
+        {
+            a.setcc(f64Code(op));
         }
     }
 
@@ -8802,9 +9832,11 @@ struct Gen {
 
     // Push the value in rax (and rdx) as an argument. A struct or
     // array is pushed last slot first, so its first slot ends up lowest.
-    int push_rax(Type t) {
-        if (is_block(t)) {
-            for (int k = slots(t) - 1; k >= 0; k--) a.push_mem(RAX, 8 * k);
+    int pushRax(Type t)
+    {
+        if (isBlock(t))
+        {
+            for (int k = slots(t) - 1; k >= 0; k--) a.pushMem(RAX, 8 * k);
             return slots(t);
         }
         if (t->kind == K_STR) a.push(RDX);  // length above pointer
@@ -8813,68 +9845,82 @@ struct Gen {
     }
 
     // Push an argument; returns how many slots it took.
-    int push_value(Expr* x) {
+    int pushValue(Expr* x)
+    {
         int32_t v;
         Loc l;
         int r;
-        if (is_imm(x, &v)) {
-            a.push_imm(v);
+        if (isImm(x, &v))
+        {
+            a.pushImm(v);
             return 1;
         }
-        if (reg_of(x, &r)) {
+        if (regOf(x, &r))
+        {
             a.push(r);
             return 1;
         }
-        if (!c_field(x) && loc_of(x, &l)) {
-            for (int k = slots(x->type) - 1; k >= 0; k--) a.push_mem(l.base, l.d + 8 * k);
+        if (!cField(x) && locOf(x, &l))
+        {
+            for (int k = slots(x->type) - 1; k >= 0; k--) a.pushMem(l.base, l.d + 8 * k);
             return slots(x->type);
         }
         expr(x);
-        return push_rax(x->type);
+        return pushRax(x->type);
     }
 
     // Push the value before '.' as the method's self.
-    int push_self(Expr* e) {
+    int pushSelf(Expr* e)
+    {
         Expr* b = e->self;
-        bool want_ptr = e->self_mode & 1, have_ptr = e->self_mode & 2;
-        if (want_ptr && !have_ptr) {
-            addr_of(b);
+        bool wantPtr = e->selfMode & 1, havePtr = e->selfMode & 2;
+        if (wantPtr && !havePtr)
+        {
+            addrOf(b);
             a.push(RAX);
             return 1;
         }
-        if (!want_ptr && have_ptr) {
-            ptr_value(b);  // rax = pointer; push what it points to
-            return push_rax(b->type->elem);
+        if (!wantPtr && havePtr)
+        {
+            ptrValue(b);  // rax = pointer; push what it points to
+            return pushRax(b->type->elem);
         }
-        if (have_ptr) {
-            ptr_value(b);  // self is never nil inside the method
+        if (havePtr)
+        {
+            ptrValue(b);  // self is never nil inside the method
             a.push(RAX);
             return 1;
         }
-        return push_value(b);
+        return pushValue(b);
     }
 
     // new(T) or new(T{...}): rax = the address of a new value on the heap.
-    void new_value(Expr* x) {
+    void newValue(Expr* x)
+    {
         Type t = x->type;
-        used_heap = true;
+        usedHeap = true;
         Loc h = local(8);
-        if (x->kind == E_STRUCTLIT) {
+        if (x->kind == E_STRUCTLIT)
+        {
             expr(x);  // rax = the value, built in the frame
             a.store(RBP, h.d, RAX);
         }
-        a.mov_imm(RCX, 8 * std::max(1, slots(t)));
-        a.call(rt_alloc);  // zeroed memory
-        if (x->kind == E_STRUCTLIT) {
+        a.movImm(RCX, 8 * std::max(1, slots(t)));
+        a.call(rtAlloc);  // zeroed memory
+        if (x->kind == E_STRUCTLIT)
+        {
             a.load(RCX, RBP, h.d);
             a.store(RBP, h.d, RAX);
             copy(RAX, 0, RCX, 0, slots(t));
-        } else {
+        }
+        else
+        {
             a.store(RBP, h.d, RAX);
-            if (needs_init(t)) {
+            if (needsInit(t))
+            {
                 a.push(RAX);
                 a.push(RAX);  // keeps the stack aligned
-                init_value(t, RCX, 0);
+                initValue(t, RCX, 0);
                 a.imm(IM_ADD, RSP, 16);
             }
         }
@@ -8884,8 +9930,9 @@ struct Gen {
     // Call a Smolder function with these arguments already checked.
     // A C struct of 1, 2, 4 or 8 bytes goes in a register; others go
     // by the address of a copy.
-    static bool c_in_reg(Type t) {
-        int n = t->st->c_bytes;
+    static bool cInReg(Type t)
+    {
+        int n = t->st->cBytes;
         return n == 1 || n == 2 || n == 4 || n == 8;
     }
 
@@ -8893,83 +9940,108 @@ struct Gen {
     // arguments in rcx, rdx, r8, r9 (or xmm0-3 for f32 and f64), the
     // rest on the stack above 32 bytes of shadow space, rsp aligned to
     // 16. Each argument is worked out first and kept in the frame.
-    void call_extern(Fn* g, const std::vector<Expr*>& args) {
-        static const int int_regs[] = {RCX, RDX, R8, R9};
+    void callExtern(Fn* g, const std::vector<Expr*>& args)
+    {
+        static const int intRegs[] = {RCX, RDX, R8, R9};
         std::vector<int> words;     // frame slots; -1: the result's address
         std::vector<bool> floats;
-        bool block_ret = is_block(g->ret);
-        Loc ret_at;
-        if (block_ret) {
-            ret_at = local(8 * slots(g->ret));
-            if (!c_in_reg(g->ret)) {
+        bool blockRet = isBlock(g->ret);
+        Loc retAt;
+        if (blockRet)
+        {
+            retAt = local(8 * slots(g->ret));
+            if (!cInReg(g->ret))
+            {
                 words.push_back(-1);
                 floats.push_back(false);
             }
         }
-        for (size_t k = 0; k < args.size(); k++) {
+        for (size_t k = 0; k < args.size(); k++)
+        {
             Var* p = g->params[k];
             Expr* x = args[k];
             expr(x);
-            if (p->ck == CK_STR) {
-                used_cstr = true;
+            if (p->ck == CK_STR)
+            {
+                usedCstr = true;
                 a.mov(RCX, RAX);         // rdx already holds the length
-                a.call(rt_cstr);
-            } else if (p->ck == CK_NONE) {
+                a.call(rtCstr);
+            }
+            else if (p->ck == CK_NONE)
+            {
                 // An extern struct: rax is its address.
-                if (c_in_reg(p->type)) {
+                if (cInReg(p->type))
+                {
                     a.load(RAX, RAX, 0);
-                } else {
-                    Loc copy_at = local(8 * slots(p->type));
-                    copy(RBP, copy_at.d, RAX, 0, slots(p->type));
-                    a.lea(RAX, RBP, copy_at.d);
                 }
-            } else if (p->ck == CK_F32) {
-                a.f64_to_f32();
+                else
+                {
+                    Loc copyAt = local(8 * slots(p->type));
+                    copy(RBP, copyAt.d, RAX, 0, slots(p->type));
+                    a.lea(RAX, RBP, copyAt.d);
+                }
+            }
+            else if (p->ck == CK_F32)
+            {
+                a.f64ToF32();
             }
             int w = alloc(8);
             a.store(RBP, w, RAX);
             words.push_back(w);
-            floats.push_back(c_float(p->ck));
+            floats.push_back(cFloat(p->ck));
         }
 
-        bool timing = profiling && prof_index.count(g);
-        int prof_start = timing ? alloc(8) : 0;
-        if (timing) {
-            a.mem_imm(IM_ADD, GLOBAL, prof_slot(g, 3), 1);
+        bool timing = profiling && profIndex.count(g);
+        int profStart = timing ? alloc(8) : 0;
+        if (timing)
+        {
+            a.memImm(IM_ADD, GLOBAL, profSlot(g, 3), 1);
             a.ticks();
-            a.store(RBP, prof_start, RAX);
+            a.store(RBP, profStart, RAX);
         }
         int saved = alloc(8);
         a.store(RBP, saved, RSP);
         a.imm(IM_AND, RSP, -16);
-        int on_stack = std::max(0, (int)words.size() - 4);
-        a.imm(IM_SUB, RSP, (32 + 8 * on_stack + 15) / 16 * 16);
-        for (size_t i = 0; i < words.size(); i++) {
-            if (words[i] == -1) {
-                a.lea(RCX, RBP, ret_at.d);
-            } else if (i >= 4) {
+        int onStack = std::max(0, (int)words.size() - 4);
+        a.imm(IM_SUB, RSP, (32 + 8 * onStack + 15) / 16 * 16);
+        for (size_t i = 0; i < words.size(); i++)
+        {
+            if (words[i] == -1)
+            {
+                a.lea(RCX, RBP, retAt.d);
+            }
+            else if (i >= 4)
+            {
                 a.load(RAX, RBP, words[i]);
                 a.store(RSP, 32 + 8 * ((int)i - 4), RAX);
-            } else if (floats[i]) {
+            }
+            else if (floats[i])
+            {
                 a.load(RAX, RBP, words[i]);
-                a.movq_x((int)i, RAX);
-            } else {
-                a.load(int_regs[i], RBP, words[i]);
+                a.movqX((int)i, RAX);
+            }
+            else
+            {
+                a.load(intRegs[i], RBP, words[i]);
             }
         }
-        a.call_import(g->dll, g->sym);
+        a.callImport(g->dll, g->sym);
         a.load(RSP, RBP, saved);
-        if (timing) {
+        if (timing)
+        {
             Loc result = local(8);
             a.store(RBP, result.d, RAX);
-            prof_close(g, prof_start, -1);
+            profClose(g, profStart, -1);
             a.load(RAX, RBP, result.d);
         }
 
-        if (block_ret) {
-            if (c_in_reg(g->ret)) a.store(RBP, ret_at.d, RAX);
-            a.lea(RAX, RBP, ret_at.d);
-        } else if (g->ret_ck == CK_STR) {
+        if (blockRet)
+        {
+            if (cInReg(g->ret)) a.store(RBP, retAt.d, RAX);
+            a.lea(RAX, RBP, retAt.d);
+        }
+        else if (g->retCk == CK_STR)
+        {
             // const char*: count up to the 0 byte for the length.
             int loop = a.label(), done = a.label();
             a.mov(RDX, RAX);
@@ -8984,32 +10056,41 @@ struct Gen {
             a.jmp(loop);
             a.bind(done);
             a.op(OP_SUB, RDX, RAX);
-        } else {
-            a.c_result(g->ret_ck);
+        }
+        else
+        {
+            a.cResult(g->retCk);
         }
     }
 
-    void call_fn(Fn* g, Expr* self_call, const std::vector<Expr*>& args) {
-        if (g->ext) {
-            call_extern(g, args);
+    void callFn(Fn* g, Expr* selfCall, const std::vector<Expr*>& args)
+    {
+        if (g->ext)
+        {
+            callExtern(g, args);
             return;
         }
-        bool sret = returns_block(g);
-        int ret_at = sret ? alloc(8 * slots(g->ret)) : 0;
+        bool sret = returnsBlock(g);
+        int retAt = sret ? alloc(8 * slots(g->ret)) : 0;
         int pushed = 0;
-        if (self_call) pushed += push_self(self_call);
-        for (size_t k = 0; k < args.size(); k++) {
+        if (selfCall) pushed += pushSelf(selfCall);
+        for (size_t k = 0; k < args.size(); k++)
+        {
             Expr* x = args[k];
-            if (k == 0 && !self_call && !g->params.empty() && g->params[0]->sure) {
-                ptr_value(x);  // Type.method(p): self is never nil
+            if (k == 0 && !selfCall && !g->params.empty() && g->params[0]->sure)
+            {
+                ptrValue(x);  // Type.method(p): self is never nil
                 a.push(RAX);
                 pushed++;
-            } else {
-                pushed += push_value(x);
+            }
+            else
+            {
+                pushed += pushValue(x);
             }
         }
-        if (sret) {
-            a.lea(RAX, RBP, ret_at);
+        if (sret)
+        {
+            a.lea(RAX, RBP, retAt);
             a.push(RAX);
             pushed++;
         }
@@ -9020,35 +10101,38 @@ struct Gen {
     // A function value is the address of its record: {code, copies of the
     // variables it uses}. A plain function's record is one global slot,
     // so the same function always gives the same value.
-    std::map<Fn*, u32> fn_records;
+    std::map<Fn*, u32> fnRecords;
 
-    void fn_record(Fn* g) {
-        if (g->captures.empty()) {
-            if (!fn_records.count(g)) fn_records[g] = p.add_bss(8);
-            u32 at = fn_records[g];
-            a.lea_label(RCX, g->label);
+    void fnRecord(Fn* g)
+    {
+        if (g->captures.empty())
+        {
+            if (!fnRecords.count(g)) fnRecords[g] = p.addBss(8);
+            u32 at = fnRecords[g];
+            a.leaLabel(RCX, g->label);
             a.store(GLOBAL, (int)at, RCX);
             a.lea(RAX, GLOBAL, (int)at);
             return;
         }
         int size = 8;
         for (auto& c : g->captures) size += 8 * slots(c.first->type);
-        used_heap = true;
-        a.mov_imm(RCX, size);
-        a.call(rt_alloc);
+        usedHeap = true;
+        a.movImm(RCX, size);
+        a.call(rtAlloc);
         Loc rec = local(8);
         a.store(RBP, rec.d, RAX);
-        a.lea_label(RCX, g->label);
+        a.leaLabel(RCX, g->label);
         a.store(RAX, 0, RCX);
         int off = 8;
-        for (auto& c : g->captures) {
+        for (auto& c : g->captures)
+        {
             Expr name;
             name.kind = E_NAME;
             name.var = c.first;
             name.type = c.first->type;
             expr(&name);
             a.load(RCX, RBP, rec.d);
-            store_at(RCX, off, c.first->type);
+            storeAt(RCX, off, c.first->type);
             off += 8 * slots(c.first->type);
         }
         a.load(RAX, RBP, rec.d);
@@ -9057,7 +10141,8 @@ struct Gen {
     // Call a function value: the callee is worked out first. Its record
     // is pushed before the arguments, where only a fn that uses copies
     // looks for it; then the arguments go as for a direct call.
-    void call_value(Expr* e) {
+    void callValue(Expr* e)
+    {
         Type ft = e->lhs->type;
         expr(e->lhs);
         int ok = a.label();
@@ -9067,43 +10152,49 @@ struct Gen {
         a.bind(ok);
         int slot = alloc(8);
         a.store(RBP, slot, RAX);
-        bool sret = is_block(ft->ret);
-        int ret_at = sret ? alloc(8 * slots(ft->ret)) : 0;
+        bool sret = isBlock(ft->ret);
+        int retAt = sret ? alloc(8 * slots(ft->ret)) : 0;
         a.push(RAX);
         int pushed = 1;
-        for (Expr* x : e->args) pushed += push_value(x);
-        if (sret) {
-            a.lea(RAX, RBP, ret_at);
+        for (Expr* x : e->args) pushed += pushValue(x);
+        if (sret)
+        {
+            a.lea(RAX, RBP, retAt);
             a.push(RAX);
             pushed++;
         }
         a.load(RAX, RBP, slot);
         a.load(RAX, RAX, 0);
-        a.call_reg(RAX);
+        a.callReg(RAX);
         a.imm(IM_ADD, RSP, 8 * pushed);
     }
 
-    void call(Expr* e) {
-        if (e->list_op) {
-            list_call(e);
+    void call(Expr* e)
+    {
+        if (e->listOp)
+        {
+            listCall(e);
             return;
         }
-        if (!e->fn && e->lhs->type && e->lhs->type->kind == K_FN) {
-            call_value(e);
+        if (!e->fn && e->lhs->type && e->lhs->type->kind == K_FN)
+        {
+            callValue(e);
             return;
         }
-        if (e->lhs->kind == E_NAME && Checker::builtin(e->lhs->text)) {
+        if (e->lhs->kind == E_NAME && Checker::builtin(e->lhs->text))
+        {
             builtin(e);
             return;
         }
-        call_fn(e->fn, e->self ? e : nullptr, e->args);
+        callFn(e->fn, e->self ? e : nullptr, e->args);
         if (e->fn->prelude && (e->fn->name == "clear" || e->fn->name == "cursor" ||
             e->fn->name == "hide_cursor" || e->fn->name == "show_cursor"))
-            used_console = true;
+            usedConsole = true;
     }
 
     // Keep the value in rax (and rdx) in a frame slot for a moment.
-    Loc keep_value() {
+    Loc keepValue()
+    {
         Loc k = local(16);
         a.store(RBP, k.d, RAX);
         a.store(RBP, k.d + 8, RDX);
@@ -9113,9 +10204,10 @@ struct Gen {
     // list.add(x) and the other list methods. The list is e->self.
     // s.slice(a, b): the part from a up to (not including) b. No copy
     // is made: the result points into the same text.
-    void slice(Expr* e) {
+    void slice(Expr* e)
+    {
         expr(e->self);
-        Loc text = keep_value();
+        Loc text = keepValue();
         expr(e->args[0]);
         Loc from = local(8);
         a.store(RBP, from.d, RAX);
@@ -9125,7 +10217,7 @@ struct Gen {
         int bad = a.label(), ok = a.label();
         a.op(OP_CMP, RCX, R8);
         a.jcc(CC_A, bad);            // a > b (or a < 0, unsigned)
-        a.op_mem(OM_CMP, R8, RBP, text.d + 8);
+        a.opMem(OM_CMP, R8, RBP, text.d + 8);
         a.jcc(CC_BE, ok);            // b <= length
         a.bind(bad);
         a.mov(RDX, RCX);
@@ -9137,96 +10229,110 @@ struct Gen {
         a.op(OP_SUB, RDX, RCX);
     }
 
-    void list_call(Expr* e) {
-        if (e->list_op == LOP_SLICE) {
+    void listCall(Expr* e)
+    {
+        if (e->listOp == LOP_SLICE)
+        {
             slice(e);
             return;
         }
-        used_lists = true;
+        usedLists = true;
         Type el = e->self->type->elem;
-        int esz = item_size(el);
+        int esz = itemSize(el);
         int32_t x;
-        switch (e->list_op) {
+        switch (e->listOp)
+        {
         case LOP_ADD:
-        case LOP_INSERT: {
+        case LOP_INSERT:
+        {
             Expr* item = e->args.back();
-            bool imm = is_scalar(el) && el->kind != K_LIST && is_imm(item, &x);
+            bool imm = isScalar(el) && el->kind != K_LIST && isImm(item, &x);
             Loc val, at;
-            if (!imm) {
+            if (!imm)
+            {
                 expr(item);
-                val = keep_value();
+                val = keepValue();
             }
-            if (e->list_op == LOP_INSERT) {
+            if (e->listOp == LOP_INSERT)
+            {
                 expr(e->args[0]);
                 at = local(8);
                 a.store(RBP, at.d, RAX);
             }
             expr(e->self);
             a.mov(RCX, RAX);
-            a.mov_imm(RDX, esz);
-            if (e->list_op == LOP_INSERT) {
+            a.movImm(RDX, esz);
+            if (e->listOp == LOP_INSERT)
+            {
                 a.load(R8, RBP, at.d);
-                a.lea_data(R9, loc(e->pos));
-                a.call(rt_list_insert);
-            } else {
-                a.call(rt_list_add);
+                a.leaData(R9, loc(e->pos));
+                a.call(rtListInsert);
+            }
+            else
+            {
+                a.call(rtListAdd);
             }
             // rax = the new element's address
-            if (imm && packed(el)) {
-                a.mov_imm(RCX, x);
+            if (imm && packed(el))
+            {
+                a.movImm(RCX, x);
                 a.store8(RAX, 0, RCX);
                 break;
             }
-            if (imm) {
-                a.store_imm(RAX, 0, x);
+            if (imm)
+            {
+                a.storeImm(RAX, 0, x);
                 break;
             }
             a.mov(RCX, RAX);
             a.load(RAX, RBP, val.d);
             a.load(RDX, RBP, val.d + 8);
-            store_item(RCX, 0, el);
+            storeItem(RCX, 0, el);
             break;
         }
-        case LOP_REMOVE: {
+        case LOP_REMOVE:
+        {
             expr(e->args[0]);
             Loc at = local(8);
             a.store(RBP, at.d, RAX);
             expr(e->self);
             a.mov(RCX, RAX);
-            a.mov_imm(RDX, esz);
+            a.movImm(RDX, esz);
             a.load(R8, RBP, at.d);
-            a.lea_data(R9, loc(e->pos));
-            a.call(rt_list_remove);
+            a.leaData(R9, loc(e->pos));
+            a.call(rtListRemove);
             break;
         }
         case LOP_POP:
             expr(e->self);
             a.mov(RCX, RAX);
-            a.mov_imm(RDX, esz);
-            a.lea_data(R9, loc(e->pos));
-            a.call(rt_list_pop);
-            load_item(RAX, 0, el);
+            a.movImm(RDX, esz);
+            a.leaData(R9, loc(e->pos));
+            a.call(rtListPop);
+            loadItem(RAX, 0, el);
             break;
         case LOP_CLEAR:
             expr(e->self);
-            a.store_imm(RAX, 8, 0);
+            a.storeImm(RAX, 8, 0);
             break;
         case LOP_MAPCLEAR:
-            for (int k = 0; k < 3; k++) {
-                map_list(e->self, k);
-                a.store_imm(RAX, 8, 0);
+            for (int k = 0; k < 3; k++)
+            {
+                mapList(e->self, k);
+                a.storeImm(RAX, 8, 0);
             }
             break;
-        case LOP_MAPDEL: {
+        case LOP_MAPDEL:
+        {
             // The keys and slots are done in the library; here the last
             // value moves into the removed one's place, as the last key did.
             int skip = a.label();
-            call_fn(e->fn, nullptr, e->args);  // rax = the removed index, or -1
+            callFn(e->fn, nullptr, e->args);  // rax = the removed index, or -1
             a.test(RAX);
             a.jcc(CC_NS ^ 1, skip);  // negative: not found
             Loc idx = local(8);
             a.store(RBP, idx.d, RAX);
-            map_list(e->self, MAP_VALS);
+            mapList(e->self, MAP_VALS);
             a.load(RDX, RAX, 8);
             a.imm(IM_SUB, RDX, 1);
             a.store(RAX, 8, RDX);        // one value fewer
@@ -9234,17 +10340,20 @@ struct Gen {
             a.op(OP_CMP, R8, RDX);
             a.jcc(CC_E, skip);           // it was the last one
             a.load(RCX, RAX, 0);         // the values' data
-            if (esz != 1) {
-                a.imul_imm(RDX, RDX, esz);
-                a.imul_imm(R8, R8, esz);
+            if (esz != 1)
+            {
+                a.imulImm(RDX, RDX, esz);
+                a.imulImm(R8, R8, esz);
             }
             a.op(OP_ADD, RDX, RCX);      // the last value
             a.op(OP_ADD, R8, RCX);       // the removed one
-            if (packed(el)) {
+            if (packed(el))
+            {
                 a.load8(R9, RDX, 0);
                 a.store8(R8, 0, R9);
             }
-            for (int k = 0; !packed(el) && k < slots(el); k++) {
+            for (int k = 0; !packed(el) && k < slots(el); k++)
+            {
                 a.load(R9, RDX, 8 * k);
                 a.store(R8, 8 * k, R9);
             }
@@ -9257,121 +10366,163 @@ struct Gen {
         }
     }
 
-    void builtin(Expr* e) {
+    void builtin(Expr* e)
+    {
         const std::string& n = e->lhs->text;
-        if (n == "print") {
-            lock_out();
-            write_value(e->args[0], "\n");
-            a.call(rt_flush);
-            unlock_out();
-        } else if (n == "write") {
-            lock_out();
-            write_value(e->args[0]);
-            unlock_out();
-        } else if (n == "draw") {
-            used_console = true;
-            lock_out();
-            call_fn(e->fn, nullptr, {e->args[0], e->args[1]});
-            write_value(e->args[2]);
-            unlock_out();
-        } else if (n == "color" || n == "background") {
-            used_console = true;
-            write_text(e->text);
-        } else if (Type to = num_type(n)) {
+        if (n == "print")
+        {
+            lockOut();
+            writeValue(e->args[0], "\n");
+            a.call(rtFlush);
+            unlockOut();
+        }
+        else if (n == "write")
+        {
+            lockOut();
+            writeValue(e->args[0]);
+            unlockOut();
+        }
+        else if (n == "draw")
+        {
+            usedConsole = true;
+            lockOut();
+            callFn(e->fn, nullptr, {e->args[0], e->args[1]});
+            writeValue(e->args[2]);
+            unlockOut();
+        }
+        else if (n == "color" || n == "background")
+        {
+            usedConsole = true;
+            writeText(e->text);
+        }
+        else if (Type to = numType(n))
+        {
             expr(e->args[0]);
             Type from = e->args[0]->type;
-            if (is_int(to) && is_float(from)) {
-                a.movq_x(0, RAX);
+            if (isInt(to) && isFloat(from))
+            {
+                a.movqX(0, RAX);
                 a.cvttsd2si(RAX, 0);
                 cut(to);
-            } else if (is_float(to) && is_int(from)) {
+            }
+            else if (isFloat(to) && isInt(from))
+            {
                 a.cvtsi2sd(0, RAX);
-                if (to == TY_F32) a.round_f32(0);
-                a.movq_r(RAX, 0);
-            } else if (to == TY_F32 && from == TY_F64) {
-                a.movq_x(0, RAX);
-                a.round_f32(0);
-                a.movq_r(RAX, 0);
-            } else if (is_small(to) && from != to) {
+                if (to == TY_F32) a.roundF32(0);
+                a.movqR(RAX, 0);
+            }
+            else if (to == TY_F32 && from == TY_F64)
+            {
+                a.movqX(0, RAX);
+                a.roundF32(0);
+                a.movqR(RAX, 0);
+            }
+            else if (isSmall(to) && from != to)
+            {
                 cut(to);  // u8(300) is 44, u8(-1) is 255
             }
-        } else if (n == "read_file" || n == "file_exists" || n == "delete_file") {
-            used_files = true;
+        }
+        else if (n == "read_file" || n == "file_exists" || n == "delete_file")
+        {
+            usedFiles = true;
             expr(e->args[0]);
             a.mov(RCX, RAX);
-            a.call(n == "read_file" ? rt_read_file : n == "file_exists" ? rt_file_exists
-                                                                        : rt_delete_file);
-        } else if (n == "write_file" || n == "append_file") {
-            used_files = true;
+            a.call(n == "read_file" ? rtReadFile : n == "file_exists" ? rtFileExists
+                                                                        : rtDeleteFile);
+        }
+        else if (n == "write_file" || n == "append_file")
+        {
+            usedFiles = true;
             expr(e->args[0]);
-            Loc name = keep_value();
+            Loc name = keepValue();
             expr(e->args[1]);
             a.mov(R8, RAX);
             a.mov(R9, RDX);
             a.load(RCX, RBP, name.d);
             a.load(RDX, RBP, name.d + 8);
-            a.call(n == "write_file" ? rt_write_file : rt_append_file);
-        } else if (n == "char") {
+            a.call(n == "write_file" ? rtWriteFile : rtAppendFile);
+        }
+        else if (n == "char")
+        {
             // A one-character string, in never-freed memory.
-            used_build = true;
+            usedBuild = true;
             expr(e->args[0]);
-            lock_out();
+            lockOut();
             a.push(RAX);
-            a.mov_imm(RCX, 1);
-            a.call(rt_arena);
+            a.movImm(RCX, 1);
+            a.call(rtArena);
             a.pop(RCX);
             a.store8(RAX, 0, RCX);
-            a.mov_imm(RDX, 1);
-            unlock_out();
-        } else if (n == "sqrt" || n == "floor" || n == "ceil") {
+            a.movImm(RDX, 1);
+            unlockOut();
+        }
+        else if (n == "sqrt" || n == "floor" || n == "ceil")
+        {
             expr(e->args[0]);
-            a.movq_x(0, RAX);
+            a.movqX(0, RAX);
             if (n == "sqrt") a.sd(0x51, 0, 0);
             else a.roundsd(0, 0, n == "floor" ? 9 : 10);
-            a.movq_r(RAX, 0);
-        } else if (n == "min" || n == "max" || n == "clamp") {
+            a.movqR(RAX, 0);
+        }
+        else if (n == "min" || n == "max" || n == "clamp")
+        {
             // rax = the first value, rdx = the lower limit, rcx = the upper
             // (for min: rcx = the other value; for max: rdx = the other).
-            bool f = is_float(e->type);
+            bool f = isFloat(e->type);
             expr(e->args[0]);
             a.push(RAX);
-            if (n == "clamp") {
+            if (n == "clamp")
+            {
                 expr(e->args[1]);
                 a.push(RAX);
                 expr(e->args[2]);
                 a.mov(RCX, RAX);
                 a.pop(RDX);
-            } else {
+            }
+            else
+            {
                 expr(e->args[1]);
                 a.mov(n == "min" ? RCX : RDX, RAX);
             }
             a.pop(RAX);
-            if (f) {
-                a.movq_x(0, RAX);
-                if (n != "min") {
-                    a.movq_x(1, RDX);
+            if (f)
+            {
+                a.movqX(0, RAX);
+                if (n != "min")
+                {
+                    a.movqX(1, RDX);
                     a.c.bytes({0xF2, 0x0F, 0x5F, 0xC1});    // maxsd xmm0, xmm1
                 }
-                if (n != "max") {
-                    a.movq_x(1, RCX);
+                if (n != "max")
+                {
+                    a.movqX(1, RCX);
                     a.c.bytes({0xF2, 0x0F, 0x5D, 0xC1});    // minsd xmm0, xmm1
                 }
-                a.movq_r(RAX, 0);
-            } else {
-                if (n != "min") {
+                a.movqR(RAX, 0);
+            }
+            else
+            {
+                if (n != "min")
+                {
                     a.op(OP_CMP, RAX, RDX);
                     a.c.bytes({0x48, 0x0F, 0x4C, 0xC2});    // cmovl rax, rdx
                 }
-                if (n != "max") {
+                if (n != "max")
+                {
                     a.op(OP_CMP, RAX, RCX);
                     a.c.bytes({0x48, 0x0F, 0x4F, 0xC1});    // cmovg rax, rcx
                 }
             }
-        } else if (n == "abs") {
+        }
+        else if (n == "abs")
+        {
             expr(e->args[0]);
-            if (is_float(e->args[0]->type)) {
-                a.bit_op(6, RAX, 63);  // clear the sign bit
-            } else {
+            if (isFloat(e->args[0]->type))
+            {
+                a.bitOp(6, RAX, 63);  // clear the sign bit
+            }
+            else
+            {
                 int pos = a.label();
                 a.test(RAX);
                 a.jcc(CC_NS, pos);
@@ -9379,71 +10530,104 @@ struct Gen {
                 cut(e->type);  // abs of i8 -128 is -128, as in C
                 a.bind(pos);
             }
-        } else if (n == "free" && e->args[0]->type->kind == K_PTR) {
+        }
+        else if (n == "free" && e->args[0]->type->kind == K_PTR)
+        {
             // Give the memory back, then set the pointer to nil.
             Expr* x = e->args[0];
-            used_heap = true;
+            usedHeap = true;
             expr(x);
             a.mov(RCX, RAX);
-            a.call(rt_free);
-            if (Checker::addressable(x)) {
+            a.call(rtFree);
+            if (Checker::addressable(x))
+            {
                 static Expr nil0;
                 nil0.kind = E_INT;
                 nil0.num = 0;
                 nil0.type = x->type;
                 assign(x, &nil0);
             }
-        } else if (n == "free") {
-            used_lists = true;
+        }
+        else if (n == "free")
+        {
+            usedLists = true;
             expr(e->args[0]);
             a.mov(RCX, RAX);
-            a.call(rt_list_free);
-        } else if (n == "new") {
-            new_value(e->args[0]);
-        } else if (n == "exit") {
+            a.call(rtListFree);
+        }
+        else if (n == "new")
+        {
+            newValue(e->args[0]);
+        }
+        else if (n == "exit")
+        {
             expr(e->args[0]);
             a.mov(RCX, RAX);
-            a.call(rt_exit);
-        } else if (n == "_smolder_flush") {
-            a.call(rt_flush);
-        } else if (n == "_smolder_time_ms") {
-            used_time = true;
-            a.call(rt_time);
-        } else if (n == "_smolder_tsc") {
+            a.call(rtExit);
+        }
+        else if (n == "_smolder_flush")
+        {
+            a.call(rtFlush);
+        }
+        else if (n == "_smolder_time_ms")
+        {
+            usedTime = true;
+            a.call(rtTime);
+        }
+        else if (n == "_smolder_tsc")
+        {
             a.ticks();
-        } else if (n == "_smolder_qpc_freq") {
-            used_time = true;
-            a.call(rt_time);  // makes sure the frequency has been read
-            a.load(RAX, GLOBAL, (int)freq_slot());
-        } else if (n == "_smolder_prof_n") {
-            a.mov_imm(RAX, (int64_t)prof_fns.size());
-        } else if (n == "_smolder_prof_names") {
-            str_value(prof_names());
-        } else if (n == "_smolder_prof_path") {
-            str_value(prof_path);
-        } else if (n == "_smolder_prof_value") {
+        }
+        else if (n == "_smolder_qpc_freq")
+        {
+            usedTime = true;
+            a.call(rtTime);  // makes sure the frequency has been read
+            a.load(RAX, GLOBAL, (int)freqSlot());
+        }
+        else if (n == "_smolder_prof_n")
+        {
+            a.movImm(RAX, (int64_t)profFns.size());
+        }
+        else if (n == "_smolder_prof_names")
+        {
+            strValue(profNames());
+        }
+        else if (n == "_smolder_prof_path")
+        {
+            strValue(profPath);
+        }
+        else if (n == "_smolder_prof_value")
+        {
             expr(e->args[1]);
             a.push(RAX);
             expr(e->args[0]);
             a.pop(RCX);
-            a.imul_imm(RAX, RAX, 32);
+            a.imulImm(RAX, RAX, 32);
             a.c.bytes({0x48, 0x8D, 0x04, 0xC8});  // lea rax, [rax + rcx*8]
-            a.lea(RDX, GLOBAL, (int)prof_base);
+            a.lea(RDX, GLOBAL, (int)profBase);
             a.op(OP_ADD, RAX, RDX);
             a.load(RAX, RAX, 0);
-        } else if (n == "_smolder_spawn") {
+        }
+        else if (n == "_smolder_spawn")
+        {
             expr(e->args[0]);
             a.mov(RCX, RAX);
-            a.call(rt_spawn);
-        } else if (n == "_smolder_cmdline") {
-            used_cmdline = true;
-            a.call(rt_cmdline);
-        } else if (n == "_smolder_alloc" || n == "_smolder_free") {
-            used_heap = true;
+            a.call(rtSpawn);
+        }
+        else if (n == "_smolder_cmdline")
+        {
+            usedCmdline = true;
+            a.call(rtCmdline);
+        }
+        else if (n == "_smolder_alloc" || n == "_smolder_free")
+        {
+            usedHeap = true;
             expr(e->args[0]);
             a.mov(RCX, RAX);
-            a.call(n == "_smolder_alloc" ? rt_alloc : rt_free);
-        } else if (n == "_smolder_cstr") {
+            a.call(n == "_smolder_alloc" ? rtAlloc : rtFree);
+        }
+        else if (n == "_smolder_cstr")
+        {
             // rax = the address of 0-terminated text; rdx = its length
             expr(e->args[0]);
             int loop = a.label(), end = a.label();
@@ -9457,22 +10641,31 @@ struct Gen {
             a.bind(end);
             a.mov(RDX, RCX);
             a.op(OP_SUB, RDX, RAX);
-        } else if (n == "_smolder_read_chunk") {
-            used_read = true;
-            a.call(rt_read_chunk);
-        } else if (n == "_smolder_time_seed") {
-            used_time = true;
-            a.call(rt_seed);
-        } else {
+        }
+        else if (n == "_smolder_read_chunk")
+        {
+            usedRead = true;
+            a.call(rtReadChunk);
+        }
+        else if (n == "_smolder_time_seed")
+        {
+            usedTime = true;
+            a.call(rtSeed);
+        }
+        else
+        {
             // One int argument in rcx.
             expr(e->args[0]);
             a.mov(RCX, RAX);
-            if (n == "_smolder_sleep") {
-                used_sleep = true;
-                a.call(rt_sleep);
-            } else {
-                used_keys = true;
-                a.call(n == "_smolder_key" ? rt_key : rt_pressed);
+            if (n == "_smolder_sleep")
+            {
+                usedSleep = true;
+                a.call(rtSleep);
+            }
+            else
+            {
+                usedKeys = true;
+                a.call(n == "_smolder_key" ? rtKey : rtPressed);
             }
         }
     }
@@ -9481,40 +10674,49 @@ struct Gen {
 
     // Write a value (or a string with {values}), then the text 'end'.
     // build: make a "{...}" string instead (the caller ends it).
-    void write_value(Expr* x, const std::string& end = "", bool build = false) {
-        if (x->kind == E_STR) {
-            write_text(x->text + end);
+    void writeValue(Expr* x, const std::string& end = "", bool build = false)
+    {
+        if (x->kind == E_STR)
+        {
+            writeText(x->text + end);
             return;
         }
-        if (x->kind != E_INTERP) {
+        if (x->kind != E_INTERP)
+        {
             expr(x);
             write(x->type);
-            write_text(end);
+            writeText(end);
             return;
         }
         // Work out every value first, so output from calls inside the
         // string does not land in the middle of it.
         std::vector<int> at(x->args.size());
-        for (size_t k = 0; k < x->args.size(); k++) {
+        for (size_t k = 0; k < x->args.size(); k++)
+        {
             Expr* part = x->args[k];
             if (part->kind == E_STR) continue;
             expr(part);
             at[k] = alloc(8 * slots(part->type));
-            store_at(RBP, at[k], part->type);
+            storeAt(RBP, at[k], part->type);
         }
-        if (build) {
-            a.store_imm(GLOBAL, (int)sink, 1);
-            a.store_imm(GLOBAL, (int)build_len_slot(), 0);
+        if (build)
+        {
+            a.storeImm(GLOBAL, (int)sink, 1);
+            a.storeImm(GLOBAL, (int)buildLenSlot(), 0);
         }
-        for (size_t k = 0; k < x->args.size(); k++) {
+        for (size_t k = 0; k < x->args.size(); k++)
+        {
             Expr* part = x->args[k];
             bool last = k + 1 == x->args.size();
-            if (part->kind == E_STR) {
-                write_text(part->text + (last ? end : ""));
-            } else {
-                load_at(RBP, at[k], part->type);
+            if (part->kind == E_STR)
+            {
+                writeText(part->text + (last ? end : ""));
+            }
+            else
+            {
+                loadAt(RBP, at[k], part->type);
                 write(part->type);
-                if (last) write_text(end);
+                if (last) writeText(end);
             }
         }
     }
@@ -9522,59 +10724,68 @@ struct Gen {
     // The global holding the length of the string being made. It is
     // set up when the helpers are generated (after all functions), so
     // its offset is chosen here, the first time it is needed.
-    u32 build_len_slot() {
-        if (!build_len) {
-            build_ptr = p.add_bss(8);
-            build_len = p.add_bss(8);
-            build_cap = p.add_bss(8);
-            arena_ptr = p.add_bss(8);
-            arena_end = p.add_bss(8);
+    u32 buildLenSlot()
+    {
+        if (!buildLen)
+        {
+            buildPtr = p.addBss(8);
+            buildLen = p.addBss(8);
+            buildCap = p.addBss(8);
+            arenaPtr = p.addBss(8);
+            arenaEnd = p.addBss(8);
         }
-        return build_len;
+        return buildLen;
     }
 
-    void write_text(const std::string& s) {
+    void writeText(const std::string& s)
+    {
         if (s.empty()) return;
-        a.lea_data(RCX, str(s));
-        a.mov_imm(RDX, (int64_t)s.size());
-        a.call(rt_write);
+        a.leaData(RCX, str(s));
+        a.movImm(RDX, (int64_t)s.size());
+        a.call(rtWrite);
     }
 
     // Write the value in rax (and rdx for a str).
-    void write(Type t) {
-        switch (t->kind) {
+    void write(Type t)
+    {
+        switch (t->kind)
+        {
         case K_INT:
-            used_int = true;
+            usedInt = true;
             a.mov(RCX, RAX);
-            a.call(rt_int);
+            a.call(rtInt);
             break;
-        case K_BOOL: {
+        case K_BOOL:
+        {
             int no = a.label(), done = a.label();
             a.test(RAX);
             a.jcc(CC_E, no);
-            str_value("true");
+            strValue("true");
             a.jmp(done);
             a.bind(no);
-            str_value("false");
+            strValue("false");
             a.bind(done);
             a.mov(RCX, RAX);
-            a.call(rt_write);
+            a.call(rtWrite);
             break;
         }
         case K_STR:
             a.mov(RCX, RAX);  // rdx already holds the length
-            a.call(rt_write);
+            a.call(rtWrite);
             break;
-        case K_ENUM: {
-            if (!enum_writers.count(t)) enum_writers[t] = a.label();
+        case K_ENUM:
+        {
+            if (!enumWriters.count(t)) enumWriters[t] = a.label();
             a.mov(RCX, RAX);
-            a.call(enum_writers[t]);
+            a.call(enumWriters[t]);
             break;
         }
-        case K_FLOAT: {
+        case K_FLOAT:
+        {
             // Written by _smolder_write_float, in the built-in library.
             Fn* wf = fns["_smolder_write_float"];
-            if (wf->label < 0) {
+            if (wf->label < 0)
+            {
                 fprintf(stderr, "internal error: f64 writer not included\n");
                 exit(2);
             }
@@ -9584,32 +10795,33 @@ struct Gen {
             break;
         }
         case K_STRUCT:
-            if (is_map(t)) write_map(t);
-            else if (is_tagged(t)) write_tagged(t);
-            else write_struct(t);
+            if (isMap(t)) writeMap(t);
+            else if (isTagged(t)) writeTagged(t);
+            else writeStruct(t);
             break;
         case K_LIST:
         case K_ARRAY:
-            write_seq(t);
+            writeSeq(t);
             break;
         case K_FN:
-            str_value(t->name);
+            strValue(t->name);
             a.mov(RCX, RAX);
-            a.call(rt_write);
+            a.call(rtWrite);
             break;
-        case K_PTR: {
+        case K_PTR:
+        {
             // nil, or ^Node: what it points to is not printed, since
             // pointers can go round in a circle.
             int no = a.label(), done = a.label();
             a.test(RAX);
             a.jcc(CC_E, no);
-            str_value(t->name);
+            strValue(t->name);
             a.jmp(done);
             a.bind(no);
-            str_value("nil");
+            strValue("nil");
             a.bind(done);
             a.mov(RCX, RAX);
-            a.call(rt_write);
+            a.call(rtWrite);
             break;
         }
         default:
@@ -9619,92 +10831,104 @@ struct Gen {
 
     // Name{a = 1, b = "text"}. The struct's address stays on the stack
     // while its fields are written.
-    void write_struct(Type t) {
+    void writeStruct(Type t)
+    {
         a.push(RAX);
         std::string text = t->name + "{";
         const std::vector<Field*>& fields = t->st->fields;
-        for (size_t k = 0; k < fields.size(); k++) {
+        for (size_t k = 0; k < fields.size(); k++)
+        {
             Field* f = fields[k];
             text += (k ? ", " : "") + f->name + " = ";
             if (f->type->kind == K_STR) text += "\"";
-            write_text(text);
+            writeText(text);
             a.load(RAX, RSP, 0);
-            if (f->ck) a.load_c(RAX, f->off, f->ck);
-            else load_at(RAX, f->off, f->type);
+            if (f->ck) a.loadC(RAX, f->off, f->ck);
+            else loadAt(RAX, f->off, f->type);
             write(f->type);
             text = f->type->kind == K_STR ? "\"" : "";
         }
-        write_text(text + "}");
+        writeText(text + "}");
         a.imm(IM_ADD, RSP, 8);
     }
 
     // [1, 2, 3]. The list (or array address) and the index stay on the
     // stack while the elements are written.
-    void write_seq(Type t) {
+    void writeSeq(Type t)
+    {
         Type el = t->elem;
-        int esz = t->kind == K_LIST ? item_size(el) : 8 * slots(el);
+        int esz = t->kind == K_LIST ? itemSize(el) : 8 * slots(el);
         bool quote = el->kind == K_STR;
         int loop = a.label(), done = a.label(), first = a.label();
         a.push(RAX);      // [rsp + 8]: the list or array
-        a.push_imm(0);    // [rsp]: the index
-        write_text("[");
+        a.pushImm(0);    // [rsp]: the index
+        writeText("[");
         a.bind(loop);
         a.load(RAX, RSP, 0);
-        if (t->kind == K_LIST) {
+        if (t->kind == K_LIST)
+        {
             a.load(RCX, RSP, 8);
-            a.op_mem(OM_CMP, RAX, RCX, 8);
-        } else {
+            a.opMem(OM_CMP, RAX, RCX, 8);
+        }
+        else
+        {
             a.imm(IM_CMP, RAX, (int32_t)t->count);
         }
         a.jcc(CC_GE, done);
         a.test(RAX);
         a.jcc(CC_E, first);
-        write_text(", ");
+        writeText(", ");
         a.bind(first);
-        if (quote) write_text("\"");
+        if (quote) writeText("\"");
         a.load(RAX, RSP, 0);
-        if (esz != 1) a.imul_imm(RAX, RAX, esz);
-        if (t->kind == K_LIST) {
+        if (esz != 1) a.imulImm(RAX, RAX, esz);
+        if (t->kind == K_LIST)
+        {
             a.load(RCX, RSP, 8);
-            a.op_mem(OM_ADD, RAX, RCX, 0);
-        } else {
-            a.op_mem(OM_ADD, RAX, RSP, 8);
+            a.opMem(OM_ADD, RAX, RCX, 0);
         }
-        if (t->kind == K_LIST) load_item(RAX, 0, el);
-        else load_at(RAX, 0, el);
+        else
+        {
+            a.opMem(OM_ADD, RAX, RSP, 8);
+        }
+        if (t->kind == K_LIST) loadItem(RAX, 0, el);
+        else loadAt(RAX, 0, el);
         write(el);
-        if (quote) write_text("\"");
-        a.mem_imm(IM_ADD, RSP, 0, 1);
+        if (quote) writeText("\"");
+        a.memImm(IM_ADD, RSP, 0, 1);
         a.jmp(loop);
         a.bind(done);
-        write_text("]");
+        writeText("]");
         a.imm(IM_ADD, RSP, 16);
     }
 
     // An enum with values, rax = its address: Circle(2.5) or Empty
-    void write_tagged(Type t) {
+    void writeTagged(Type t)
+    {
         EnumDecl* en = t->st->tagged;
         int done = a.label();
         a.push(RAX);
         a.push(RAX);  // twice, to keep the stack lined up for calls
-        for (size_t k = 0; k < en->items.size(); k++) {
+        for (size_t k = 0; k < en->items.size(); k++)
+        {
             int next = a.label();
             a.load(RAX, RSP, 0);
             a.load(RAX, RAX, 0);
             a.imm(IM_CMP, RAX, (int32_t)k);
             a.jcc(CC_NE, next);
-            write_text(en->items[k]);
+            writeText(en->items[k]);
             auto& d = en->data[k];
-            for (size_t j = 0; j < d.size(); j++) {
-                write_text(j ? ", " : "(");
+            for (size_t j = 0; j < d.size(); j++)
+            {
+                writeText(j ? ", " : "(");
                 bool quote = d[j]->type->kind == K_STR;
-                if (quote) write_text("\"");
+                if (quote) writeText("\"");
                 a.load(RAX, RSP, 0);
-                load_at(RAX, d[j]->off, d[j]->type);
+                loadAt(RAX, d[j]->off, d[j]->type);
                 write(d[j]->type);
-                if (quote) write_text("\"");
+                if (quote) writeText("\"");
             }
-            if (!d.empty()) write_text(")");
+            if (!d.empty()) writeText(")");
             a.jmp(done);
             a.bind(next);
         }
@@ -9713,41 +10937,43 @@ struct Gen {
     }
 
     // A map, rax = its address: {"Ada": 36, "Linus": 21}
-    void write_map(Type t) {
+    void writeMap(Type t)
+    {
         int loop = a.label(), done = a.label(), first = a.label();
         a.push(RAX);      // [rsp + 8]: the map
-        a.push_imm(0);    // [rsp]: the index
-        write_text("{");
+        a.pushImm(0);    // [rsp]: the index
+        writeText("{");
         a.bind(loop);
         a.load(RAX, RSP, 0);
         a.load(RCX, RSP, 8);
         a.load(RCX, RCX, 8 * MAP_KEYS);
-        a.op_mem(OM_CMP, RAX, RCX, 8);
+        a.opMem(OM_CMP, RAX, RCX, 8);
         a.jcc(CC_GE, done);
         a.test(RAX);
         a.jcc(CC_E, first);
-        write_text(", ");
+        writeText(", ");
         a.bind(first);
         // the key, then the value: item [rsp] of list k of the map
-        for (int k : {MAP_KEYS, MAP_VALS}) {
+        for (int k : {MAP_KEYS, MAP_VALS})
+        {
             Type el = k == MAP_KEYS ? t->key : t->elem;
-            int esz = item_size(el);
+            int esz = itemSize(el);
             bool quote = el->kind == K_STR;
-            if (k == MAP_VALS) write_text(": ");
-            if (quote) write_text("\"");
+            if (k == MAP_VALS) writeText(": ");
+            if (quote) writeText("\"");
             a.load(RAX, RSP, 0);
-            if (esz != 1) a.imul_imm(RAX, RAX, esz);
+            if (esz != 1) a.imulImm(RAX, RAX, esz);
             a.load(RCX, RSP, 8);
             a.load(RCX, RCX, 8 * k);
-            a.op_mem(OM_ADD, RAX, RCX, 0);
-            load_item(RAX, 0, el);
+            a.opMem(OM_ADD, RAX, RCX, 0);
+            loadItem(RAX, 0, el);
             write(el);
-            if (quote) write_text("\"");
+            if (quote) writeText("\"");
         }
-        a.mem_imm(IM_ADD, RSP, 0, 1);
+        a.memImm(IM_ADD, RSP, 0, 1);
         a.jmp(loop);
         a.bind(done);
-        write_text("}");
+        writeText("}");
         a.imm(IM_ADD, RSP, 16);
     }
 };
@@ -9757,15 +10983,17 @@ struct Gen {
 // ---------------------------------------------------------------
 
 // Where the import table pieces ended up (offsets in the data section).
-struct ImportInfo {
-    u32 dir = 0, dir_size = 0;
-    u32 iat = 0, iat_size = 0;
+struct ImportInfo
+{
+    u32 dir = 0, dirSize = 0;
+    u32 iat = 0, iatSize = 0;
     std::vector<u32> slot;  // IAT slot for each function
 };
 
 // Append the import table to the data section. rva is the address
 // the data section will be loaded at.
-static ImportInfo build_imports(Program& p, u32 rva) {
+static ImportInfo buildImports(Program& p, u32 rva)
+{
     Buf& d = p.data;
     ImportInfo r;
     int nd = (int)p.dlls.size();
@@ -9779,28 +11007,32 @@ static ImportInfo build_imports(Program& p, u32 rva) {
     // One 20-byte descriptor per DLL, then an empty one.
     d.align(8);
     r.dir = (u32)d.size();
-    r.dir_size = 20 * (nd + 1);
-    d.zeros(r.dir_size);
+    r.dirSize = 20 * (nd + 1);
+    d.zeros(r.dirSize);
 
     // Lookup tables (read by the loader) and address tables (filled
     // by the loader). Each is a zero-terminated list of 8-byte slots.
     std::vector<u32> ilt(nd), iat(nd);
-    for (int k = 0; k < nd; k++) {
+    for (int k = 0; k < nd; k++)
+    {
         ilt[k] = (u32)d.size();
         d.zeros(8 * (by[k].size() + 1));
     }
     r.iat = (u32)d.size();
-    for (int k = 0; k < nd; k++) {
+    for (int k = 0; k < nd; k++)
+    {
         iat[k] = (u32)d.size();
         for (size_t j = 0; j < by[k].size(); j++)
             r.slot[by[k][j]] = iat[k] + 8 * (u32)j;
         d.zeros(8 * (by[k].size() + 1));
     }
-    r.iat_size = (u32)d.size() - r.iat;
+    r.iatSize = (u32)d.size() - r.iat;
 
     // Hint/name entries: 2-byte hint, name, zero byte.
-    for (int k = 0; k < nd; k++) {
-        for (size_t j = 0; j < by[k].size(); j++) {
+    for (int k = 0; k < nd; k++)
+    {
+        for (size_t j = 0; j < by[k].size(); j++)
+        {
             d.align(2);
             u32 at = (u32)d.size();
             d.w(0);
@@ -9812,7 +11044,8 @@ static ImportInfo build_imports(Program& p, u32 rva) {
     }
 
     // DLL names and descriptors.
-    for (int k = 0; k < nd; k++) {
+    for (int k = 0; k < nd; k++)
+    {
         u32 name = (u32)d.size();
         d.str(p.dlls[k]);
         d.b(0);
@@ -9825,14 +11058,15 @@ static ImportInfo build_imports(Program& p, u32 rva) {
 }
 
 static void section(Buf& f, const char* name, u32 vsize, u32 rva,
-                    u32 raw_size, u32 raw_at, u32 flags) {
+                    u32 rawSize, u32 rawAt, u32 flags)
+{
     char n[8] = {};
     memcpy(n, name, strnlen(name, 8));
     for (char ch : n) f.b((u8)ch);
     f.dw(vsize);
     f.dw(rva);
-    f.dw(raw_size);
-    f.dw(raw_at);
+    f.dw(rawSize);
+    f.dw(rawAt);
     f.dw(0);  // relocations
     f.dw(0);  // line numbers
     f.w(0);
@@ -9843,7 +11077,8 @@ static void section(Buf& f, const char* name, u32 vsize, u32 rva,
 // Lay out the program and return the bytes of the .exe.
 // entry is the offset of the first instruction in the code.
 // gui: a windows-only program (no console window opens with it).
-static std::vector<u8> write_pe(Program& p, u32 entry, bool gui) {
+static std::vector<u8> writePe(Program& p, u32 entry, bool gui)
+{
     const u32 falign = 0x200;
     const u32 salign = 0x1000;
     const u64 base = 0x140000000;
@@ -9853,25 +11088,26 @@ static std::vector<u8> write_pe(Program& p, u32 entry, bool gui) {
     // import table. The loader makes the import table writable while
     // it fills it in. Global variables, if any, get a second section
     // that is zeros in memory and nothing in the file.
-    u32 hdr_size = align_up(0x40 + 4 + 20 + 240 + 40 * nsec, falign);
-    u32 text_rva = salign;
+    u32 hdrSize = alignUp(0x40 + 4 + 20 + 240 + 40 * nsec, falign);
+    u32 textRva = salign;
     p.code.align(16);
-    u32 code_size = (u32)p.code.size();
-    u32 data_rva = text_rva + code_size;
+    u32 codeSize = (u32)p.code.size();
+    u32 dataRva = textRva + codeSize;
 
-    ImportInfo ii = build_imports(p, data_rva);
-    u32 size = code_size + (u32)p.data.size();
-    u32 raw = align_up(size, falign);
-    u32 bss_rva = text_rva + align_up(size, salign);
-    u32 image_size = bss_rva + align_up(p.bss, salign);
+    ImportInfo ii = buildImports(p, dataRva);
+    u32 size = codeSize + (u32)p.data.size();
+    u32 raw = alignUp(size, falign);
+    u32 bssRva = textRva + alignUp(size, salign);
+    u32 imageSize = bssRva + alignUp(p.bss, salign);
 
     // Patch RIP-relative offsets. They count from the next instruction.
-    for (Fix& x : p.fixes) {
-        u32 target = data_rva;
+    for (Fix& x : p.fixes)
+    {
+        u32 target = dataRva;
         if (x.kind == Fix::Data) target += (u32)x.target;
-        else if (x.kind == Fix::Bss) target = bss_rva + (u32)x.target;
+        else if (x.kind == Fix::Bss) target = bssRva + (u32)x.target;
         else target += ii.slot[x.target];
-        u32 next = text_rva + (u32)x.at + 4 + x.tail;
+        u32 next = textRva + (u32)x.at + 4 + x.tail;
         p.code.set32(x.at, target - next);
     }
 
@@ -9898,9 +11134,9 @@ static std::vector<u8> write_pe(Program& p, u32 entry, bool gui) {
     f.b(0);
     f.dw(raw);  // size of code
     f.dw(0);    // size of initialized data
-    f.dw(align_up(p.bss, falign));  // size of uninitialized data
-    f.dw(text_rva + entry);
-    f.dw(text_rva);
+    f.dw(alignUp(p.bss, falign));  // size of uninitialized data
+    f.dw(textRva + entry);
+    f.dw(textRva);
     f.qw(base);
     f.dw(salign);
     f.dw(falign);
@@ -9908,8 +11144,8 @@ static std::vector<u8> write_pe(Program& p, u32 entry, bool gui) {
     f.w(0); f.w(0);  // image version
     f.w(6); f.w(0);  // subsystem version
     f.dw(0);
-    f.dw(image_size);
-    f.dw(hdr_size);
+    f.dw(imageSize);
+    f.dw(hdrSize);
     f.dw(0);         // checksum
     f.w(gui ? 2 : 3);  // windows or console subsystem
     f.w(0x8100);     // NX compatible, terminal server aware
@@ -9920,27 +11156,34 @@ static std::vector<u8> write_pe(Program& p, u32 entry, bool gui) {
     f.dw(0);
     f.dw(16);        // number of data directories
 
-    for (int i = 0; i < 16; i++) {
-        if (i == 1) {
-            f.dw(data_rva + ii.dir);
-            f.dw(ii.dir_size);
-        } else if (i == 12) {
-            f.dw(data_rva + ii.iat);
-            f.dw(ii.iat_size);
-        } else {
+    for (int i = 0; i < 16; i++)
+    {
+        if (i == 1)
+        {
+            f.dw(dataRva + ii.dir);
+            f.dw(ii.dirSize);
+        }
+        else if (i == 12)
+        {
+            f.dw(dataRva + ii.iat);
+            f.dw(ii.iatSize);
+        }
+        else
+        {
             f.dw(0);
             f.dw(0);
         }
     }
 
-    section(f, ".text", size, text_rva, raw, hdr_size,
+    section(f, ".text", size, textRva, raw, hdrSize,
             0x60000060);  // code, initialized data, execute, read
-    if (p.bss) {
-        section(f, ".bss", p.bss, bss_rva, 0, 0,
+    if (p.bss)
+    {
+        section(f, ".bss", p.bss, bssRva, 0, 0,
                 0xC0000080);  // uninitialized data, read, write
     }
 
-    f.zeros(hdr_size - f.size());
+    f.zeros(hdrSize - f.size());
     f.d.insert(f.d.end(), p.code.d.begin(), p.code.d.end());
     f.d.insert(f.d.end(), p.data.d.begin(), p.data.d.end());
     f.zeros(raw - size);
@@ -9951,7 +11194,8 @@ static std::vector<u8> write_pe(Program& p, u32 entry, bool gui) {
 // Driver
 // ---------------------------------------------------------------
 
-static bool read_file(const std::string& path, std::string& out) {
+static bool readFile(const std::string& path, std::string& out)
+{
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     char buf[4096];
@@ -9972,7 +11216,7 @@ static bool read_file(const std::string& path, std::string& out) {
 // trades build time for speed. It covers the core of the language so
 // far, and says clearly when a program uses something it cannot do yet.
 
-static const char* speed_rt = R"RT(
+static const char* speedRt = R"RT(
 typedef long long i64;
 typedef unsigned long long u64;
 typedef struct { char* data; i64 len; i64 cap; } List;
@@ -10277,14 +11521,15 @@ void smd_start(void) {
 
 // What the run time takes from kernel32 (more come from 'extern'
 // declarations, and make the list for each build).
-static const char* speed_kernel32[] = {
+static const char* speedKernel32[] = {
     "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapAlloc", "HeapReAlloc",
     "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileA", "ReadFile",
     "CloseHandle", "GetFileAttributesA", "DeleteFileA", "QueryPerformanceCounter",
     "QueryPerformanceFrequency", "Sleep", "GetCommandLineA", "CreateThread", "SetFilePointer",
 };
 
-struct LLGen {
+struct LLGen
+{
     Module& m;
     std::string out;       // types, globals and functions of the .ll file
     std::string body;      // the current function's instructions
@@ -10292,90 +11537,105 @@ struct LLGen {
     int tmp = 0, lab = 0, nstr = 0;
     bool term = false;     // the current block has ended
     std::map<Var*, std::string> slots;
-    std::set<Var*> packed_refs;
+    std::set<Var*> packedRefs;
     std::map<std::string, std::string> strs;
     std::map<Var*, std::string> globals;
     std::map<std::string, std::set<std::string>> imports;  // DLL -> functions used
     std::set<std::string> declared;                         // extern functions declared
-    std::set<Fn*> value_fns;       // plain functions used as values: they get a wrapper
+    std::set<Fn*> valueFns;       // plain functions used as values: they get a wrapper
     std::map<Type, std::string> writers;  // printers of structs, lists, ...
-    std::vector<Type> writer_todo;
-    std::map<Type, std::string> enum_tables;
+    std::vector<Type> writerTodo;
+    std::map<Type, std::string> enumTables;
     Fn* cur = nullptr;
-    Fn init_dummy;
+    Fn initDummy;
     struct Loop { std::string cont, brk, label; size_t depth; };
     std::vector<Loop> loops;
     std::vector<std::vector<Stmt*>> defers;
     bool console = false;  // colours or the cursor were changed
 
-    explicit LLGen(Module& mod) : m(mod) {
-        for (const char* f : speed_kernel32) imports["KERNEL32.dll"].insert(f);
+    explicit LLGen(Module& mod) : m(mod)
+    {
+        for (const char* f : speedKernel32) imports["KERNEL32.dll"].insert(f);
         imports["USER32.dll"].insert("GetAsyncKeyState");
     }
 
-    [[noreturn]] void no(Pos p, const std::string& what) {
+    [[noreturn]] void no(Pos p, const std::string& what)
+    {
         fail(p, "the speed build cannot do " + what + " yet; build without --speed");
     }
 
     // ---- small pieces of IR ----
 
-    static std::string ty(Type t) {
-        if (is_float(t)) return "double";
+    static std::string ty(Type t)
+    {
+        if (isFloat(t)) return "double";
         if (t->kind == K_STR) return "{ptr, i64}";
-        if (t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FN || is_block(t)) return "ptr";
+        if (t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FN || isBlock(t)) return "ptr";
         if (t == TY_VOID) return "void";
         return "i64";
     }
     std::string fresh() { return "%t" + std::to_string(++tmp); }
     std::string label() { return "L" + std::to_string(++lab); }
-    void ins(const std::string& s) {
-        if (term) {
+    void ins(const std::string& s)
+    {
+        if (term)
+        {
             body += label() + ":\n";
             term = false;
         }
         body += "  " + s + "\n";
     }
-    std::string val(const std::string& rhs) {
+    std::string val(const std::string& rhs)
+    {
         std::string r = fresh();
         ins(r + " = " + rhs);
         return r;
     }
-    void br(const std::string& l) {
+    void br(const std::string& l)
+    {
         ins("br label %" + l);
         term = true;
     }
-    void cbr(const std::string& c, const std::string& a, const std::string& b) {
+    void cbr(const std::string& c, const std::string& a, const std::string& b)
+    {
         ins("br i1 " + c + ", label %" + a + ", label %" + b);
         term = true;
     }
-    void bind(const std::string& l) {
+    void bind(const std::string& l)
+    {
         if (!term) br(l);
         body += l + ":\n";
         term = false;
     }
-    std::string slot(const std::string& type) {
+    std::string slot(const std::string& type)
+    {
         std::string r = "%s" + std::to_string(++tmp);
         allocas += "  " + r + " = alloca " + type + ", align 8\n";
         return r;
     }
-    std::string block_slot(Type t) { return slot("[" + std::to_string(std::max(1, t->slots)) + " x i64]"); }
-    std::string gep(const std::string& p, int off) {
+    std::string blockSlot(Type t) { return slot("[" + std::to_string(std::max(1, t->slots)) + " x i64]"); }
+    std::string gep(const std::string& p, int off)
+    {
         if (!off) return p;
         return val("getelementptr i8, ptr " + p + ", i64 " + std::to_string(off));
     }
-    std::string gepv(const std::string& p, const std::string& off) {
+    std::string gepv(const std::string& p, const std::string& off)
+    {
         return val("getelementptr i8, ptr " + p + ", i64 " + off);
     }
-    static std::string fbits(int64_t bits) {
+    static std::string fbits(int64_t bits)
+    {
         char b[32];
         snprintf(b, sizeof b, "0x%016llX", (unsigned long long)bits);
         return b;
     }
     // md: ", !tbaa !102" for a list's header, ", !tbaa !104" for a list's items,
     // so LLVM knows that writing an item never changes the list's length.
-    std::string load(Type t, const std::string& a, bool pk = false, const std::string& md = "") {
-        if (is_block(t)) return a;
-        if (pk && packed(t)) {
+    std::string load(Type t, const std::string& a, bool pk = false, const std::string& md = "")
+    {
+        if (isBlock(t)) return a;
+        if (pk && packed(t))
+        {
             std::string b = val("load i8, ptr " + a + md);
             return val(std::string(t->kind == K_INT && !t->unsig ? "sext" : "zext") + " i8 " + b + " to i64");
         }
@@ -10384,28 +11644,37 @@ struct LLGen {
     std::string hload(Type t, const std::string& a) { return load(t, a, false, HEAD); }
     static constexpr const char* HEAD = ", !tbaa !102";
     static constexpr const char* ITEM = ", !tbaa !104";
-    void copy(const std::string& d, const std::string& s, Type t) {
+    void copy(const std::string& d, const std::string& s, Type t)
+    {
         ins("call void @llvm.memcpy.p0.p0.i64(ptr " + d + ", ptr " + s + ", i64 " +
             std::to_string(8 * t->slots) + ", i1 false)");
     }
-    void store(Type t, const std::string& a, const std::string& v, bool pk = false, const std::string& md = "") {
-        if (is_block(t)) {
+    void store(Type t, const std::string& a, const std::string& v, bool pk = false, const std::string& md = "")
+    {
+        if (isBlock(t))
+        {
             copy(a, v, t);
-        } else if (pk && packed(t)) {
+        }
+        else if (pk && packed(t))
+        {
             std::string b = val("trunc i64 " + v + " to i8");
             ins("store i8 " + b + ", ptr " + a + md);
-        } else {
+        }
+        else
+        {
             ins("store " + ty(t) + " " + v + ", ptr " + a + md);
         }
     }
-    std::string cut(Type t, const std::string& v) {
-        if (!is_small(t)) return v;
+    std::string cut(Type t, const std::string& v)
+    {
+        if (!isSmall(t)) return v;
         std::string n = "i" + std::to_string(t->bits);
         std::string c = val("trunc i64 " + v + " to " + n);
         return val(std::string(t->unsig ? "zext " : "sext ") + n + " " + c + " to i64");
     }
-    std::string zero(Type t) {
-        if (is_float(t)) return "0.0";
+    std::string zero(Type t)
+    {
+        if (isFloat(t)) return "0.0";
         if (t->kind == K_STR) return "zeroinitializer";
         if (ty(t) == "ptr") return "null";
         return "0";
@@ -10413,8 +11682,10 @@ struct LLGen {
     static std::string itos(int64_t n) { return std::to_string(n); }
 
     // C types, for extern functions and extern struct fields.
-    static std::string cty(int ck) {
-        switch (ck) {
+    static std::string cty(int ck)
+    {
+        switch (ck)
+        {
         case CK_U8: case CK_I8: case CK_BOOL: return "i8";
         case CK_U16: case CK_I16: return "i16";
         case CK_U32: case CK_I32: return "i32";
@@ -10425,8 +11696,10 @@ struct LLGen {
         }
     }
     // A C value made a Smolder one, and back.
-    std::string from_c(int ck, const std::string& v) {
-        switch (ck) {
+    std::string fromC(int ck, const std::string& v)
+    {
+        switch (ck)
+        {
         case CK_U8: case CK_BOOL: return val("zext i8 " + v + " to i64");
         case CK_I8: return val("sext i8 " + v + " to i64");
         case CK_U16: return val("zext i16 " + v + " to i64");
@@ -10437,8 +11710,10 @@ struct LLGen {
         default: return v;
         }
     }
-    std::string to_c(int ck, const std::string& v) {
-        switch (ck) {
+    std::string toC(int ck, const std::string& v)
+    {
+        switch (ck)
+        {
         case CK_U8: case CK_I8: case CK_BOOL: return val("trunc i64 " + v + " to i8");
         case CK_U16: case CK_I16: return val("trunc i64 " + v + " to i16");
         case CK_U32: case CK_I32: return val("trunc i64 " + v + " to i32");
@@ -10446,20 +11721,25 @@ struct LLGen {
         default: return v;
         }
     }
-    std::string load_c(int ck, const std::string& a) { return from_c(ck, val("load " + cty(ck) + ", ptr " + a)); }
-    void store_c(int ck, const std::string& a, const std::string& v) { ins("store " + cty(ck) + " " + to_c(ck, v) + ", ptr " + a); }
+    std::string loadC(int ck, const std::string& a) { return fromC(ck, val("load " + cty(ck) + ", ptr " + a)); }
+    void storeC(int ck, const std::string& a, const std::string& v) { ins("store " + cty(ck) + " " + toC(ck, v) + ", ptr " + a); }
 
     // ---- strings ----
 
-    std::string str_ptr(const std::string& s) {
+    std::string strPtr(const std::string& s)
+    {
         auto it = strs.find(s);
         if (it != strs.end()) return it->second;
         std::string name = "@.s" + std::to_string(++nstr);
         std::string esc;
-        for (unsigned char ch : s) {
-            if (ch >= 32 && ch < 127 && ch != '"' && ch != '\\') {
+        for (unsigned char ch : s)
+        {
+            if (ch >= 32 && ch < 127 && ch != '"' && ch != '\\')
+            {
                 esc += (char)ch;
-            } else {
+            }
+            else
+            {
                 char b[4];
                 snprintf(b, sizeof b, "\\%02X", ch);
                 esc += b;
@@ -10469,55 +11749,63 @@ struct LLGen {
         strs[s] = name;
         return name;
     }
-    std::string make_str(const std::string& p, const std::string& n) {
+    std::string makeStr(const std::string& p, const std::string& n)
+    {
         std::string a = val("insertvalue {ptr, i64} undef, ptr " + p + ", 0");
         return val("insertvalue {ptr, i64} " + a + ", i64 " + n + ", 1");
     }
-    std::string str_val(const std::string& s) { return make_str(str_ptr(s), itos((int64_t)s.size())); }
+    std::string strVal(const std::string& s) { return makeStr(strPtr(s), itos((int64_t)s.size())); }
     std::string sptr(const std::string& v) { return val("extractvalue {ptr, i64} " + v + ", 0"); }
     std::string slen(const std::string& v) { return val("extractvalue {ptr, i64} " + v + ", 1"); }
-    std::string where(Pos p) {
+    std::string where(Pos p)
+    {
         std::string t = "error: ";
-        if (p.line > 0) t = file_name(p.file) + ":" + itos(p.line) + ":" + itos(p.col) + ": " + t;
-        return "ptr " + str_ptr(t) + ", i64 " + itos((int64_t)t.size());
+        if (p.line > 0) t = fileName(p.file) + ":" + itos(p.line) + ":" + itos(p.col) + ": " + t;
+        return "ptr " + strPtr(t) + ", i64 " + itos((int64_t)t.size());
     }
-    void panic(int kind, const std::string& a, const std::string& b, Pos p) {
+    void panic(int kind, const std::string& a, const std::string& b, Pos p)
+    {
         ins("call void @smd_panic(i64 " + itos(kind) + ", i64 " + a + ", i64 " + b + ", " + where(p) + ")");
         ins("unreachable");
         term = true;
     }
 
     // A text buffer on the stack ({data, length, capacity}).
-    std::string new_buf() {
+    std::string newBuf()
+    {
         std::string b = slot("[3 x i64]");
         ins("store [3 x i64] zeroinitializer, ptr " + b);
         return b;
     }
-    std::string buf_str(const std::string& b) {
-        return make_str(load(ptr_ty(), b), load(TY_INT, gep(b, 8)));
+    std::string bufStr(const std::string& b)
+    {
+        return makeStr(load(ptrTy(), b), load(TY_INT, gep(b, 8)));
     }
-    void b_text(const std::string& b, const std::string& s) {
+    void bText(const std::string& b, const std::string& s)
+    {
         if (s.empty()) return;
-        ins("call void @smd_b_str(ptr " + b + ", ptr " + str_ptr(s) + ", i64 " + itos((int64_t)s.size()) + ")");
+        ins("call void @smd_b_str(ptr " + b + ", ptr " + strPtr(s) + ", i64 " + itos((int64_t)s.size()) + ")");
     }
 
     // ---- functions ----
 
     static std::string fname(Fn* f) { return "@\"smd." + f->name + "\""; }
-    static Type ptr_ty() { static TypeInfo p(K_PTR, "ptr", 1); return &p; }
+    static Type ptrTy() { static TypeInfo p(K_PTR, "ptr", 1); return &p; }
 
     // The parameters of f as IR: [ptr %env,] [ptr %ret,] %p0, ...
-    static std::string params_of(Fn* f, bool env) {
+    static std::string paramsOf(Fn* f, bool env)
+    {
         std::string s;
         if (env) s = "ptr %env";
-        if (is_block(f->ret)) s += std::string(s.empty() ? "" : ", ") + "ptr %ret";
+        if (isBlock(f->ret)) s += std::string(s.empty() ? "" : ", ") + "ptr %ret";
         for (size_t k = 0; k < f->params.size(); k++)
             s += std::string(s.empty() ? "" : ", ") + ty(f->params[k]->type) + " %p" + itos((int64_t)k);
         return s;
     }
-    static std::string ret_of(Fn* f) { return f->ret == TY_VOID || is_block(f->ret) ? "void" : ty(f->ret); }
+    static std::string retOf(Fn* f) { return f->ret == TY_VOID || isBlock(f->ret) ? "void" : ty(f->ret); }
 
-    std::string run(Fn* init, Fn* main_fn) {
+    std::string run(Fn* init, Fn* mainFn)
+    {
         std::string head = "target triple = \"x86_64-pc-windows-msvc\"\n\n";
         head += "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
                 "declare double @llvm.sqrt.f64(double)\ndeclare double @llvm.floor.f64(double)\n"
@@ -10539,19 +11827,21 @@ struct LLGen {
                 "declare void @smd_exit(i64)\ndeclare i64 @smd_spawn(ptr)\n"
                 "declare i64 @smd_key(i64)\ndeclare i64 @smd_key_pressed(i64)\n\n";
 
-        for (Stmt* s : m.globals) {
+        for (Stmt* s : m.globals)
+        {
             Var* v = s->var;
             std::string g = "@\"g." + v->name + "." + itos(v->order) + "\"";
             globals[v] = g;
-            if (is_block(v->type)) out += g + " = global [" + itos(std::max(1, v->type->slots)) + " x i64] zeroinitializer\n";
+            if (isBlock(v->type)) out += g + " = global [" + itos(std::max(1, v->type->slots)) + " x i64] zeroinitializer\n";
             else out += g + " = global " + ty(v->type) + " " + zero(v->type) + "\n";
         }
 
         std::vector<Fn*> reach;
         std::set<Fn*> seen;
-        std::vector<Fn*> todo = {main_fn};
+        std::vector<Fn*> todo = {mainFn};
         for (Fn* f : init->calls) todo.push_back(f);
-        while (!todo.empty()) {
+        while (!todo.empty())
+        {
             Fn* f = todo.back();
             todo.pop_back();
             if (!f || seen.count(f)) continue;
@@ -10563,16 +11853,17 @@ struct LLGen {
             if (!f->ext) fn(f);
 
         // smd_main: set up the globals, then run main.
-        init_dummy.ret = TY_VOID;
-        begin(&init_dummy);
+        initDummy.ret = TY_VOID;
+        begin(&initDummy);
         for (Stmt* s : m.globals) stmt(s);
         std::string code = "0";
-        if (main_fn->ret == TY_INT) code = val("call i64 " + fname(main_fn) + "()");
-        else ins("call void " + fname(main_fn) + "()");
-        if (console) {
+        if (mainFn->ret == TY_INT) code = val("call i64 " + fname(mainFn) + "()");
+        else ins("call void " + fname(mainFn) + "()");
+        if (console)
+        {
             // As the lite build does: normal colours and the cursor back.
-            std::string b = new_buf();
-            b_text(b, "\x1b[0m\x1b[?25h");
+            std::string b = newBuf();
+            bText(b, "\x1b[0m\x1b[?25h");
             ins("call void @smd_b_line(ptr " + b + ", i64 0)");
         }
         ins("ret i64 " + code);
@@ -10580,28 +11871,33 @@ struct LLGen {
         out += "define i64 @smd_main() {\nentry:\n" + allocas + body + "}\n\n";
 
         // Wrappers that let plain functions be called as values.
-        for (Fn* f : value_fns) {
-            begin(&init_dummy);
+        for (Fn* f : valueFns)
+        {
+            begin(&initDummy);
             std::string args;
-            if (is_block(f->ret)) args = "ptr %ret";
+            if (isBlock(f->ret)) args = "ptr %ret";
             for (size_t k = 0; k < f->params.size(); k++)
                 args += std::string(args.empty() ? "" : ", ") + ty(f->params[k]->type) + " %p" + itos((int64_t)k);
-            std::string rt = ret_of(f);
-            if (rt == "void") {
+            std::string rt = retOf(f);
+            if (rt == "void")
+            {
                 ins("call void " + fname(f) + "(" + args + ")");
                 ins("ret void");
-            } else {
+            }
+            else
+            {
                 ins("ret " + rt + " " + val("call " + rt + " " + fname(f) + "(" + args + ")"));
             }
-            out += "define internal " + rt + " @\"smd.v." + f->name + "\"(" + params_of(f, true) + ") {\nentry:\n" +
+            out += "define internal " + rt + " @\"smd.v." + f->name + "\"(" + paramsOf(f, true) + ") {\nentry:\n" +
                    allocas + body + "}\n";
             out += "@\"r." + f->name + "\" = internal global ptr @\"smd.v." + f->name + "\"\n\n";
         }
 
         // The printers that were asked for (they may ask for more).
-        while (!writer_todo.empty()) {
-            Type t = writer_todo.back();
-            writer_todo.pop_back();
+        while (!writerTodo.empty())
+        {
+            Type t = writerTodo.back();
+            writerTodo.pop_back();
             writer(t);
         }
         out += "!100 = !{!\"smolder\"}\n!101 = !{!\"list header\", !100, i64 0}\n!102 = !{!101, !101, i64 0}\n"
@@ -10609,7 +11905,8 @@ struct LLGen {
         return head + out;
     }
 
-    void begin(Fn* f) {
+    void begin(Fn* f)
+    {
         cur = f;
         body.clear();
         allocas.clear();
@@ -10618,17 +11915,22 @@ struct LLGen {
         defers.clear();
     }
 
-    void fn(Fn* f) {
+    void fn(Fn* f)
+    {
         begin(f);
         bool env = f->lambda;
-        for (size_t k = 0; k < f->params.size(); k++) {
+        for (size_t k = 0; k < f->params.size(); k++)
+        {
             Var* p = f->params[k];
             std::string in = "%p" + itos((int64_t)k);
-            if (is_block(p->type)) {
-                std::string s = block_slot(p->type);
+            if (isBlock(p->type))
+            {
+                std::string s = blockSlot(p->type);
                 copy(s, in, p->type);  // the function gets its own copy
                 slots[p] = s;
-            } else {
+            }
+            else
+            {
                 std::string s = slot(ty(p->type));
                 ins("store " + ty(p->type) + " " + in + ", ptr " + s);
                 slots[p] = s;
@@ -10636,26 +11938,29 @@ struct LLGen {
         }
         // A fn written inline: copy the variables it uses out of its record.
         int off = 8;
-        for (auto& c : f->captures) {
+        for (auto& c : f->captures)
+        {
             Var* in = c.second;
             Type t = in->type;
-            std::string s = is_block(t) ? block_slot(t) : slot(ty(t));
+            std::string s = isBlock(t) ? blockSlot(t) : slot(ty(t));
             store(t, s, load(t, gep("%env", off)));
             slots[in] = s;
             off += 8 * t->slots;
         }
         block(f->body);
-        if (!term) {
-            if (ret_of(f) == "void") ins("ret void");
+        if (!term)
+        {
+            if (retOf(f) == "void") ins("ret void");
             else ins("ret " + ty(f->ret) + " " + zero(f->ret));
             term = true;
         }
-        std::string head = "define internal " + ret_of(f) + " ", tail = "(" + params_of(f, env) + ") {\nentry:\n";
+        std::string head = "define internal " + retOf(f) + " ", tail = "(" + paramsOf(f, env) + ") {\nentry:\n";
         // A small function that calls itself: a second copy, with each
         // copy calling the other. LLVM then puts one inside the other, as
         // gcc does, which halves the calls and lets it share repeated ones.
         std::string me = fname(f) + "(", twin = fname(f).substr(0, fname(f).size() - 1) + ".r\"(";
-        if (!env && body.size() < 4000 && body.find(me) != std::string::npos) {
+        if (!env && body.size() < 4000 && body.find(me) != std::string::npos)
+        {
             std::string b2 = body;
             for (size_t at = 0; (at = b2.find(me, at)) != std::string::npos; at += twin.size()) b2.replace(at, me.size(), twin);
             out += head + twin.substr(0, twin.size() - 1) + tail + allocas + body + "}\n\n";
@@ -10664,21 +11969,27 @@ struct LLGen {
         out += head + fname(f) + tail + allocas + body + "}\n\n";
     }
 
-    void run_defers(size_t depth) {
-        for (size_t k = defers.size(); k > depth; k--) {
+    void runDefers(size_t depth)
+    {
+        for (size_t k = defers.size(); k > depth; k--)
+        {
             std::vector<Stmt*> list = defers[k - 1];
             for (auto it = list.rbegin(); it != list.rend(); ++it) block((*it)->body);
         }
     }
 
-    void ret_value(Expr* e) {
-        if (is_block(cur->ret)) {
+    void retValue(Expr* e)
+    {
+        if (isBlock(cur->ret))
+        {
             copy("%ret", expr(e), cur->ret);
-            run_defers(0);
+            runDefers(0);
             ins("ret void");
-        } else {
+        }
+        else
+        {
             std::string v = expr(e);
-            run_defers(0);
+            runDefers(0);
             ins("ret " + ty(cur->ret) + " " + v);
         }
         term = true;
@@ -10687,72 +11998,91 @@ struct LLGen {
 
     // ---- statements ----
 
-    void block(const std::vector<Stmt*>& list) {
+    void block(const std::vector<Stmt*>& list)
+    {
         defers.push_back({});
         for (Stmt* s : list) stmt(s);
-        if (!term) {
+        if (!term)
+        {
             std::vector<Stmt*> mine = defers.back();
             for (auto it = mine.rbegin(); it != mine.rend(); ++it) block((*it)->body);
         }
         defers.pop_back();
     }
 
-    std::string var_addr(Var* v) {
+    std::string varAddr(Var* v)
+    {
         if (v->global) return globals.at(v);
         auto it = slots.find(v);
         if (it == slots.end()) no(v->pos, "this variable");
-        if (v->ref) return load(ptr_ty(), it->second);
+        if (v->ref) return load(ptrTy(), it->second);
         return it->second;
     }
 
-    void init_value(Type t, const std::string& a) {
-        if (t->kind == K_STRUCT) {
-            if (t->st->c_layout) {
+    void initValue(Type t, const std::string& a)
+    {
+        if (t->kind == K_STRUCT)
+        {
+            if (t->st->cLayout)
+            {
                 for (int k = 0; k < t->slots; k++) ins("store i64 0, ptr " + gep(a, 8 * k));
-                for (Field* f : t->st->fields) {
-                    if (!f->ck) init_value(f->type, gep(a, f->off));
-                    else if (f->has_def) store_c(f->ck, gep(a, f->off), is_float(f->type) ? fbits(f->num) : itos(f->num));
+                for (Field* f : t->st->fields)
+                {
+                    if (!f->ck) initValue(f->type, gep(a, f->off));
+                    else if (f->hasDef) storeC(f->ck, gep(a, f->off), isFloat(f->type) ? fbits(f->num) : itos(f->num));
                 }
                 return;
             }
-            for (Field* f : t->st->fields) init_field(f, gep(a, f->off));
-        } else if (t->kind == K_ARRAY) {
-            for (int64_t k = 0; k < t->count; k++) init_value(t->elem, gep(a, (int)(k * 8 * t->elem->slots)));
-        } else if (t->kind == K_LIST) {
+            for (Field* f : t->st->fields) initField(f, gep(a, f->off));
+        }
+        else if (t->kind == K_ARRAY)
+        {
+            for (int64_t k = 0; k < t->count; k++) initValue(t->elem, gep(a, (int)(k * 8 * t->elem->slots)));
+        }
+        else if (t->kind == K_LIST)
+        {
             store(t, a, val("call ptr @smd_list_new()"));
-        } else {
+        }
+        else
+        {
             store(t, a, zero(t));
         }
     }
 
-    void init_field(Field* f, const std::string& a) {
+    void initField(Field* f, const std::string& a)
+    {
         Type t = f->type;
-        if (f->has_def && t->kind == K_STR) store(t, a, str_val(f->text));
-        else if (f->has_def && is_float(t)) store(t, a, fbits(f->num));
-        else if (f->has_def && !is_block(t) && t->kind != K_LIST) store(t, a, ty(t) == "ptr" ? "null" : itos(f->num));
-        else init_value(t, a);
+        if (f->hasDef && t->kind == K_STR) store(t, a, strVal(f->text));
+        else if (f->hasDef && isFloat(t)) store(t, a, fbits(f->num));
+        else if (f->hasDef && !isBlock(t) && t->kind != K_LIST) store(t, a, ty(t) == "ptr" ? "null" : itos(f->num));
+        else initValue(t, a);
     }
 
-    void stmt(Stmt* s) {
-        switch (s->kind) {
+    void stmt(Stmt* s)
+    {
+        switch (s->kind)
+        {
         case S_EXPR:
-            if (s->tail && cur->ret != TY_VOID) ret_value(s->e);
+            if (s->tail && cur->ret != TY_VOID) retValue(s->e);
             else expr(s->e);
             break;
-        case S_VAR: {
+        case S_VAR:
+        {
             Var* v = s->var;
             std::string a;
             if (v->global) a = globals.at(v);
-            else a = slots[v] = is_block(v->type) ? block_slot(v->type) : slot(ty(v->type));
+            else a = slots[v] = isBlock(v->type) ? blockSlot(v->type) : slot(ty(v->type));
             if (s->e) store(v->type, a, expr(s->e));
-            else init_value(v->type, a);
+            else initValue(v->type, a);
             break;
         }
-        case S_ASSIGN: {
+        case S_ASSIGN:
+        {
             std::string v = expr(s->e);
             Expr* t = s->e2;
-            if (t->kind == E_FIELD && t->field && t->field->ck) {
-                store_c(t->field->ck, place(t, nullptr), v);
+            if (t->kind == E_FIELD && t->field && t->field->ck)
+            {
+                storeC(t->field->ck, place(t, nullptr), v);
                 break;
             }
             bool pk = false;
@@ -10761,7 +12091,8 @@ struct LLGen {
             store(t->type, a, v, pk, item ? ITEM : "");
             break;
         }
-        case S_IF: {
+        case S_IF:
+        {
             std::string yes = label(), other = label(), end = label();
             cbr(cond(s->e), yes, other);
             bind(yes);
@@ -10772,7 +12103,8 @@ struct LLGen {
             bind(end);
             break;
         }
-        case S_WHILE: {
+        case S_WHILE:
+        {
             std::string test = label(), top = label(), end = label();
             bind(test);
             cbr(cond(s->e), top, end);
@@ -10785,27 +12117,31 @@ struct LLGen {
             break;
         }
         case S_FOR:
-            if (s->each) for_each(s);
-            else for_range(s);
+            if (s->each) forEach(s);
+            else forRange(s);
             break;
         case S_MATCH:
             match(s);
             break;
         case S_RETURN:
-            if (s->e) {
-                ret_value(s->e);
-            } else {
-                run_defers(0);
-                ins(ret_of(cur) == "void" ? "ret void" : "ret " + ty(cur->ret) + " " + zero(cur->ret));
+            if (s->e)
+            {
+                retValue(s->e);
+            }
+            else
+            {
+                runDefers(0);
+                ins(retOf(cur) == "void" ? "ret void" : "ret " + ty(cur->ret) + " " + zero(cur->ret));
                 term = true;
             }
             break;
         case S_BREAK:
-        case S_CONTINUE: {
+        case S_CONTINUE:
+        {
             Loop l = loops.back();
             for (Loop& x : loops)
                 if (!s->label.empty() && x.label == s->label) l = x;
-            run_defers(l.depth);
+            runDefers(l.depth);
             br(s->kind == S_BREAK ? l.brk : l.cont);
             break;
         }
@@ -10818,35 +12154,38 @@ struct LLGen {
     // for i in a..b { list.add(x) } with x a number or a plain variable:
     // the list is made big enough once, so the loop only writes items
     // (and LLVM can turn it into a fill of the whole block).
-    Expr* fill_add(Stmt* s) {
+    Expr* fillAdd(Stmt* s)
+    {
         if (s->body.size() != 1 || s->body[0]->kind != S_EXPR) return nullptr;
         Expr* c = s->body[0]->e;
-        if (c->kind != E_CALL || c->list_op != LOP_ADD || c->args.size() != 1) return nullptr;
+        if (c->kind != E_CALL || c->listOp != LOP_ADD || c->args.size() != 1) return nullptr;
         Expr* l = c->self;
         if (!l || l->kind != E_NAME || !l->var || l->var->ref || l->type->kind != K_LIST) return nullptr;
-        if (is_block(l->type->elem)) return nullptr;
+        if (isBlock(l->type->elem)) return nullptr;
         Expr* x = c->args[0];
         bool simple = x->kind == E_INT || x->kind == E_BOOL || x->kind == E_FLOAT ||
                       (x->kind == E_NAME && x->var && x->var != l->var && x->type->kind != K_LIST);
         return simple ? c : nullptr;
     }
 
-    void for_range(Stmt* s) {
+    void forRange(Stmt* s)
+    {
         Var* v = s->var;
         std::string i = slots[v] = slot("i64");
         ins("store i64 " + expr(s->e) + ", ptr " + i);
         std::string hi = expr(s->e2);
         if (s->incl) hi = val("add i64 " + hi + ", 1");
-        if (Expr* c = fill_add(s)) {
+        if (Expr* c = fillAdd(s))
+        {
             Type el = c->self->type->elem;
-            int esz = item_size(el);
+            int esz = itemSize(el);
             std::string lo = load(TY_INT, i);
             std::string d = val("sub i64 " + hi + ", " + lo);
             std::string n = val("select i1 " + val("icmp sgt i64 " + d + ", 0") + ", i64 " + d + ", i64 0");
             std::string l = expr(c->self);
             ins("call void @smd_list_reserve(ptr " + l + ", i64 " + n + ", i64 " + itos(esz) + ")");
             std::string len = hload(TY_INT, gep(l, 8));
-            std::string base = gepv(hload(ptr_ty(), l), val("mul i64 " + len + ", " + itos(esz)));
+            std::string base = gepv(hload(ptrTy(), l), val("mul i64 " + len + ", " + itos(esz)));
             std::string k = slot("i64");
             ins("store i64 0, ptr " + k);
             std::string test = label(), top = label(), end = label();
@@ -10879,23 +12218,24 @@ struct LLGen {
         bind(end);
     }
 
-    void for_each(Stmt* s) {
+    void forEach(Stmt* s)
+    {
         Type ct = s->e->type;
         bool list = ct->kind == K_LIST;
         Type el = ct->elem;
-        int esz = list ? item_size(el) : 8 * el->slots;
+        int esz = list ? itemSize(el) : 8 * el->slots;
         std::string coll = list ? expr(s->e) : place(s->e, nullptr);
         std::string idx = s->var2 ? (slots[s->var2] = slot("i64")) : slot("i64");
         ins("store i64 0, ptr " + idx);
         std::string at = slots[s->var] = slot("ptr");
-        if (list && packed(el)) packed_refs.insert(s->var);
+        if (list && packed(el)) packedRefs.insert(s->var);
         std::string test = label(), top = label(), next = label(), end = label();
         bind(test);
         std::string i = load(TY_INT, idx);
         std::string n = list ? hload(TY_INT, gep(coll, 8)) : itos(ct->count);
         cbr(val("icmp slt i64 " + i + ", " + n), top, end);
         bind(top);
-        std::string data = list ? hload(ptr_ty(), coll) : coll;
+        std::string data = list ? hload(ptrTy(), coll) : coll;
         ins("store ptr " + gepv(data, val("mul i64 " + i + ", " + itos(esz))) + ", ptr " + at);
         loops.push_back({next, end, s->label, defers.size()});
         block(s->body);
@@ -10907,33 +12247,43 @@ struct LLGen {
         bind(end);
     }
 
-    void match(Stmt* s) {
+    void match(Stmt* s)
+    {
         Type t = s->e->type;
         std::string x = expr(s->e);
         std::string end = label();
-        for (Arm& arm : s->arms) {
-            std::string body_l = label(), next = label();
-            if (arm.other) {
-                br(body_l);
-            } else {
+        for (Arm& arm : s->arms)
+        {
+            std::string bodyL = label(), next = label();
+            if (arm.other)
+            {
+                br(bodyL);
+            }
+            else
+            {
                 std::string any = "false";
-                if (t == TY_STR) {
-                    for (const std::string& txt : arm.texts) {
-                        std::string o = str_val(txt);
+                if (t == TY_STR)
+                {
+                    for (const std::string& txt : arm.texts)
+                    {
+                        std::string o = strVal(txt);
                         std::string eq = val("call i64 @smd_str_eq(ptr " + sptr(x) + ", i64 " + slen(x) + ", ptr " +
                                              sptr(o) + ", i64 " + slen(o) + ")");
                         std::string c = val("icmp ne i64 " + eq + ", 0");
                         any = any == "false" ? c : val("or i1 " + any + ", " + c);
                     }
-                } else {
-                    for (int64_t v : arm.vals) {
+                }
+                else
+                {
+                    for (int64_t v : arm.vals)
+                    {
                         std::string c = val("icmp eq i64 " + x + ", " + itos(v));
                         any = any == "false" ? c : val("or i1 " + any + ", " + c);
                     }
                 }
-                cbr(any, body_l, next);
+                cbr(any, bodyL, next);
             }
-            bind(body_l);
+            bind(bodyL);
             block(arm.body);
             br(end);
             bind(next);
@@ -10943,18 +12293,22 @@ struct LLGen {
 
     // ---- places ----
 
-    std::string place(Expr* e, bool* pk) {
+    std::string place(Expr* e, bool* pk)
+    {
         if (pk) *pk = false;
-        switch (e->kind) {
+        switch (e->kind)
+        {
         case E_NAME:
             if (!e->var) no(e->pos, "this name as a place");
-            if (pk) *pk = e->var->ref && packed_refs.count(e->var) && packed(e->type);
-            return var_addr(e->var);
-        case E_FIELD: {
+            if (pk) *pk = e->var->ref && packedRefs.count(e->var) && packed(e->type);
+            return varAddr(e->var);
+        case E_FIELD:
+        {
             if (e->lhs->type->kind != K_PTR) return gep(place(e->lhs, nullptr), e->field->off);
             std::string base = expr(e->lhs);
             bool sure = e->lhs->kind == E_NAME && e->lhs->var && e->lhs->var->sure;
-            if (!sure) {  // p.x with p nil stops the program, as in the lite build
+            if (!sure)  // p.x with p nil stops the program, as in the lite build
+            {
                 std::string ok = label(), bad = label();
                 cbr(val("icmp ne ptr " + base + ", null"), ok, bad);
                 bind(bad);
@@ -10963,17 +12317,21 @@ struct LLGen {
             }
             return gep(base, e->field->off);
         }
-        case E_INDEX: {
+        case E_INDEX:
+        {
             Type bt = e->lhs->type;
             bool list = bt->kind == K_LIST;
             if (pk) *pk = list && packed(e->type);
             std::string i = expr(e->rhs);
             std::string data, n;
-            if (list) {
+            if (list)
+            {
                 std::string h = expr(e->lhs);
-                data = hload(ptr_ty(), h);
+                data = hload(ptrTy(), h);
                 n = hload(TY_INT, gep(h, 8));
-            } else {
+            }
+            else
+            {
                 data = place(e->lhs, nullptr);
                 n = itos(bt->count);
             }
@@ -10982,7 +12340,7 @@ struct LLGen {
             bind(bad);
             panic(0, i, n, e->pos);
             bind(ok);
-            int esz = list ? item_size(e->type) : 8 * e->type->slots;
+            int esz = list ? itemSize(e->type) : 8 * e->type->slots;
             return gepv(data, val("mul i64 " + i + ", " + itos(esz)));
         }
         case E_DEREF:
@@ -10990,9 +12348,9 @@ struct LLGen {
             return expr(e->lhs);
         case E_MAPAT:
             if (pk) *pk = packed(e->type);
-            return map_at(e);
+            return mapAt(e);
         default:
-            if (is_block(e->type)) return expr(e);
+            if (isBlock(e->type)) return expr(e);
             no(e->pos, "this as a place");
         }
     }
@@ -11001,8 +12359,10 @@ struct LLGen {
 
     std::string cond(Expr* e) { return val("icmp ne i64 " + expr(e) + ", 0"); }
 
-    std::string expr(Expr* e) {
-        switch (e->kind) {
+    std::string expr(Expr* e)
+    {
+        switch (e->kind)
+        {
         case E_INT:
         case E_ENUMVAL:
             if (ty(e->type) == "ptr") return "null";  // nil
@@ -11012,22 +12372,25 @@ struct LLGen {
         case E_FLOAT:
             return fbits(e->num);
         case E_STR:
-            return str_val(e->text);
+            return strVal(e->text);
         case E_NAME:
-            if (e->con) {
-                if (e->con->type == TY_STR) return str_val(e->con->text);
-                if (is_float(e->con->type)) return fbits(e->con->num);
+            if (e->con)
+            {
+                if (e->con->type == TY_STR) return strVal(e->con->text);
+                if (isFloat(e->con->type)) return fbits(e->con->num);
                 return itos(e->con->num);
             }
             if (!e->var) no(e->pos, "this name");
-            return load(e->type, var_addr(e->var), e->var->ref && packed_refs.count(e->var));
+            return load(e->type, varAddr(e->var), e->var->ref && packedRefs.count(e->var));
         case E_FIELD:
-            if (e->field && e->field->ck) return load_c(e->field->ck, place(e, nullptr));
+            if (e->field && e->field->ck) return loadC(e->field->ck, place(e, nullptr));
             // A field is never part of a list's header: tagging it lets a
             // loop keep the list's length in a register while it writes fields.
             return load(e->type, place(e, nullptr), false, ITEM);
-        case E_INDEX: {
-            if (e->lhs->type == TY_STR) {
+        case E_INDEX:
+        {
+            if (e->lhs->type == TY_STR)
+            {
                 std::string s = expr(e->lhs);
                 std::string i = expr(e->rhs);
                 std::string n = slen(s);
@@ -11042,7 +12405,8 @@ struct LLGen {
             std::string a = place(e, &pk);
             return load(e->type, a, pk, e->lhs->type->kind == K_LIST ? ITEM : "");
         }
-        case E_DEREF: {
+        case E_DEREF:
+        {
             std::string p = expr(e->lhs);
             std::string ok = label(), bad = label();
             cbr(val("icmp ne ptr " + p + ", null"), ok, bad);
@@ -11053,24 +12417,27 @@ struct LLGen {
         }
         case E_ADDR:
             return place(e->lhs, nullptr);
-        case E_LEN: {
+        case E_LEN:
+        {
             Type bt = e->lhs->type;
             if (bt->kind == K_ARRAY) return itos(bt->count);
             std::string v = expr(e->lhs);
             if (bt->kind == K_LIST) return hload(TY_INT, gep(v, 8));
             return slen(v);
         }
-        case E_UNARY: {
+        case E_UNARY:
+        {
             std::string v = expr(e->lhs);
-            if (is_float(e->type)) return val("fneg double " + v);
+            if (isFloat(e->type)) return val("fneg double " + v);
             if (e->op == T_MINUS) return cut(e->type, val("sub i64 0, " + v));
             if (e->op == T_TILDE) return cut(e->type, val("xor i64 " + v + ", -1"));
             return val("xor i64 " + v + ", 1");
         }
         case E_BINARY:
             return binary(e);
-        case E_IF: {
-            std::string r = is_block(e->type) ? block_slot(e->type) : slot(ty(e->type));
+        case E_IF:
+        {
+            std::string r = isBlock(e->type) ? blockSlot(e->type) : slot(ty(e->type));
             std::string yes = label(), other = label(), end = label();
             cbr(cond(e->lhs), yes, other);
             bind(yes);
@@ -11081,52 +12448,63 @@ struct LLGen {
             bind(end);
             return load(e->type, r);
         }
-        case E_STRUCTLIT: {
-            std::string a = block_slot(e->type);
-            bool c = e->type->st->c_layout;
-            if (c) {
-                init_value(e->type, a);
-            } else {
-                for (Field* f : e->type->st->fields) {
+        case E_STRUCTLIT:
+        {
+            std::string a = blockSlot(e->type);
+            bool c = e->type->st->cLayout;
+            if (c)
+            {
+                initValue(e->type, a);
+            }
+            else
+            {
+                for (Field* f : e->type->st->fields)
+                {
                     bool given = false;
                     for (Field* g : e->fields) given = given || g == f;
-                    if (!given) init_field(f, gep(a, f->off));
+                    if (!given) initField(f, gep(a, f->off));
                 }
             }
-            for (size_t k = 0; k < e->args.size(); k++) {
+            for (size_t k = 0; k < e->args.size(); k++)
+            {
                 Field* f = e->fields[k];
                 std::string v = expr(e->args[k]);
-                if (f->ck) store_c(f->ck, gep(a, f->off), v);
+                if (f->ck) storeC(f->ck, gep(a, f->off), v);
                 else store(f->type, gep(a, f->off), v);
             }
             return a;
         }
-        case E_LIST: {
+        case E_LIST:
+        {
             Type t = e->type;
             Type el = t->elem;
-            if (t->kind == K_ARRAY) {
-                std::string a = block_slot(t);
+            if (t->kind == K_ARRAY)
+            {
+                std::string a = blockSlot(t);
                 for (size_t k = 0; k < e->args.size(); k++)
                     store(el, gep(a, (int)k * 8 * el->slots), expr(e->args[k]));
                 return a;
             }
             std::string l = val("call ptr @smd_list_new()");
-            for (Expr* x : e->args) {
+            for (Expr* x : e->args)
+            {
                 std::string v = expr(x);
-                std::string p = val("call ptr @smd_list_add(ptr " + l + ", i64 " + itos(item_size(el)) + ")");
+                std::string p = val("call ptr @smd_list_add(ptr " + l + ", i64 " + itos(itemSize(el)) + ")");
                 store(el, p, v, true);
             }
             return l;
         }
-        case E_INTERP: {
-            std::string b = new_buf();
+        case E_INTERP:
+        {
+            std::string b = newBuf();
             write(b, e);
-            return buf_str(b);
+            return bufStr(b);
         }
         case E_FNREF:
-            return fn_record(e->fn);
-        case E_MAPAT: {
-            std::string a = map_at(e);
+            return fnRecord(e->fn);
+        case E_MAPAT:
+        {
+            std::string a = mapAt(e);
             return load(e->type, a, true);
         }
         case E_CALL:
@@ -11136,9 +12514,11 @@ struct LLGen {
         }
     }
 
-    std::string binary(Expr* e) {
+    std::string binary(Expr* e)
+    {
         Tok op = e->op;
-        if (op == T_AND || op == T_OR) {
+        if (op == T_AND || op == T_OR)
+        {
             std::string r = slot("i64"), more = label(), end = label();
             std::string l = expr(e->lhs);
             ins("store i64 " + l + ", ptr " + r);
@@ -11153,12 +12533,14 @@ struct LLGen {
         Type t = e->lhs->type;
         std::string l = expr(e->lhs);
         std::string r = expr(e->rhs);
-        if (t == TY_STR) {
+        if (t == TY_STR)
+        {
             std::string eq = val("call i64 @smd_str_eq(ptr " + sptr(l) + ", i64 " + slen(l) + ", ptr " + sptr(r) +
                                  ", i64 " + slen(r) + ")");
             return op == T_EQ ? eq : val("xor i64 " + eq + ", 1");
         }
-        if (is_float(t)) {
+        if (isFloat(t))
+        {
             const char* cmp = op == T_EQ ? "oeq" : op == T_NE ? "une" : op == T_LT ? "olt" : op == T_LE ? "ole" :
                               op == T_GT ? "ogt" : op == T_GE ? "oge" : nullptr;
             if (cmp) return val("zext i1 " + val(std::string("fcmp ") + cmp + " double " + l + ", " + r) + " to i64");
@@ -11169,15 +12551,18 @@ struct LLGen {
         }
         const char* cmp = op == T_EQ ? "eq" : op == T_NE ? "ne" : op == T_LT ? "slt" : op == T_LE ? "sle" :
                           op == T_GT ? "sgt" : op == T_GE ? "sge" : nullptr;
-        if (cmp) {
+        if (cmp)
+        {
             std::string a = l, b = r;
-            if (ty(t) == "ptr") {
+            if (ty(t) == "ptr")
+            {
                 a = val("ptrtoint ptr " + l + " to i64");
                 b = val("ptrtoint ptr " + r + " to i64");
             }
             return val("zext i1 " + val(std::string("icmp ") + cmp + " i64 " + a + ", " + b) + " to i64");
         }
-        if (op == T_SLASH || op == T_PERCENT) {
+        if (op == T_SLASH || op == T_PERCENT)
+        {
             std::string ok = label(), bad = label();
             cbr(val("icmp ne i64 " + r + ", 0"), ok, bad);
             bind(bad);
@@ -11185,7 +12570,8 @@ struct LLGen {
             bind(ok);
         }
         std::string v;
-        switch (op) {
+        switch (op)
+        {
         case T_PLUS: v = val("add i64 " + l + ", " + r); break;
         case T_MINUS: v = val("sub i64 " + l + ", " + r); break;
         case T_STAR: v = val("mul i64 " + l + ", " + r); break;
@@ -11203,55 +12589,64 @@ struct LLGen {
 
     // ---- calls ----
 
-    std::string call(Expr* e) {
-        if (e->list_op) return list_call(e);
+    std::string call(Expr* e)
+    {
+        if (e->listOp) return listCall(e);
         if (e->lhs->kind == E_NAME && Checker::builtin(e->lhs->text)) return builtin(e);
-        if (!e->fn) return call_value(e);
+        if (!e->fn) return callValue(e);
         Fn* g = e->fn;
         if (g->prelude && (g->name == "clear" || g->name == "cursor" || g->name == "hide_cursor" || g->name == "show_cursor"))
             console = true;
-        return direct(e->fn, e->args, e->self, e->self_mode);
+        return direct(e->fn, e->args, e->self, e->selfMode);
     }
 
-    std::string direct(Fn* g, const std::vector<Expr*>& xs, Expr* self = nullptr, int self_mode = 0) {
-        if (g->ext) return call_extern(g, xs);
-        std::string args, ret_at;
-        if (is_block(g->ret)) {
-            ret_at = block_slot(g->ret);
-            args = "ptr " + ret_at;
+    std::string direct(Fn* g, const std::vector<Expr*>& xs, Expr* self = nullptr, int selfMode = 0)
+    {
+        if (g->ext) return callExtern(g, xs);
+        std::string args, retAt;
+        if (isBlock(g->ret))
+        {
+            retAt = blockSlot(g->ret);
+            args = "ptr " + retAt;
         }
         auto add = [&](Type t, const std::string& v) {
             if (!args.empty()) args += ", ";
             args += ty(t) + " " + v;
         };
         size_t first = 0;
-        if (self) {
+        if (self)
+        {
             Var* p = g->params[0];
-            bool want_ptr = self_mode & 1, have_ptr = self_mode & 2;
+            bool wantPtr = selfMode & 1, havePtr = selfMode & 2;
             std::string v;
-            if (want_ptr) v = have_ptr ? expr(self) : place(self, nullptr);
-            else if (have_ptr) v = load(p->type, expr(self));
+            if (wantPtr) v = havePtr ? expr(self) : place(self, nullptr);
+            else if (havePtr) v = load(p->type, expr(self));
             else v = expr(self);
             add(p->type, v);
             first = 1;
         }
         for (size_t k = 0; k < xs.size(); k++) add(g->params[first + k]->type, expr(xs[k]));
-        if (ret_of(g) == "void") {
+        if (retOf(g) == "void")
+        {
             ins("call void " + fname(g) + "(" + args + ")");
-            return ret_at;
+            return retAt;
         }
         return val("call " + ty(g->ret) + " " + fname(g) + "(" + args + ")");
     }
 
     // A function value: the address of its record {code, copies...}.
-    std::string fn_record(Fn* g) {
-        if (!g->lambda) {
-            value_fns.insert(g);
+    std::string fnRecord(Fn* g)
+    {
+        if (!g->lambda)
+        {
+            valueFns.insert(g);
             return "@\"r." + g->name + "\"";
         }
-        if (g->captures.empty()) {
+        if (g->captures.empty())
+        {
             std::string r = "@\"r." + g->name + "\"";
-            if (!declared.count(r)) {
+            if (!declared.count(r))
+            {
                 declared.insert(r);
                 out += r + " = internal global ptr " + fname(g) + "\n";
             }
@@ -11262,16 +12657,18 @@ struct LLGen {
         std::string rec = val("call ptr @smd_alloc(i64 " + itos(size) + ")");
         ins("store ptr " + fname(g) + ", ptr " + rec);
         int off = 8;
-        for (auto& c : g->captures) {
+        for (auto& c : g->captures)
+        {
             Type t = c.first->type;
-            std::string v = load(t, var_addr(c.first), c.first->ref && packed_refs.count(c.first));
+            std::string v = load(t, varAddr(c.first), c.first->ref && packedRefs.count(c.first));
             store(t, gep(rec, off), v);
             off += 8 * t->slots;
         }
         return rec;
     }
 
-    std::string call_value(Expr* e) {
+    std::string callValue(Expr* e)
+    {
         Type ft = e->lhs->type;
         std::string rec = expr(e->lhs);
         std::string ok = label(), bad = label();
@@ -11279,16 +12676,18 @@ struct LLGen {
         bind(bad);
         panic(7, "0", "0", e->pos);
         bind(ok);
-        std::string code = load(ptr_ty(), rec);
-        std::string args = "ptr " + rec, ret_at;
-        if (is_block(ft->ret)) {
-            ret_at = block_slot(ft->ret);
-            args += ", ptr " + ret_at;
+        std::string code = load(ptrTy(), rec);
+        std::string args = "ptr " + rec, retAt;
+        if (isBlock(ft->ret))
+        {
+            retAt = blockSlot(ft->ret);
+            args += ", ptr " + retAt;
         }
         for (size_t k = 0; k < e->args.size(); k++) args += ", " + ty(ft->params[k]) + " " + expr(e->args[k]);
-        if (ft->ret == TY_VOID || is_block(ft->ret)) {
+        if (ft->ret == TY_VOID || isBlock(ft->ret))
+        {
             ins("call void " + code + "(" + args + ")");
-            return ret_at;
+            return retAt;
         }
         return val("call " + ty(ft->ret) + " " + code + "(" + args + ")");
     }
@@ -11296,79 +12695,103 @@ struct LLGen {
     // A DLL function, called as C calls it on 64-bit Windows: structs of
     // 1, 2, 4 or 8 bytes go as numbers, bigger ones as the address of a
     // copy; a big struct comes back through a hidden first address.
-    std::string call_extern(Fn* g, const std::vector<Expr*>& xs) {
+    std::string callExtern(Fn* g, const std::vector<Expr*>& xs)
+    {
         imports[g->dll].insert(g->sym);
-        auto c_struct = [](Type t) { return t->kind == K_STRUCT && t->st->c_layout; };
+        auto cStruct = [](Type t) { return t->kind == K_STRUCT && t->st->cLayout; };
         auto small = [](int n) { return n == 1 || n == 2 || n == 4 || n == 8; };
-        std::string decl_params, args, ret_c = "void", ret_at;
+        std::string declParams, args, retC = "void", retAt;
         bool sret = false;
         Type rt = g->ret;
-        if (c_struct(rt)) {
-            int n = rt->st->c_bytes;
-            if (small(n)) {
-                ret_c = "i" + itos(8 * n);
-            } else {
-                sret = true;
-                ret_at = block_slot(rt);
-                decl_params = "ptr sret([" + itos(n) + " x i8])";
-                args = "ptr sret([" + itos(n) + " x i8]) " + ret_at;
+        if (cStruct(rt))
+        {
+            int n = rt->st->cBytes;
+            if (small(n))
+            {
+                retC = "i" + itos(8 * n);
             }
-        } else if (rt != TY_VOID) {
-            ret_c = rt->kind == K_PTR ? "ptr" : cty(g->ret_ck);
+            else
+            {
+                sret = true;
+                retAt = blockSlot(rt);
+                declParams = "ptr sret([" + itos(n) + " x i8])";
+                args = "ptr sret([" + itos(n) + " x i8]) " + retAt;
+            }
         }
-        for (size_t k = 0; k < xs.size(); k++) {
+        else if (rt != TY_VOID)
+        {
+            retC = rt->kind == K_PTR ? "ptr" : cty(g->retCk);
+        }
+        for (size_t k = 0; k < xs.size(); k++)
+        {
             Var* p = g->params[k];
             Type t = p->type;
             std::string v = expr(xs[k]), c, cv;
-            if (c_struct(t)) {
-                int n = t->st->c_bytes;
-                if (small(n)) {
+            if (cStruct(t))
+            {
+                int n = t->st->cBytes;
+                if (small(n))
+                {
                     c = "i" + itos(8 * n);
                     cv = val("load " + c + ", ptr " + v);
-                } else {
+                }
+                else
+                {
                     c = "ptr";
-                    cv = block_slot(t);
+                    cv = blockSlot(t);
                     copy(cv, v, t);
                 }
-            } else if (t->kind == K_PTR) {
+            }
+            else if (t->kind == K_PTR)
+            {
                 c = "ptr";
                 cv = v;
-            } else if (p->ck == CK_STR) {
+            }
+            else if (p->ck == CK_STR)
+            {
                 c = "ptr";
                 cv = val("call ptr @smd_cstr(ptr " + sptr(v) + ", i64 " + slen(v) + ")");
-            } else {
-                c = cty(p->ck);
-                cv = to_c(p->ck, v);
             }
-            decl_params += std::string(decl_params.empty() ? "" : ", ") + c;
+            else
+            {
+                c = cty(p->ck);
+                cv = toC(p->ck, v);
+            }
+            declParams += std::string(declParams.empty() ? "" : ", ") + c;
             args += std::string(args.empty() ? "" : ", ") + c + " " + cv;
         }
         std::string sym = "@\"" + g->sym + "\"";
-        if (!declared.count(sym)) {
+        if (!declared.count(sym))
+        {
             declared.insert(sym);
-            out += "declare dllimport " + ret_c + " " + sym + "(" + decl_params + ")\n";
+            out += "declare dllimport " + retC + " " + sym + "(" + declParams + ")\n";
         }
-        if (ret_c == "void") {
+        if (retC == "void")
+        {
             ins("call void " + sym + "(" + args + ")");
-            return sret ? ret_at : "";
+            return sret ? retAt : "";
         }
-        std::string r = val("call " + ret_c + " " + sym + "(" + args + ")");
-        if (c_struct(rt)) {
-            std::string a = block_slot(rt);
-            ins("store " + ret_c + " " + r + ", ptr " + a);
+        std::string r = val("call " + retC + " " + sym + "(" + args + ")");
+        if (cStruct(rt))
+        {
+            std::string a = blockSlot(rt);
+            ins("store " + retC + " " + r + ", ptr " + a);
             return a;
         }
         if (rt->kind == K_PTR) return r;
-        if (g->ret_ck == CK_STR) {
-            std::string b = new_buf();
+        if (g->retCk == CK_STR)
+        {
+            std::string b = newBuf();
             ins("call void @smd_cstr_text(ptr " + b + ", ptr " + r + ")");
-            return buf_str(b);
+            return bufStr(b);
         }
-        return from_c(g->ret_ck, r);
+        return fromC(g->retCk, r);
     }
 
-    std::string list_call(Expr* e) {
-        if (e->list_op == LOP_SLICE) {
+    std::string listCall(Expr* e)
+    {
+        if (e->listOp == LOP_SLICE)
+        {
             std::string s = expr(e->self);
             std::string a = expr(e->args[0]), b = expr(e->args[1]);
             std::string n = slen(s);
@@ -11379,24 +12802,26 @@ struct LLGen {
             bind(bad);
             panic(6, a, b, e->pos);
             bind(ok);
-            return make_str(gepv(sptr(s), a), val("sub i64 " + b + ", " + a));
+            return makeStr(gepv(sptr(s), a), val("sub i64 " + b + ", " + a));
         }
-        if (e->list_op == LOP_MAPCLEAR) {
+        if (e->listOp == LOP_MAPCLEAR)
+        {
             std::string mp = place(e->self, nullptr);
-            for (int k = 0; k < 3; k++) ins("store i64 0, ptr " + gep(load(ptr_ty(), gep(mp, 8 * k)), 8));
+            for (int k = 0; k < 3; k++) ins("store i64 0, ptr " + gep(load(ptrTy(), gep(mp, 8 * k)), 8));
             return "";
         }
-        if (e->list_op == LOP_MAPDEL) {
+        if (e->listOp == LOP_MAPDEL)
+        {
             Type vt = e->self->type->elem;
-            int esz = item_size(vt);
+            int esz = itemSize(vt);
             std::string i = direct(e->fn, e->args);
             std::string go = label(), end = label();
             cbr(val("icmp sge i64 " + i + ", 0"), go, end);
             bind(go);
-            std::string vals = load(ptr_ty(), gep(place(e->self, nullptr), 8 * MAP_VALS));
+            std::string vals = load(ptrTy(), gep(place(e->self, nullptr), 8 * MAP_VALS));
             std::string last = val("sub i64 " + load(TY_INT, gep(vals, 8)) + ", 1");
             ins("store i64 " + last + ", ptr " + gep(vals, 8));
-            std::string data = load(ptr_ty(), vals);
+            std::string data = load(ptrTy(), vals);
             std::string from = gepv(data, val("mul i64 " + last + ", " + itos(esz)));
             std::string to = gepv(data, val("mul i64 " + i + ", " + itos(esz)));
             ins("call void @llvm.memcpy.p0.p0.i64(ptr " + to + ", ptr " + from + ", i64 " + itos(esz) + ", i1 false)");
@@ -11404,15 +12829,18 @@ struct LLGen {
             return "";
         }
         Type el = e->self->type->elem;
-        std::string esz = itos(item_size(el));
-        switch (e->list_op) {
-        case LOP_ADD: {
+        std::string esz = itos(itemSize(el));
+        switch (e->listOp)
+        {
+        case LOP_ADD:
+        {
             std::string v = expr(e->args.back());
             std::string l = expr(e->self);
-            store(el, add_slot(l, item_size(el)), v, true, ITEM);
+            store(el, addSlot(l, itemSize(el)), v, true, ITEM);
             return "";
         }
-        case LOP_INSERT: {
+        case LOP_INSERT:
+        {
             std::string v = expr(e->args[1]);
             std::string i = expr(e->args[0]);
             std::string l = expr(e->self);
@@ -11420,13 +12848,15 @@ struct LLGen {
                   v, true);
             return "";
         }
-        case LOP_REMOVE: {
+        case LOP_REMOVE:
+        {
             std::string i = expr(e->args[0]);
             std::string l = expr(e->self);
             ins("call void @smd_list_remove(ptr " + l + ", i64 " + i + ", i64 " + esz + ", " + where(e->pos) + ")");
             return "";
         }
-        case LOP_POP: {
+        case LOP_POP:
+        {
             std::string l = expr(e->self);
             return load(el, val("call ptr @smd_list_pop(ptr " + l + ", i64 " + esz + ", " + where(e->pos) + ")"), true);
         }
@@ -11440,12 +12870,13 @@ struct LLGen {
 
     // The place for a new item at the end of list l: right there when it
     // has room (most of the time), else the run time makes it bigger.
-    std::string add_slot(const std::string& l, int esz) {
+    std::string addSlot(const std::string& l, int esz)
+    {
         std::string n = hload(TY_INT, gep(l, 8)), cap = hload(TY_INT, gep(l, 16));
         std::string fast = label(), slow = label(), done = label();
         cbr(val("icmp slt i64 " + n + ", " + cap), fast, slow);
         bind(fast);
-        std::string p1 = gepv(hload(ptr_ty(), l), val("mul i64 " + n + ", " + itos(esz)));
+        std::string p1 = gepv(hload(ptrTy(), l), val("mul i64 " + n + ", " + itos(esz)));
         ins("store i64 " + val("add i64 " + n + ", 1") + ", ptr " + gep(l, 8) + HEAD);
         br(done);
         bind(slow);
@@ -11457,87 +12888,98 @@ struct LLGen {
 
     // m[k]: the address of the value; a missing key reads as a zero
     // value, and a write (num 1) adds it.
-    std::string map_at(Expr* e) {
+    std::string mapAt(Expr* e)
+    {
         Type vt = e->type;
-        int esz = item_size(vt);
+        int esz = itemSize(vt);
         std::string i = direct(e->fn, e->args);
         std::string r = slot("ptr");
         std::string have = label(), done = label();
-        if (e->num == 0) {
+        if (e->num == 0)
+        {
             std::string miss = label();
             cbr(val("icmp sge i64 " + i + ", 0"), have, miss);
             bind(miss);
-            std::string z = block_slot(vt);
-            init_value(vt, z);
+            std::string z = blockSlot(vt);
+            initValue(vt, z);
             ins("store ptr " + z + ", ptr " + r);
             br(done);
-        } else {
-            std::string vals = load(ptr_ty(), gep(place(e->lhs, nullptr), 8 * MAP_VALS));
+        }
+        else
+        {
+            std::string vals = load(ptrTy(), gep(place(e->lhs, nullptr), 8 * MAP_VALS));
             std::string n = load(TY_INT, gep(vals, 8));
             std::string add = label();
             cbr(val("icmp slt i64 " + i + ", " + n), have, add);
             bind(add);
             std::string p = val("call ptr @smd_list_add(ptr " + vals + ", i64 " + itos(esz) + ")");
             if (packed(vt)) ins("store i8 0, ptr " + p);
-            else if (is_block(vt) || vt->kind == K_LIST) init_value(vt, p);
+            else if (isBlock(vt) || vt->kind == K_LIST) initValue(vt, p);
             else store(vt, p, zero(vt));
             br(have);
         }
         bind(have);
-        std::string vals = load(ptr_ty(), gep(place(e->lhs, nullptr), 8 * MAP_VALS));
-        ins("store ptr " + gepv(load(ptr_ty(), vals), val("mul i64 " + i + ", " + itos(esz))) + ", ptr " + r);
+        std::string vals = load(ptrTy(), gep(place(e->lhs, nullptr), 8 * MAP_VALS));
+        ins("store ptr " + gepv(load(ptrTy(), vals), val("mul i64 " + i + ", " + itos(esz))) + ", ptr " + r);
         bind(done);
-        return load(ptr_ty(), r);
+        return load(ptrTy(), r);
     }
 
     // ---- built-in functions ----
 
-    std::string builtin(Expr* e) {
+    std::string builtin(Expr* e)
+    {
         const std::string& n = e->lhs->text;
         auto arg = [&](size_t k) { return expr(e->args[k]); };
-        if (n == "print" || n == "write") {
-            std::string b = new_buf();
+        if (n == "print" || n == "write")
+        {
+            std::string b = newBuf();
             write(b, e->args[0]);
             ins("call void @smd_b_line(ptr " + b + ", i64 " + (n == "print" ? "1" : "0") + ")");
             return "";
         }
-        if (n == "draw") {
+        if (n == "draw")
+        {
             console = true;
             direct(e->fn, {e->args[0], e->args[1]});
-            std::string b = new_buf();
+            std::string b = newBuf();
             write(b, e->args[2]);
             ins("call void @smd_b_line(ptr " + b + ", i64 0)");
             return "";
         }
-        if (n == "color" || n == "background") {
+        if (n == "color" || n == "background")
+        {
             console = true;
-            std::string b = new_buf();
-            b_text(b, e->text);
+            std::string b = newBuf();
+            bText(b, e->text);
             ins("call void @smd_b_line(ptr " + b + ", i64 0)");
             return "";
         }
-        if (Type to = num_type(n)) {
+        if (Type to = numType(n))
+        {
             std::string v = arg(0);
             Type from = e->args[0]->type;
-            if (is_int(to) && is_float(from)) return cut(to, val("fptosi double " + v + " to i64"));
-            if (is_float(to) && is_int(from)) v = val("sitofp i64 " + v + " to double");
+            if (isInt(to) && isFloat(from)) return cut(to, val("fptosi double " + v + " to i64"));
+            if (isFloat(to) && isInt(from)) v = val("sitofp i64 " + v + " to double");
             if (to == TY_F32) return val("fpext float " + val("fptrunc double " + v + " to float") + " to double");
-            if (is_small(to) && from != to) return cut(to, v);
+            if (isSmall(to) && from != to) return cut(to, v);
             return v;
         }
         if (n == "sqrt" || n == "floor" || n == "ceil") return val("call double @llvm." + n + ".f64(double " + arg(0) + ")");
-        if (n == "abs") {
+        if (n == "abs")
+        {
             std::string v = arg(0);
-            if (is_float(e->type)) return val("call double @llvm.fabs.f64(double " + v + ")");
+            if (isFloat(e->type)) return val("call double @llvm.fabs.f64(double " + v + ")");
             std::string neg = val("icmp slt i64 " + v + ", 0");
             return cut(e->type, val("select i1 " + neg + ", i64 " + val("sub i64 0, " + v) + ", i64 " + v));
         }
-        if (n == "min" || n == "max" || n == "clamp") {
-            bool f = is_float(e->type);
+        if (n == "min" || n == "max" || n == "clamp")
+        {
+            bool f = isFloat(e->type);
             std::string t = f ? "double" : "i64";
-            auto pick = [&](const std::string& a, const std::string& b, bool want_min) {
-                std::string c = val(f ? std::string("fcmp ") + (want_min ? "olt" : "ogt") + " double " + a + ", " + b
-                                      : std::string("icmp ") + (want_min ? "slt" : "sgt") + " i64 " + a + ", " + b);
+            auto pick = [&](const std::string& a, const std::string& b, bool wantMin) {
+                std::string c = val(f ? std::string("fcmp ") + (wantMin ? "olt" : "ogt") + " double " + a + ", " + b
+                                      : std::string("icmp ") + (wantMin ? "slt" : "sgt") + " i64 " + a + ", " + b);
                 return val("select i1 " + c + ", " + t + " " + a + ", " + t + " " + b);
             };
             std::string a = arg(0), b = arg(1);
@@ -11545,47 +12987,57 @@ struct LLGen {
             if (n == "max") return pick(a, b, false);
             return pick(pick(a, b, false), arg(2), true);
         }
-        if (n == "char") {
+        if (n == "char")
+        {
             std::string v = arg(0);
-            std::string b = new_buf();
+            std::string b = newBuf();
             ins("call void @smd_b_byte(ptr " + b + ", i64 " + v + ")");
-            return buf_str(b);
+            return bufStr(b);
         }
-        if (n == "exit") {
+        if (n == "exit")
+        {
             ins("call void @smd_exit(i64 " + arg(0) + ")");
             return "";
         }
-        if (n == "new") {
+        if (n == "new")
+        {
             Expr* x = e->args[0];
             Type t = x->type;
             std::string p = val("call ptr @smd_alloc(i64 " + itos(8 * std::max(1, t->slots)) + ")");
             if (x->kind == E_STRUCTLIT) store(t, p, expr(x));
-            else init_value(t, p);
+            else initValue(t, p);
             return p;
         }
-        if (n == "free") {
+        if (n == "free")
+        {
             Expr* x = e->args[0];
             std::string v = expr(x);
-            if (x->type->kind == K_LIST) {
+            if (x->type->kind == K_LIST)
+            {
                 ins("call void @smd_list_free(ptr " + v + ")");
-            } else {
+            }
+            else
+            {
                 ins("call void @smd_free(ptr " + v + ")");
                 if (Checker::addressable(x)) store(x->type, place(x, nullptr), "null");
             }
             return "";
         }
-        if (n == "read_file") {
+        if (n == "read_file")
+        {
             std::string s = arg(0);
-            std::string b = new_buf();
+            std::string b = newBuf();
             ins("call void @smd_read_file(ptr " + b + ", ptr " + sptr(s) + ", i64 " + slen(s) + ")");
-            return buf_str(b);
+            return bufStr(b);
         }
-        if (n == "write_file" || n == "append_file") {
+        if (n == "write_file" || n == "append_file")
+        {
             std::string f = arg(0), t = arg(1);
             return val("call i64 @smd_write_file(ptr " + sptr(f) + ", i64 " + slen(f) + ", ptr " + sptr(t) + ", i64 " +
                        slen(t) + ", i64 " + (n == "append_file" ? "1" : "0") + ")");
         }
-        if (n == "file_exists" || n == "delete_file") {
+        if (n == "file_exists" || n == "delete_file")
+        {
             std::string f = arg(0);
             return val("call i64 @smd_" + n + "(ptr " + sptr(f) + ", i64 " + slen(f) + ")");
         }
@@ -11600,156 +13052,194 @@ struct LLGen {
         if (n == "_smolder_alloc") return val("ptrtoint ptr " + val("call ptr @smd_alloc(i64 " + arg(0) + ")") + " to i64");
         if (n == "_smolder_free") { ins("call void @smd_free(ptr " + val("inttoptr i64 " + arg(0) + " to ptr") + ")"); return ""; }
         if (n == "_smolder_spawn") return val("call i64 @smd_spawn(ptr " + arg(0) + ")");
-        if (n == "_smolder_read_chunk" || n == "_smolder_cmdline" || n == "_smolder_cstr") {
-            std::string b = new_buf();
+        if (n == "_smolder_read_chunk" || n == "_smolder_cmdline" || n == "_smolder_cstr")
+        {
+            std::string b = newBuf();
             if (n == "_smolder_read_chunk") ins("call void @smd_read_chunk(ptr " + b + ")");
             else if (n == "_smolder_cmdline") ins("call void @smd_cmdline(ptr " + b + ")");
             else ins("call void @smd_cstr_text(ptr " + b + ", ptr " + val("inttoptr i64 " + arg(0) + " to ptr") + ")");
-            return buf_str(b);
+            return bufStr(b);
         }
         no(e->pos, "'" + n + "'");
     }
 
     // ---- writing values as text (print, "{...}") ----
 
-    void write(const std::string& b, Expr* x) {
-        if (x->kind == E_INTERP) {
+    void write(const std::string& b, Expr* x)
+    {
+        if (x->kind == E_INTERP)
+        {
             for (Expr* part : x->args) write(b, part);
             return;
         }
-        if (x->kind == E_STR) {
-            b_text(b, x->text);
+        if (x->kind == E_STR)
+        {
+            bText(b, x->text);
             return;
         }
-        write_typed(b, x->type, expr(x), false);
+        writeTyped(b, x->type, expr(x), false);
     }
 
-    void write_typed(const std::string& b, Type t, const std::string& v, bool quote) {
-        if (t == TY_BOOL) {
+    void writeTyped(const std::string& b, Type t, const std::string& v, bool quote)
+    {
+        if (t == TY_BOOL)
+        {
             ins("call void @smd_b_bool(ptr " + b + ", i64 " + v + ")");
-        } else if (is_int(t)) {
+        }
+        else if (isInt(t))
+        {
             ins("call void @smd_b_int(ptr " + b + ", i64 " + v + ")");
-        } else if (is_float(t)) {
+        }
+        else if (isFloat(t))
+        {
             ins("call void @smd_b_f64(ptr " + b + ", double " + v + ")");
-        } else if (t->kind == K_STR) {
-            if (quote) b_text(b, "\"");
+        }
+        else if (t->kind == K_STR)
+        {
+            if (quote) bText(b, "\"");
             ins("call void @smd_b_str(ptr " + b + ", ptr " + sptr(v) + ", i64 " + slen(v) + ")");
-            if (quote) b_text(b, "\"");
-        } else if (t->kind == K_ENUM) {
-            std::string tab = enum_table(t);
+            if (quote) bText(b, "\"");
+        }
+        else if (t->kind == K_ENUM)
+        {
+            std::string tab = enumTable(t);
             std::string n = itos((int64_t)t->en->items.size());
             std::string p = val("load ptr, ptr " + val("getelementptr [" + n + " x ptr], ptr @\"" + tab + ".p\", i64 0, i64 " + v));
             std::string len = val("load i64, ptr " + val("getelementptr [" + n + " x i64], ptr @\"" + tab + ".n\", i64 0, i64 " + v));
             ins("call void @smd_b_str(ptr " + b + ", ptr " + p + ", i64 " + len + ")");
-        } else if (t->kind == K_PTR) {
+        }
+        else if (t->kind == K_PTR)
+        {
             std::string nil = label(), some = label(), end = label();
             cbr(val("icmp eq ptr " + v + ", null"), nil, some);
             bind(nil);
-            b_text(b, "nil");
+            bText(b, "nil");
             br(end);
             bind(some);
-            b_text(b, t->name);
+            bText(b, t->name);
             bind(end);
-        } else if (t->kind == K_FN) {
-            b_text(b, t->name);
-        } else {
-            ins("call void " + writer_name(t) + "(ptr " + b + ", " + ty(t) + " " + v + ")");
+        }
+        else if (t->kind == K_FN)
+        {
+            bText(b, t->name);
+        }
+        else
+        {
+            ins("call void " + writerName(t) + "(ptr " + b + ", " + ty(t) + " " + v + ")");
         }
     }
 
-    std::string enum_table(Type t) {
-        auto it = enum_tables.find(t);
-        if (it != enum_tables.end()) return it->second;
-        std::string name = "en." + t->name + "." + itos((int64_t)enum_tables.size());
+    std::string enumTable(Type t)
+    {
+        auto it = enumTables.find(t);
+        if (it != enumTables.end()) return it->second;
+        std::string name = "en." + t->name + "." + itos((int64_t)enumTables.size());
         std::string ps, ns;
-        for (const std::string& item : t->en->items) {
-            ps += std::string(ps.empty() ? "" : ", ") + "ptr " + str_ptr(item);
+        for (const std::string& item : t->en->items)
+        {
+            ps += std::string(ps.empty() ? "" : ", ") + "ptr " + strPtr(item);
             ns += std::string(ns.empty() ? "" : ", ") + "i64 " + itos((int64_t)item.size());
         }
         std::string n = itos((int64_t)t->en->items.size());
         out += "@\"" + name + ".p\" = private constant [" + n + " x ptr] [" + ps + "]\n";
         out += "@\"" + name + ".n\" = private constant [" + n + " x i64] [" + ns + "]\n";
-        return enum_tables[t] = name;
+        return enumTables[t] = name;
     }
 
-    std::string writer_name(Type t) {
+    std::string writerName(Type t)
+    {
         auto it = writers.find(t);
         if (it != writers.end()) return it->second;
         std::string name = "@\"smd.w." + itos((int64_t)writers.size()) + "\"";
         writers[t] = name;
-        writer_todo.push_back(t);
+        writerTodo.push_back(t);
         return name;
     }
 
     // A function that writes a struct, list, array, map or enum with
     // values: Player{hp = 3}, [1, 2], {"a": 1}, Circle(2).
-    void writer(Type t) {
+    void writer(Type t)
+    {
         // Keep the function being built, if any.
-        std::string old_body = body, old_allocas = allocas;
-        bool old_term = term;
-        Fn* old_cur = cur;
-        auto old_loops = loops;
-        auto old_defers = defers;
-        begin(&init_dummy);
+        std::string oldBody = body, oldAllocas = allocas;
+        bool oldTerm = term;
+        Fn* oldCur = cur;
+        auto oldLoops = loops;
+        auto oldDefers = defers;
+        begin(&initDummy);
         std::string b = "%b", v = "%v";
-        if (is_map(t)) {
-            b_text(b, "{");
-            std::string keys = load(ptr_ty(), gep(v, 8 * MAP_KEYS)), vals = load(ptr_ty(), gep(v, 8 * MAP_VALS));
-            each(keys, [&](const std::string& i) {
+        if (isMap(t))
+        {
+            bText(b, "{");
+            std::string keys = load(ptrTy(), gep(v, 8 * MAP_KEYS)), vals = load(ptrTy(), gep(v, 8 * MAP_VALS));
+            each(keys, [&](const std::string& i)
+            {
                 std::string first = label(), go = label();
                 cbr(val("icmp eq i64 " + i + ", 0"), first, go);
                 bind(go);
-                b_text(b, ", ");
+                bText(b, ", ");
                 bind(first);
-                write_item(b, t->key, keys, i);
-                b_text(b, ": ");
-                write_item(b, t->elem, vals, i);
+                writeItem(b, t->key, keys, i);
+                bText(b, ": ");
+                writeItem(b, t->elem, vals, i);
             });
-            b_text(b, "}");
-        } else if (is_tagged(t)) {
+            bText(b, "}");
+        }
+        else if (isTagged(t))
+        {
             EnumDecl* en = t->st->tagged;
             std::string tag = load(TY_INT, v);
             std::string end = label();
-            for (size_t k = 0; k < en->items.size(); k++) {
+            for (size_t k = 0; k < en->items.size(); k++)
+            {
                 std::string yes = label(), next = label();
                 cbr(val("icmp eq i64 " + tag + ", " + itos((int64_t)k)), yes, next);
                 bind(yes);
-                b_text(b, en->items[k]);
+                bText(b, en->items[k]);
                 auto& d = en->data[k];
-                for (size_t j = 0; j < d.size(); j++) {
-                    b_text(b, j ? ", " : "(");
-                    write_typed(b, d[j]->type, load(d[j]->type, gep(v, d[j]->off)), true);
+                for (size_t j = 0; j < d.size(); j++)
+                {
+                    bText(b, j ? ", " : "(");
+                    writeTyped(b, d[j]->type, load(d[j]->type, gep(v, d[j]->off)), true);
                 }
-                if (!d.empty()) b_text(b, ")");
+                if (!d.empty()) bText(b, ")");
                 br(end);
                 bind(next);
             }
             bind(end);
-        } else if (t->kind == K_STRUCT) {
-            b_text(b, t->name + "{");
+        }
+        else if (t->kind == K_STRUCT)
+        {
+            bText(b, t->name + "{");
             const std::vector<Field*>& fs = t->st->fields;
-            for (size_t k = 0; k < fs.size(); k++) {
+            for (size_t k = 0; k < fs.size(); k++)
+            {
                 Field* f = fs[k];
-                b_text(b, (k ? ", " : "") + f->name + " = ");
+                bText(b, (k ? ", " : "") + f->name + " = ");
                 std::string a = gep(v, f->off);
-                write_typed(b, f->type, f->ck ? load_c(f->ck, a) : load(f->type, a), true);
+                writeTyped(b, f->type, f->ck ? loadC(f->ck, a) : load(f->type, a), true);
             }
-            b_text(b, "}");
-        } else {  // a list or an array
-            b_text(b, "[");
+            bText(b, "}");
+        }
+        else  // a list or an array
+        {
+            bText(b, "[");
             auto one = [&](const std::string& i, const std::string& data) {
                 std::string first = label(), go = label();
                 cbr(val("icmp eq i64 " + i + ", 0"), first, go);
                 bind(go);
-                b_text(b, ", ");
+                bText(b, ", ");
                 bind(first);
-                int esz = t->kind == K_LIST ? item_size(t->elem) : 8 * t->elem->slots;
+                int esz = t->kind == K_LIST ? itemSize(t->elem) : 8 * t->elem->slots;
                 std::string a = gepv(data, val("mul i64 " + i + ", " + itos(esz)));
-                write_typed(b, t->elem, load(t->elem, a, t->kind == K_LIST), true);
+                writeTyped(b, t->elem, load(t->elem, a, t->kind == K_LIST), true);
             };
-            if (t->kind == K_LIST) {
-                each(v, [&](const std::string& i) { one(i, load(ptr_ty(), v)); });
-            } else {
+            if (t->kind == K_LIST)
+            {
+                each(v, [&](const std::string& i) { one(i, load(ptrTy(), v)); });
+            }
+            else
+            {
                 std::string idx = slot("i64");
                 ins("store i64 0, ptr " + idx);
                 std::string test = label(), top = label(), end = label();
@@ -11762,27 +13252,29 @@ struct LLGen {
                 br(test);
                 bind(end);
             }
-            b_text(b, "]");
+            bText(b, "]");
         }
         ins("ret void");
         term = true;
         out += "define internal void " + writers[t] + "(ptr %b, " + ty(t) + " %v) {\nentry:\n" + allocas + body + "}\n\n";
-        body = old_body;
-        allocas = old_allocas;
-        term = old_term;
-        cur = old_cur;
-        loops = old_loops;
-        defers = old_defers;
+        body = oldBody;
+        allocas = oldAllocas;
+        term = oldTerm;
+        cur = oldCur;
+        loops = oldLoops;
+        defers = oldDefers;
     }
 
     // Item i of the list at l, written.
-    void write_item(const std::string& b, Type el, const std::string& l, const std::string& i) {
-        std::string a = gepv(load(ptr_ty(), l), val("mul i64 " + i + ", " + itos(item_size(el))));
-        write_typed(b, el, load(el, a, true), true);
+    void writeItem(const std::string& b, Type el, const std::string& l, const std::string& i)
+    {
+        std::string a = gepv(load(ptrTy(), l), val("mul i64 " + i + ", " + itos(itemSize(el))));
+        writeTyped(b, el, load(el, a, true), true);
     }
 
     // Run f(i) for each index of the list l.
-    template <class F> void each(const std::string& l, F f) {
+    template <class F> void each(const std::string& l, F f)
+    {
         std::string idx = slot("i64");
         ins("store i64 0, ptr " + idx);
         std::string test = label(), top = label(), end = label();
@@ -11799,7 +13291,8 @@ struct LLGen {
 
 // Where LLVM's clang is: an llvm folder next to smolder.exe (the Speed
 // download), or one set up for this user.
-static std::string find_llvm() {
+static std::string findLlvm()
+{
     char exe[MAX_PATH];
     DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string here(exe, n);
@@ -11812,7 +13305,8 @@ static std::string find_llvm() {
 }
 
 // Run a program and wait; returns its exit code.
-static int run_tool(const std::vector<std::string>& args) {
+static int runTool(const std::vector<std::string>& args)
+{
     std::vector<std::string> words;
     for (const std::string& w : args)
         words.push_back(w.find_first_of(" \t") != std::string::npos ? "\"" + w + "\"" : w);
@@ -11823,9 +13317,10 @@ static int run_tool(const std::vector<std::string>& args) {
 }
 
 // Build the .exe from LLVM IR with clang and lld. Returns "" or an error.
-static std::string speed_build(const std::string& ll, const std::string& out, bool gui,
-                               const std::map<std::string, std::set<std::string>>& imports) {
-    std::string bin = find_llvm();
+static std::string speedBuild(const std::string& ll, const std::string& out, bool gui,
+                               const std::map<std::string, std::set<std::string>>& imports)
+{
+    std::string bin = findLlvm();
     if (bin.empty())
         return "the speed build needs LLVM: use the Smolder Speed download, which has an llvm folder next to smolder.exe";
     char tmp[MAX_PATH];
@@ -11849,27 +13344,29 @@ static std::string speed_build(const std::string& ll, const std::string& out, bo
                                      // usually goes the same way costs less than a cmov chain.
                                      "-mllvm", "-x86-cmov-converter-force-all",
                                      dir + "program.ll", dir + "speed_rt.c"};
-    for (auto& [dll, fns] : imports) {
+    for (auto& [dll, fns] : imports)
+    {
         std::string base = dll.substr(0, dll.find_last_of('.'));
         std::string def = "LIBRARY " + dll + "\nEXPORTS\n";
         for (const std::string& f : fns) def += f + "\n";
         std::string lib = dir + base + ".lib";
         write(dir + base + ".def", def);
-        if (run_tool({bin + "llvm-dlltool.exe", "-m", "i386:x86-64", "-d", dir + base + ".def", "-l", lib}) != 0)
+        if (runTool({bin + "llvm-dlltool.exe", "-m", "i386:x86-64", "-d", dir + base + ".def", "-l", lib}) != 0)
             return "llvm-dlltool could not make " + base + ".lib";
         args.push_back(lib);
     }
-    if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", speed_rt)) return "cannot write to " + dir;
+    if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", speedRt)) return "cannot write to " + dir;
     args.push_back(std::string("-Wl,/entry:smd_start,/subsystem:") + (gui ? "windows" : "console"));
     args.push_back("-o");
     args.push_back(out);
-    int code = run_tool(args);
+    int code = runTool(args);
     if (code != 0) return "clang could not build it (exit code " + std::to_string(code) + "); the IR is in " + dir + "program.ll";
     return "";
 }
 
 // Read, tokenize and parse one source file into the module.
-static void load_file(Module& mod, int id, const std::string& text, bool prelude) {
+static void loadFile(Module& mod, int id, const std::string& text, bool prelude)
+{
     Pos start;
     start.file = id;
     Lexer lex(text, start);
@@ -11879,7 +13376,8 @@ static void load_file(Module& mod, int id, const std::string& text, bool prelude
 }
 
 // The full path of a file, for telling whether two names are the same file.
-static std::string full_path(const std::string& path) {
+static std::string fullPath(const std::string& path)
+{
     char buf[MAX_PATH];
     DWORD n = GetFullPathNameA(path.c_str(), MAX_PATH, buf, nullptr);
     std::string r = n > 0 && n < MAX_PATH ? std::string(buf, n) : path;
@@ -11887,20 +13385,22 @@ static std::string full_path(const std::string& path) {
     return r;
 }
 
-static std::string dir_of(const std::string& path) {
+static std::string dirOf(const std::string& path)
+{
     size_t slash = path.find_last_of("/\\");
     return slash == std::string::npos ? "" : path.substr(0, slash + 1);
 }
 
 // Find an imported file: next to the file that imports it, then in
 // the lib folder next to smolder.exe.
-static std::string find_import(const std::string& from, std::string name) {
+static std::string findImport(const std::string& from, std::string name)
+{
     if (name.size() < 4 || name.compare(name.size() - 4, 4, ".smd") != 0) name += ".smd";
-    std::string here = dir_of(from) + name;
+    std::string here = dirOf(from) + name;
     if (GetFileAttributesA(here.c_str()) != INVALID_FILE_ATTRIBUTES) return here;
     char exe[MAX_PATH];
     DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    std::string lib = dir_of(std::string(exe, n)) + "lib\\" + name;
+    std::string lib = dirOf(std::string(exe, n)) + "lib\\" + name;
     if (GetFileAttributesA(lib.c_str()) != INVALID_FILE_ATTRIBUTES) return lib;
     return "";
 }
@@ -11908,39 +13408,43 @@ static std::string find_import(const std::string& from, std::string name) {
 // Load the program and everything it imports. Globals are then put in
 // an order where each file's come after those of the files it imports,
 // so they are set up first.
-static void load_program(Module& mod, const std::string& src, const std::string& text) {
-    g_files = {"<smolder library>", src};
-    load_file(mod, 0, prelude_text(), true);
-    load_file(mod, 1, text, false);
+static void loadProgram(Module& mod, const std::string& src, const std::string& text)
+{
+    gFiles = {"<smolder library>", src};
+    loadFile(mod, 0, preludeText(), true);
+    loadFile(mod, 1, text, false);
 
-    std::vector<std::string> full = {"", full_path(src)};
-    for (size_t k = 0; k < mod.imports.size(); k++) {
+    std::vector<std::string> full = {"", fullPath(src)};
+    for (size_t k = 0; k < mod.imports.size(); k++)
+    {
         ImportDecl im = mod.imports[k];  // a copy: loading adds to the list
-        std::string path = find_import(g_files[im.pos.file], im.path);
-        if (path.empty()) {
+        std::string path = findImport(gFiles[im.pos.file], im.path);
+        if (path.empty())
+        {
             std::string name = im.path;
             if (name.size() < 4 || name.compare(name.size() - 4, 4, ".smd") != 0) name += ".smd";
             fail(im.pos, "cannot find '" + name + "' next to this file or in the lib "
                          "folder next to smolder.exe");
         }
-        std::string fp = full_path(path);
+        std::string fp = fullPath(path);
         int id = -1;
         for (size_t f = 0; f < full.size(); f++)
             if (full[f] == fp) id = (int)f;
-        if (id < 0) {
+        if (id < 0)
+        {
             std::string body;
-            if (!read_file(path, body)) fail(im.pos, "cannot read " + path);
-            id = (int)g_files.size();
-            g_files.push_back(path);
+            if (!readFile(path, body)) fail(im.pos, "cannot read " + path);
+            id = (int)gFiles.size();
+            gFiles.push_back(path);
             full.push_back(fp);
-            load_file(mod, id, body, false);
+            loadFile(mod, id, body, false);
         }
         mod.imports[k].target = id;
     }
 
     // Order files so that imported ones come first.
-    std::vector<int> rank(g_files.size(), -1);
-    std::vector<bool> busy(g_files.size(), false);
+    std::vector<int> rank(gFiles.size(), -1);
+    std::vector<bool> busy(gFiles.size(), false);
     int next = 0;
     auto visit = [&](auto& self, int f) -> void {
         if (rank[f] >= 0 || busy[f]) return;
@@ -11950,14 +13454,16 @@ static void load_program(Module& mod, const std::string& src, const std::string&
         rank[f] = next++;
     };
     visit(visit, 0);
-    for (int f = 1; f < (int)g_files.size(); f++) visit(visit, f);
-    std::stable_sort(mod.globals.begin(), mod.globals.end(), [&](Stmt* a, Stmt* b) {
+    for (int f = 1; f < (int)gFiles.size(); f++) visit(visit, f);
+    std::stable_sort(mod.globals.begin(), mod.globals.end(), [&](Stmt* a, Stmt* b)
+    {
         return rank[a->var->pos.file] < rank[b->var->pos.file];
     });
 }
 
 // game.exe -> C:\full\path\game.profile
-static std::string profile_path(const std::string& exe) {
+static std::string profilePath(const std::string& exe)
+{
     char buf[MAX_PATH];
     DWORD n = GetFullPathNameA(exe.c_str(), MAX_PATH, buf, nullptr);
     std::string p = n > 0 && n < MAX_PATH ? std::string(buf, n) : exe;
@@ -11967,9 +13473,11 @@ static std::string profile_path(const std::string& exe) {
 }
 
 // After 'smolder run --profile': the functions that took the most time.
-static void print_profile(const std::string& path) {
+static void printProfile(const std::string& path)
+{
     std::string text;
-    if (!read_file(path, text)) {
+    if (!readFile(path, text))
+    {
         printf("\n(no profile: the program did not finish normally)\n");
         return;
     }
@@ -11977,7 +13485,8 @@ static void print_profile(const std::string& path) {
     std::vector<Row> rows;
     long long ticks = 1, micros = 0;
     size_t at = 0;
-    while (at < text.size()) {
+    while (at < text.size())
+    {
         size_t end = text.find('\n', at);
         if (end == std::string::npos) end = text.size();
         std::string line = text.substr(at, end - at);
@@ -11986,7 +13495,8 @@ static void print_profile(const std::string& path) {
         if (line.rfind("micros ", 0) == 0) micros = atoll(line.c_str() + 7);
         std::vector<std::string> f;
         size_t s = 0, bar;
-        while ((bar = line.find('|', s)) != std::string::npos) {
+        while ((bar = line.find('|', s)) != std::string::npos)
+        {
             f.push_back(line.substr(s, bar - s));
             s = bar + 1;
         }
@@ -11997,19 +13507,21 @@ static void print_profile(const std::string& path) {
                         atoll(f[5].c_str())});
     }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.self > b.self; });
-    double ms_per_tick = micros / 1000.0 / (double)ticks;
+    double msPerTick = micros / 1000.0 / (double)ticks;
     printf("\nprofile: %.1f ms in all (written to %s)\n", micros / 1000.0, path.c_str());
     printf("  %10s %6s %10s %10s  %s\n", "self ms", "self%", "total ms", "calls", "function");
-    for (size_t k = 0; k < rows.size() && k < 12; k++) {
+    for (size_t k = 0; k < rows.size() && k < 12; k++)
+    {
         const Row& r = rows[k];
         if (r.calls == 0) continue;
-        printf("  %10.2f %5.1f%% %10.2f %10lld  %s  (%s)\n", r.self * ms_per_tick,
-               100.0 * r.self / (double)ticks, r.total * ms_per_tick, r.calls,
+        printf("  %10.2f %5.1f%% %10.2f %10lld  %s  (%s)\n", r.self * msPerTick,
+               100.0 * r.self / (double)ticks, r.total * msPerTick, r.calls,
                r.name.c_str(), r.where.c_str());
     }
 }
 
-static bool save(const std::string& path, const std::vector<u8>& bytes) {
+static bool save(const std::string& path, const std::vector<u8>& bytes)
+{
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) return false;
     bool ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
@@ -12017,7 +13529,8 @@ static bool save(const std::string& path, const std::vector<u8>& bytes) {
 }
 
 // hello.smd -> hello.exe
-static std::string exe_path(const std::string& src) {
+static std::string exePath(const std::string& src)
+{
     size_t dot = src.find_last_of('.');
     size_t slash = src.find_last_of("/\\");
     if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
@@ -12025,7 +13538,8 @@ static std::string exe_path(const std::string& src) {
     return src + ".exe";
 }
 
-static void usage() {
+static void usage()
+{
     fprintf(stderr,
             "Smolder compiler\n"
             "usage: smolder <file.smd> [-o out.exe]   build an .exe\n"
@@ -12039,7 +13553,8 @@ static void usage() {
             "                                        results go to <name>.profile\n");
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv)
+{
     std::vector<std::string> args(argv + 1, argv + argc);
     bool run = false;
     bool stats = false;
@@ -12047,73 +13562,98 @@ int main(int argc, char** argv) {
     bool speed = false;  // --speed: LLVM builds the .exe
     bool profile = false;
     std::string src, out;
-    std::vector<std::string> prog_args;
+    std::vector<std::string> progArgs;
 
-    for (size_t k = 0; k < args.size(); k++) {
+    for (size_t k = 0; k < args.size(); k++)
+    {
         const std::string& x = args[k];
-        if (k == 0 && x == "run") {
+        if (k == 0 && x == "run")
+        {
             run = true;
-        } else if (x == "-o" && k + 1 < args.size()) {
+        }
+        else if (x == "-o" && k + 1 < args.size())
+        {
             out = args[++k];
-        } else if (x == "--profile") {
+        }
+        else if (x == "--profile")
+        {
             profile = true;
-        } else if (x == "--window") {
+        }
+        else if (x == "--window")
+        {
             gui = true;
-        } else if (x == "--speed") {
+        }
+        else if (x == "--speed")
+        {
             speed = true;
-        } else if (x == "--stats") {
+        }
+        else if (x == "--stats")
+        {
             stats = true;
-        } else if (x == "-h" || x == "--help") {
+        }
+        else if (x == "-h" || x == "--help")
+        {
             usage();
             return 0;
-        } else if (src.empty() && x[0] != '-') {
+        }
+        else if (src.empty() && x[0] != '-')
+        {
             src = x;
-            if (run) {
+            if (run)
+            {
                 // smolder run game.smd a b: a and b are for the program.
-                prog_args.assign(args.begin() + k + 1, args.end());
+                progArgs.assign(args.begin() + k + 1, args.end());
                 break;
             }
-        } else {
+        }
+        else
+        {
             usage();
             return 1;
         }
     }
-    if (src.empty()) {
+    if (src.empty())
+    {
         usage();
         return 1;
     }
-    if (out.empty()) out = exe_path(src);
+    if (out.empty()) out = exePath(src);
 
     std::string text;
-    if (!read_file(src, text)) {
+    if (!readFile(src, text))
+    {
         fprintf(stderr, "error: cannot read %s\n", src.c_str());
         return 1;
     }
 
     Module mod;
-    load_program(mod, src, text);
+    loadProgram(mod, src, text);
     Checker checker(mod);
     checker.run();
 
-    if (speed) {
+    if (speed)
+    {
         // The speed build: LLVM makes the .exe.
         LLGen lg(mod);
-        std::string ll = lg.run(&checker.init_fn, checker.main_fn);
-        std::string err = speed_build(ll, out, gui, lg.imports);
-        if (!err.empty()) {
+        std::string ll = lg.run(&checker.initFn, checker.mainFn);
+        std::string err = speedBuild(ll, out, gui, lg.imports);
+        if (!err.empty())
+        {
             fprintf(stderr, "error: %s\n", err.c_str());
             return 1;
         }
         // DLLs from the lib folder (like raylib.dll) go next to the .exe.
-        for (auto& [dll, fns] : lg.imports) {
-            char exe_name[MAX_PATH];
-            DWORD n = GetModuleFileNameA(nullptr, exe_name, MAX_PATH);
-            std::string from = dir_of(std::string(exe_name, n)) + "lib\\" + dll;
+        for (auto& [dll, fns] : lg.imports)
+        {
+            char exeName[MAX_PATH];
+            DWORD n = GetModuleFileNameA(nullptr, exeName, MAX_PATH);
+            std::string from = dirOf(std::string(exeName, n)) + "lib\\" + dll;
             if (GetFileAttributesA(from.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-            std::string to = dir_of(full_path(out)) + dll;
-            if (full_path(from) != full_path(to)) CopyFileA(from.c_str(), to.c_str(), FALSE);
+            std::string to = dirOf(fullPath(out)) + dll;
+            if (fullPath(from) != fullPath(to)) CopyFileA(from.c_str(), to.c_str(), FALSE);
         }
-        if (!run) {
+        if (!run)
+        {
             WIN32_FILE_ATTRIBUTE_DATA a;
             GetFileAttributesExA(out.c_str(), GetFileExInfoStandard, &a);
             printf("wrote %s (%lu bytes, speed build)\n", out.c_str(), (unsigned long)a.nFileSizeLow);
@@ -12123,16 +13663,18 @@ int main(int argc, char** argv) {
 
     Program prog;
     Gen gen(prog, mod);
-    std::string prof_path = profile_path(out);
-    if (profile) {
+    std::string profPath = profilePath(out);
+    if (profile)
+    {
         gen.profiling = true;
-        gen.prof_path = prof_path;
-        DeleteFileA(prof_path.c_str());  // an old one would be misleading
+        gen.profPath = profPath;
+        DeleteFileA(profPath.c_str());  // an old one would be misleading
     }
-    u32 entry = gen.run(&checker.init_fn, checker.main_fn);
-    std::vector<u8> exe = write_pe(prog, entry, gui);
+    u32 entry = gen.run(&checker.initFn, checker.mainFn);
+    std::vector<u8> exe = writePe(prog, entry, gui);
 
-    if (!save(out, exe)) {
+    if (!save(out, exe))
+    {
         fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
     }
@@ -12140,14 +13682,15 @@ int main(int argc, char** argv) {
     // DLLs the program calls that are in the lib folder next to
     // smolder.exe (like raylib.dll) are copied next to the .exe, where
     // Windows looks for them.
-    for (Fn* f : gen.reach) {
+    for (Fn* f : gen.reach)
+    {
         if (!f->ext) continue;
-        char exe_name[MAX_PATH];
-        DWORD n = GetModuleFileNameA(nullptr, exe_name, MAX_PATH);
-        std::string from = dir_of(std::string(exe_name, n)) + "lib\\" + f->dll;
-        std::string to = dir_of(full_path(out)) + f->dll;
+        char exeName[MAX_PATH];
+        DWORD n = GetModuleFileNameA(nullptr, exeName, MAX_PATH);
+        std::string from = dirOf(std::string(exeName, n)) + "lib\\" + f->dll;
+        std::string to = dirOf(fullPath(out)) + f->dll;
         if (GetFileAttributesA(from.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        if (full_path(from) == full_path(to)) continue;
+        if (fullPath(from) == fullPath(to)) continue;
         WIN32_FILE_ATTRIBUTE_DATA a, b;
         bool have = GetFileAttributesExA(to.c_str(), GetFileExInfoStandard, &b);
         GetFileAttributesExA(from.c_str(), GetFileExInfoStandard, &a);
@@ -12156,9 +13699,11 @@ int main(int argc, char** argv) {
             printf("copied %s next to the .exe\n", f->dll.c_str());
     }
 
-    if (!run) {
+    if (!run)
+    {
         printf("wrote %s (%zu bytes)\n", out.c_str(), exe.size());
-        if (stats) {
+        if (stats)
+        {
             printf("  code %zu bytes, data and imports %zu bytes, globals %u bytes (memory only)\n",
                    prog.code.size(), prog.data.size(), prog.bss);
             printf("  functions used: %zu of %zu\n", gen.reach.size(), mod.fns.size());
@@ -12169,15 +13714,16 @@ int main(int argc, char** argv) {
     fflush(stdout);
     // Quoted, so names with spaces stay one word for the program.
     std::vector<std::string> words = {out};
-    for (const std::string& x : prog_args) words.push_back(x);
+    for (const std::string& x : progArgs) words.push_back(x);
     for (std::string& w : words)
         if (w.empty() || w.find_first_of(" \t") != std::string::npos) w = "\"" + w + "\"";
     std::vector<const char*> child;
     for (const std::string& w : words) child.push_back(w.c_str());
     child.push_back(nullptr);
     intptr_t code = _spawnv(_P_WAIT, out.c_str(), child.data());
-    if (profile && code != -1) print_profile(prof_path);
-    if (code == -1) {
+    if (profile && code != -1) printProfile(profPath);
+    if (code == -1)
+    {
         fprintf(stderr, "error: cannot run %s\n", out.c_str());
         return 1;
     }
