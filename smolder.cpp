@@ -2618,10 +2618,13 @@ struct Checker
         InFile in(file, p.file);
         if (imports.count({p.file, n})) fail(p, "'" + n + "' is already the name of an import");
         auto taken = [&](Pos q, bool prelude) {
+            // A program's own name wins over one from the built-in
+            // library (its own 'log', say), in that program's files.
+            if (prelude && p.file != 0) return;
             if (prelude) fail(p, "'" + n + "' is built in and cannot be redefined");
             fail(p, "'" + n + "' is already declared on line " + lineOf(q));
         };
-        if (builtin(n)) taken(p, true);
+        if (builtin(n)) fail(p, "'" + n + "' is built in and cannot be redefined");
         if (fns.count(n)) taken(fns[n]->pos, fns[n]->prelude);
         if (globals.count(n)) taken(globals[n]->pos, globals[n]->prelude);
         if (consts.count(n)) taken(consts[n]->pos, false);
@@ -6236,6 +6239,139 @@ sin :: fn(x: f64) -> f64 {
 
 cos :: fn(x: f64) -> f64 { sin(x + PI / 2.0) }
 
+// 2 to the power k, by squaring.
+_smolder_pow2 :: fn(k: int) -> f64 {
+    var out = 1.0
+    var base = 2.0
+    if k < 0 {
+        base = 0.5
+    }
+    var m = abs(k)
+    while m > 0 {
+        if m & 1 != 0 {
+            out *= base
+        }
+        base *= base
+        m = m >> 1
+    }
+    out
+}
+
+// e to the power x: x = k * ln 2 + r with r small, so e^x is 2^k times
+// a short series for e^r (accurate to about 1e-15).
+exp :: fn(x: f64) -> f64 {
+    if x != x {
+        return x
+    }
+    if x > 709.8 {
+        return 1.0 / 0.0
+    }
+    if x < -745.2 {
+        return 0.0
+    }
+    let k = floor(x / 0.6931471805599453 + 0.5)
+    let r = (x - k * 0.6931471803691238) - k * 1.9082149292705877e-10
+    var term = 1.0
+    var sum = 1.0
+    for n in 1..14 {
+        term = term * r / f64(n)
+        sum += term
+    }
+    if k < -1000.0 {
+        return sum * _smolder_pow2(int(k) + 200) * _smolder_pow2(-200)
+    }
+    sum * _smolder_pow2(int(k))
+}
+
+// The natural log of x: x = m * 2^e with m near 1, then a short series
+// in (m - 1) / (m + 1).
+log :: fn(x: f64) -> f64 {
+    if x != x || x < 0.0 {
+        return 0.0 / 0.0
+    }
+    if x == 0.0 {
+        return -1.0 / 0.0
+    }
+    if x > 1.7976931348623157e308 {
+        return x
+    }
+    var m = x
+    var e = 0
+    while m >= 18446744073709551616.0 {
+        m *= 1.0 / 18446744073709551616.0
+        e += 64
+    }
+    while m < 1.0 / 18446744073709551616.0 {
+        m *= 18446744073709551616.0
+        e -= 64
+    }
+    while m >= 2.0 {
+        m *= 0.5
+        e += 1
+    }
+    while m < 1.0 {
+        m *= 2.0
+        e -= 1
+    }
+    if m > 1.4142135623730951 {
+        m *= 0.5
+        e += 1
+    }
+    let s = (m - 1.0) / (m + 1.0)
+    let s2 = s * s
+    var term = s
+    var sum = 0.0
+    for n in 0..14 {
+        sum += term / f64(2 * n + 1)
+        term *= s2
+    }
+    f64(e) * 0.6931471805599453 + 2.0 * sum
+}
+
+tanh :: fn(x: f64) -> f64 {
+    if x > 20.0 {
+        return 1.0
+    }
+    if x < -20.0 {
+        return -1.0
+    }
+    if abs(x) < 0.001 {
+        return x - x * x * x / 3.0
+    }
+    let e = exp(2.0 * x)
+    (e - 1.0) / (e + 1.0)
+}
+
+// a to the power b. A whole b works for any a, by squaring.
+pow :: fn(a: f64, b: f64) -> f64 {
+    if b == floor(b) && abs(b) < 1000000000.0 {
+        var out = 1.0
+        var base = a
+        var m = int(abs(b))
+        while m > 0 {
+            if m & 1 != 0 {
+                out *= base
+            }
+            base *= base
+            m = m >> 1
+        }
+        if b < 0.0 {
+            return 1.0 / out
+        }
+        return out
+    }
+    if a < 0.0 {
+        return 0.0 / 0.0
+    }
+    if a == 0.0 {
+        if b > 0.0 {
+            return 0.0
+        }
+        return 1.0 / 0.0
+    }
+    exp(b * log(a))
+}
+
 // ---- strings ----
 
 // Where sub first appears in the string at or after start, or -1.
@@ -6542,6 +6678,10 @@ _smolder_write_float :: fn(x: f64) {
     if frac >= 1000000 {
         whole += 1
         frac -= 1000000
+    }
+    if e != 0 && whole == 10 {
+        whole = 1  // 9.9999999e-5 rounds to 1e-4, not 10e-5
+        e += 1
     }
     write(whole)
     if frac > 0 {
@@ -12167,13 +12307,14 @@ void smd_print_f64(double x) {
     if (x < 0) { w("-"); x = -x; }
     if (x > 1.7976931348623157e308) { w("inf"); return; }
     i64 e = 0;
-    if (x != 0 && (x >= 1e15 || x < 1e-5)) {
+    if (x != 0 && (x >= 1e15 || x < 0.0001)) {
         while (x >= 10) { x /= 10; e++; }
         while (x < 1) { x *= 10; e--; }
     }
     u64 ip = (u64)x;
     u64 frac = (u64)((x - (double)ip) * 1e6 + 0.5);
     if (frac >= 1000000) { ip++; frac -= 1000000; }
+    if (e && ip == 10) { ip = 1; e++; }
     smd_print_int((i64)ip);
     if (frac) {
         char b[8]; int k = 6;
@@ -12242,6 +12383,7 @@ void smd_b_f64(Buf* b, double x) {
     i64 whole = (i64)x;
     i64 frac = (i64)((x - (double)whole) * 1000000.0 + 0.5);
     if (frac >= 1000000) { whole++; frac -= 1000000; }
+    if (e && whole == 10) { whole = 1; e++; }
     smd_b_int(b, whole);
     if (frac > 0) {
         i64 places = 6;
@@ -12768,7 +12910,13 @@ struct LLGen
 
     // ---- functions ----
 
-    static std::string fname(Fn* f) { return "@\"smd." + f->name + "\""; }
+    // A program's functions carry their file's number, since two files
+    // (or a file and the built-in library) may each have a 'grow'.
+    static std::string fname(Fn* f)
+    {
+        std::string in = f->prelude ? "" : itos((int64_t)f->pos.file) + ".";
+        return "@\"smd." + in + f->name + "\"";
+    }
     static Type ptrTy() { static TypeInfo p(K_PTR, "ptr", 1); return &p; }
 
     // The parameters of f as IR: [ptr %env,] [ptr %ret,] %p0, ...

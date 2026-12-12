@@ -1,0 +1,22 @@
+// exp, log, tanh and pow, and printing numbers that round up to 10.
+main :: fn() {
+    for x in [0.0, 1.0, -1.0, 0.5, 10.0, -20.0, 700.0, 1e-8] {
+        print("exp {x} = {exp(x)}")
+    }
+    for x in [1.0, 10.0, 0.001, 1e300, 1e-300, 0.0, -1.0] {
+        print("log {x} = {log(x)}")
+    }
+    for x in [0.0, 0.5, -2.0, 0.0001, 30.0] {
+        print("tanh {x} = {tanh(x)}")
+    }
+    print("{pow(2.0, 10.0)} {pow(-2.0, 3.0)} {pow(2.0, 0.5)} {pow(9.0, -0.5)} {pow(0.0, 0.0)} {pow(10.0, -3.0)}")
+    var worst = 0.0
+    for i in 0..2000 {
+        let x = f64(i) / 50.0 - 20.0
+        worst = max(worst, abs(log(exp(x)) - x))
+    }
+    print(worst < 1e-13)
+    print(0.000099999999)
+    print(9.9999999e20)
+    print(0.00005)
+}

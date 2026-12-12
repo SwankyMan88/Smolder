@@ -376,6 +376,7 @@ remove_dir("saves/slot1")
 ```smolder
 sqrt(2.0)   floor(2.7)   ceil(2.1)   round(2.5)   abs(-3)
 sin(x)      cos(x)       PI
+exp(x)      log(x)       tanh(x)     pow(2.0, 0.5)
 min(a, b)   max(a, b)    clamp(x, 0, 10)
 random(1, 6)             random_f64()
 int(3.7)                 f64(3)

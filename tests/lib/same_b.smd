@@ -1,0 +1,4 @@
+// Used by tests/shadow.smd: a function named like one in same_a, and
+// one that uses the built-in exp.
+helper :: fn() -> int { 2 }
+grow :: fn(x: f64) -> f64 { exp(x) }

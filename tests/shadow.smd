@@ -1,0 +1,18 @@
+// A program's own names win over the built-in library's (a 'log' of
+// its own, say), and two imported files may use the same name.
+a :: import "lib/same_a"
+b :: import "lib/same_b"
+
+var lines: []str
+log :: fn(msg: str) {
+    lines.add(msg)
+}
+exp :: fn(x: int) -> int { x * 10 }
+
+main :: fn() {
+    log("one")
+    log("two {exp(3)} {pow(2.0, 3.0)}")
+    print(lines)
+    print(a.helper() + b.helper())
+    print(b.grow(1.0))
+}

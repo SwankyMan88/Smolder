@@ -1,0 +1,2 @@
+// Used by tests/shadow.smd: a function named like one in same_b.
+helper :: fn() -> int { 1 }

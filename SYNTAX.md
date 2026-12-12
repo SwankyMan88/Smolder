@@ -41,7 +41,7 @@ Working today:
 - Runtime errors (bad index, empty `pop()`, division by zero) stop
   the program with `file:line:col: error: ...` and exit code 1.
 
-- `f64` decimals, math (`sqrt`, `sin`, `cos`, `round`, ...), `PI`,
+- `f64` decimals, math (`sqrt`, `sin`, `exp`, `log`, `pow`, ...), `PI`,
   `delta_time()` and `random_f64()` for smooth games.
 
 - Imports: programs in several files (`name :: import "file"`).
@@ -157,7 +157,10 @@ Rules:
   `var a: int = f()`.
 - A local variable cannot have the same name as a global (no
   shadowing), but it can reuse a built-in name like `frame` or
-  `random`.
+  `random`. A program's own function, global or constant can also take
+  the name of a library function (`log`, `exp`, `sort_by`...): in that
+  program's file, its own wins. Words the compiler handles itself
+  (`print`, `len`, `free`...) cannot be taken.
 - Globals cost nothing in the .exe file: they live in a section that
   Windows fills with zeros when the program starts.
 
@@ -207,6 +210,8 @@ Rules:
 | `abs(x)` | for ints and f64s |
 | `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` | for ints or f64s (all the same type) |
 | `sin(x)`, `cos(x)` | x in radians |
+| `exp(x)`, `log(x)` | e to the power x, and the natural log |
+| `tanh(x)`, `pow(a, b)` | for neural networks and curves: `pow(2.0, 0.5)` |
 | `PI` | 3.141592653589793 |
 | `random_f64()` | from 0 up to (not including) 1 |
 | `delta_time()` | seconds the last frame took: `x += speed * delta_time()` |
