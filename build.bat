@@ -1,7 +1,7 @@
 @echo off
 rem Build the Smolder compiler with MinGW g++.
 cd /d "%~dp0"
-g++ -std=c++20 -O2 -Wall -Wextra -static -o smolder.exe smolder.cpp
+g++ -std=c++20 -O2 -Wall -Wextra -static -Wl,--stack,536870912 -o smolder.exe smolder.cpp
 if errorlevel 1 exit /b 1
 echo built smolder.exe
 rem The small C DLL that tests\ffi.smd calls.

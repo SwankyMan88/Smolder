@@ -5,7 +5,8 @@
 // no C backend, no linker, nothing to install. The speed build
 // (smolder --speed) hands LLVM IR to clang instead, for the finished game.
 //
-// Build:  g++ -std=c++20 -O2 -static -o smolder.exe smolder.cpp
+// Build:  build.bat, or g++ -std=c++20 -O2 -static -Wl,--stack,536870912 -o smolder.exe smolder.cpp
+//         (the big stack is for very deeply nested programs)
 // Use:    smolder hello.smd            writes hello.exe
 //         smolder run hello.smd        writes hello.exe and runs it
 //
@@ -951,6 +952,21 @@ struct Module
 
 struct Parser
 {
+    // How deep the blocks and expressions are right now. Past DEEP the
+    // program is almost surely a mistake, so say so instead of running
+    // the compiler out of stack.
+    int depth = 0;
+    static constexpr int DEEP = 1000;
+    struct Deeper
+    {
+        int& d;
+        Deeper(int& depth, Pos pos) : d(depth)
+        {
+            if (++d > DEEP) fail(pos, "this is nested too deeply (more than 1000 levels)");
+        }
+        ~Deeper() { d--; }
+    };
+
     std::vector<Token>& t;
     size_t i = 0;
     bool noLit = false;  // in an if/while/for/match head: '{' starts the block
@@ -1356,6 +1372,7 @@ struct Parser
 
     std::vector<Stmt*> parseBlock()
     {
+        Deeper deeper(depth, t[i].pos);
         std::vector<Stmt*> list;
         Pos open = expect(T_LBRACE, "'{'").pos;
         skipLines();
@@ -1760,6 +1777,7 @@ struct Parser
 
     Expr* parseUnary()
     {
+        Deeper deeper(depth, t[i].pos);
         if (at(T_AMP))
         {
             // &x: a pointer to x
