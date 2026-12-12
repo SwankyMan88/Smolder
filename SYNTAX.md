@@ -502,7 +502,7 @@ Options for the compiler go before the file name (`smolder run
 --profile game.smd`); words after it go to the program.
 
 File names are relative to the folder the program runs in, and may use
-any letters (`"cafÃ©.txt"`, `"æ—¥æœ¬\\ã‚¹ã‚³ã‚¢.txt"`). `\\` and `/` both
+any letters (`"café.txt"`, `"日本\\スコア.txt"`). `\\` and `/` both
 separate folders, a slash at the end of a folder name is fine, and `""`
 is the current folder. `read_line`
 writes out any waiting output first, so a prompt made with `write`
@@ -951,7 +951,7 @@ Press the Profile button (the pulse icon next to Run, or Ctrl+F5) in
 VS Code, or run `smolder run --profile game.smd`. The program runs as
 usual; when it ends:
 
-- each function's line shows `33.1 ms self (88.5%) Â· 33.1 ms total Â·
+- each function's line shows `33.1 ms self (88.5%) · 33.1 ms total ·
   200 calls`, and the three slowest are highlighted,
 - the Output panel ("Smolder Profile") lists every function, slowest
   first,
