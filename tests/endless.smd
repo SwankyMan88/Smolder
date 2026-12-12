@@ -1,0 +1,11 @@
+// A function whose only way out is to call itself again never ends.
+// Both builds run out of stack and say so (the speed build used to turn
+// it into a loop that spun forever).
+forever :: fn(n: int) -> int {
+    return forever(n + 1)
+}
+
+main :: fn() {
+    print("before")
+    print(forever(0))
+}

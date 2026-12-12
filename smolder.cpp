@@ -7290,7 +7290,7 @@ struct Gen
         a.store(RBP, -8, RCX);
         a.store(RBP, -16, RDX);
         a.movImm(RCX, 0xFFFFFFF5);  // STD_OUTPUT_HANDLE (-11 as a DWORD)
-        if (usedPanic) a.opMem(OM_SUB, RCX, GLOBAL, (int)toErr);  // -12: stderr
+        if (usedPanic || rtCrash >= 0) a.opMem(OM_SUB, RCX, GLOBAL, (int)toErr);  // -12: stderr
         a.callImport("KERNEL32.dll", "GetStdHandle");
         a.mov(RCX, RAX);             // handle
         a.load(RDX, RBP, -8);        // text
@@ -11610,6 +11610,7 @@ __declspec(dllimport) int __stdcall WriteFile(void*, const void*, unsigned, unsi
 __declspec(dllimport) void __stdcall ExitProcess(unsigned);
 __declspec(dllimport) int __stdcall SetThreadStackGuarantee(unsigned long*);
 __declspec(dllimport) void* __stdcall SetUnhandledExceptionFilter(void*);
+__declspec(dllimport) void* __stdcall AddVectoredExceptionHandler(unsigned long, void*);
 static u64 strlen_rt(const char* s) { u64 n = 0; while (s[n]) n++; return n; }
 __declspec(dllimport) void* __stdcall GetProcessHeap(void);
 __declspec(dllimport) void* __stdcall HeapAlloc(void*, unsigned, u64);
@@ -11936,12 +11937,21 @@ static long __stdcall smd_crash(void** info) {
     return 0;
 }
 
+// Windows asks this one first. It takes stack overflows only: by the
+// time the last-chance filter would run, a deep enough overflow has left
+// no room to run it (and it would quietly exit).
+static long __stdcall smd_overflow(void** info) {
+    if (**(unsigned**)info == 0xC00000FD) return smd_crash(info);
+    return 0;
+}
+
 extern i64 smd_main(void);
 void smd_start(void) {
     heap = GetProcessHeap();
     unsigned long room = 65536;
     SetThreadStackGuarantee(&room);
     SetUnhandledExceptionFilter(smd_crash);
+    AddVectoredExceptionHandler(1, smd_overflow);
     i64 code = smd_main();
     smd_flush();
     ExitProcess((unsigned)code);
@@ -11952,7 +11962,7 @@ void smd_start(void) {
 // declarations, and make the list for each build).
 static const char* speedKernel32[] = {
     "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapAlloc", "HeapReAlloc",
-    "SetThreadStackGuarantee", "SetUnhandledExceptionFilter",
+    "SetThreadStackGuarantee", "SetUnhandledExceptionFilter", "AddVectoredExceptionHandler",
     "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "ReadFile",
     "CloseHandle", "GetFileAttributesW", "DeleteFileW", "MultiByteToWideChar", "QueryPerformanceCounter",
     "QueryPerformanceFrequency", "Sleep", "GetCommandLineA", "CreateThread", "SetFilePointer",
@@ -12396,7 +12406,9 @@ struct LLGen
         // copy calling the other. LLVM then puts one inside the other, as
         // gcc does, which halves the calls and lets it share repeated ones.
         std::string me = fname(f) + "(", twin = fname(f).substr(0, fname(f).size() - 1) + ".r\"(";
-        if (!env && body.size() < 4000 && body.find(me) != std::string::npos)
+        bool endless = !canFinish(f->body, f, true);
+        if (endless) noTail(me);
+        if (!endless && !env && body.size() < 4000 && body.find(me) != std::string::npos)
         {
             std::string b2 = body;
             for (size_t at = 0; (at = b2.find(me, at)) != std::string::npos; at += twin.size()) b2.replace(at, me.size(), twin);
@@ -12404,6 +12416,52 @@ struct LLGen
             body = b2;
         }
         out += head + fname(f) + tail + allocas + body + "}\n\n";
+    }
+
+    // A function with no way out but calling itself again never ends,
+    // and LLVM would happily make that a loop that spins forever. Its
+    // calls to itself are marked notail instead, so it runs out of stack
+    // and says so, as it does in the lite build.
+    bool callsSelf(Expr* e, Fn* f)
+    {
+        if (!e) return false;
+        if (e->kind == E_CALL && e->fn == f) return true;
+        if (callsSelf(e->lhs, f) || callsSelf(e->rhs, f) || callsSelf(e->self, f)) return true;
+        for (Expr* x : e->args)
+            if (callsSelf(x, f)) return true;
+        return false;
+    }
+
+    // Can the function get out of these statements without calling
+    // itself? top: the function's own body, which it can also leave by
+    // reaching the end.
+    bool canFinish(std::vector<Stmt*>& list, Fn* f, bool top)
+    {
+        for (Stmt* s : list)
+        {
+            if (s->kind == S_RETURN && !callsSelf(s->e, f)) return true;
+            if (s->kind == S_DEFER) continue;
+            if (canFinish(s->body, f, false) || canFinish(s->els, f, false)) return true;
+            for (Arm& arm : s->arms)
+                if (canFinish(arm.body, f, false)) return true;
+        }
+        if (!top) return false;
+        if (list.empty()) return true;
+        Stmt* last = list.back();
+        bool ends = last->kind == S_RETURN || (last->kind == S_EXPR && callsSelf(last->e, f));
+        return !ends;
+    }
+
+    void noTail(const std::string& me)
+    {
+        for (size_t at = 0; (at = body.find(me, at)) != std::string::npos; at += me.size())
+        {
+            size_t line = body.rfind('\n', at), call = body.rfind("call ", at);
+            if (call == std::string::npos || (line != std::string::npos && call < line)) continue;
+            if (call >= 7 && body.compare(call - 7, 7, "notail ") == 0) continue;  // done already
+            body.insert(call, "notail ");
+            at += 7;
+        }
     }
 
     void runDefers(size_t depth)
