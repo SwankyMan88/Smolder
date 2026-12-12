@@ -7,14 +7,16 @@ rem
 rem The programs in tests\fail must NOT compile: each one's .err file
 rem holds the error the compiler has to give.
 rem     tests\run.bat
+rem     tests\run.bat --gc-test     (free strings far more often)
 setlocal enabledelayedexpansion
+set "opts=%*"
 cd /d "%~dp0.."
 set fail=0
 set count=0
 set "tmp=%TEMP%\smolder_test"
 for %%f in (tests\*.smd examples\*.smd) do (
     set /a count+=1
-    .\smolder.exe "%%f" -o "%tmp%.exe" > nul
+    .\smolder.exe %opts% "%%f" -o "%tmp%.exe" > nul
     if errorlevel 1 (
         echo FAIL %%f: does not compile
         set fail=1

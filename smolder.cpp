@@ -2878,6 +2878,9 @@ struct Checker
             {"_smolder_spawn", 1, TY_INT},
             {"_smolder_f64_bits", 1, TY_F64},
             {"_smolder_bits_of", 1, TY_INT},  // takes an f64
+            {"_smolder_peek", 1, TY_INT},
+            {"_smolder_poke", 2, TY_VOID},
+            {"_smolder_teb", 0, TY_INT},
         };
         for (const Intrinsic& x : list)
             if (n == x.name) return &x;
@@ -7024,6 +7027,226 @@ sort_by :: fn<T>(list: []T, less: fn(T, T) -> bool) {
     free(tmp)
 }
 
+// ---- freeing strings made at run time ----
+//
+// Each runtime keeps 7 words: the table of string blocks (start, end),
+// how many, room for how many, bytes made since the last run, the limit,
+// 1 once a thread has started (then nothing is freed), and the heap the
+// strings come from. A block is freed when no word on the stack, in the
+// program's globals or in a block of the main heap points into it.
+// Strings hold no pointers, so their own heap is never looked through.
+
+_smolder_heap_walk :: extern "KERNEL32.dll" "HeapWalk" fn(heap: i64, entry: i64) -> i32
+_smolder_heap_of :: extern "KERNEL32.dll" "GetProcessHeap" fn() -> i64
+_smolder_heap_free :: extern "KERNEL32.dll" "HeapFree" fn(heap: i64, flags: u32, p: i64) -> i32
+
+// A new string block: maybe free the old ones first, then note it.
+_smolder_gc_note :: fn(st: int, low: int, start: int, size: int) {
+    if _smolder_peek(st + 40) != 0 {
+        return
+    }
+    if _smolder_peek(st + 32) == 0 {
+        _smolder_poke(st + 32, 8388608)
+    }
+    if _smolder_peek(st + 24) > _smolder_peek(st + 32) {
+        _smolder_gc_run(st, low)
+    }
+    let n = _smolder_peek(st + 8)
+    if n == _smolder_peek(st + 16) {
+        var room = n * 2
+        if room < 256 {
+            room = 256
+        }
+        let t = _smolder_alloc(room * 16)
+        let old = _smolder_peek(st)
+        var k = 0
+        while k < n * 2 {
+            _smolder_poke(t + k * 8, _smolder_peek(old + k * 8))
+            k += 1
+        }
+        if old != 0 {
+            _smolder_free(old)
+        }
+        _smolder_poke(st, t)
+        _smolder_poke(st + 16, room)
+    }
+    let t = _smolder_peek(st)
+    _smolder_poke(t + n * 16, start)
+    _smolder_poke(t + n * 16 + 8, start + size)
+    _smolder_poke(st + 8, n + 1)
+    _smolder_poke(st + 24, _smolder_peek(st + 24) + size)
+}
+
+// The last block whose start is at or before w, or -1.
+_smolder_gc_find :: fn(t: int, n: int, w: int) -> int {
+    var lo = 0
+    var hi = n - 1
+    var at = -1
+    while lo <= hi {
+        let mid = (lo + hi) >> 1
+        if _smolder_peek(t + mid * 16) <= w {
+            at = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    at
+}
+
+// Mark every block that a word in [from, to) points into. Gives the
+// bytes looked at.
+_smolder_gc_scan :: fn(t: int, n: int, lo: int, hi: int, from: int, to: int) -> int {
+    var a = (from + 7) & -8
+    let mark = 1 << 62
+    while a + 8 <= to {
+        let w = _smolder_peek(a)
+        if w >= lo && w <= hi {
+            let k = _smolder_gc_find(t, n, w)
+            if k >= 0 {
+                let e = _smolder_peek(t + k * 16 + 8)
+                if w <= (e & (mark - 1)) {
+                    _smolder_poke(t + k * 16 + 8, e | mark)
+                }
+            }
+        }
+        a += 8
+    }
+    to - from
+}
+
+// Sort the table by start: a radix sort, 11 bits at a time from bit 3
+// (blocks start at a multiple of 8), skipping digits all blocks share.
+_smolder_gc_sort :: fn(t: int, n: int) {
+    let tmp = _smolder_alloc(n * 16 + 16)
+    let counts = _smolder_alloc(2048 * 8)
+    var from = t
+    var to = tmp
+    var shift = 3
+    while shift < 48 {
+        var k = 0
+        while k < 2048 {
+            _smolder_poke(counts + k * 8, 0)
+            k += 1
+        }
+        k = 0
+        while k < n {
+            let d = (_smolder_peek(from + k * 16) >> shift) & 2047
+            _smolder_poke(counts + d * 8, _smolder_peek(counts + d * 8) + 1)
+            k += 1
+        }
+        let first = (_smolder_peek(from) >> shift) & 2047
+        if _smolder_peek(counts + first * 8) != n {
+            var sum = 0
+            k = 0
+            while k < 2048 {
+                let c = _smolder_peek(counts + k * 8)
+                _smolder_poke(counts + k * 8, sum)
+                sum += c
+                k += 1
+            }
+            k = 0
+            while k < n {
+                let s = _smolder_peek(from + k * 16)
+                let d = (s >> shift) & 2047
+                let at = _smolder_peek(counts + d * 8)
+                _smolder_poke(counts + d * 8, at + 1)
+                _smolder_poke(to + at * 16, s)
+                _smolder_poke(to + at * 16 + 8, _smolder_peek(from + k * 16 + 8))
+                k += 1
+            }
+            let x = from
+            from = to
+            to = x
+        }
+        shift += 11
+    }
+    if from != t {
+        var k = 0
+        while k < n * 2 {
+            _smolder_poke(t + k * 8, _smolder_peek(from + k * 8))
+            k += 1
+        }
+    }
+    _smolder_free(counts)
+    _smolder_free(tmp)
+}
+
+// Free every block nothing points into. low is the stack pointer of the
+// code that made the string, after it put its registers on the stack.
+_smolder_gc_run :: fn(st: int, low: int) {
+    let t = _smolder_peek(st)
+    let n = _smolder_peek(st + 8)
+    let mark = 1 << 62
+    _smolder_gc_sort(t, n)
+    let lo = _smolder_peek(t)
+    var hi = 0
+    var k = 0
+    while k < n {
+        let e = _smolder_peek(t + k * 16 + 8)
+        if e > hi {
+            hi = e
+        }
+        k += 1
+    }
+    let u32s = 0xFFFFFFFF
+    // The stack, up to its base in the thread's block.
+    let teb = _smolder_teb()
+    var seen = _smolder_gc_scan(t, n, lo, hi, low, _smolder_peek(teb + 8))
+    // The program's writable sections: its globals.
+    let base = _smolder_peek(_smolder_peek(teb + 0x60) + 0x10)
+    let pe = base + (_smolder_peek(base + 0x3C) & u32s)
+    let count = _smolder_peek(pe + 6) & 0xFFFF
+    let sec = pe + 24 + (_smolder_peek(pe + 20) & 0xFFFF)
+    k = 0
+    while k < count {
+        let s = sec + k * 40
+        if (_smolder_peek(s + 36) & 0x80000000) != 0 {
+            let at = base + (_smolder_peek(s + 12) & u32s)
+            seen += _smolder_gc_scan(t, n, lo, hi, at, at + (_smolder_peek(s + 8) & u32s))
+        }
+        k += 1
+    }
+    // Every block in use in the main heap, but the table.
+    let ent = _smolder_alloc(48)
+    let heap = _smolder_heap_of()
+    while _smolder_heap_walk(heap, ent) != 0 {
+        let word = _smolder_peek(ent + 8)
+        let data = _smolder_peek(ent)
+        if ((word >> 48) & 4) != 0 && data != t && data != ent {
+            seen += _smolder_gc_scan(t, n, lo, hi, data, data + (word & u32s))
+        }
+    }
+    _smolder_free(ent)
+    // Free the unmarked blocks; keep the rest, unmarked again.
+    var kept = 0
+    var live = 0
+    k = 0
+    while k < n {
+        let s = _smolder_peek(t + k * 16)
+        let e = _smolder_peek(t + k * 16 + 8)
+        if (e & mark) != 0 {
+            _smolder_poke(t + kept * 16, s)
+            _smolder_poke(t + kept * 16 + 8, e & (mark - 1))
+            live += (e & (mark - 1)) - s
+            kept += 1
+        } else {
+            _smolder_heap_free(_smolder_peek(st + 48), 0, s)
+        }
+        k += 1
+    }
+    _smolder_poke(st + 8, kept)
+    _smolder_poke(st + 24, 0)
+    var limit = 8388608
+    if live * 2 > limit {
+        limit = live * 2
+    }
+    if seen / 2 > limit {
+        limit = seen / 2
+    }
+    _smolder_poke(st + 32, limit)
+}
+
 // ---- threads ----
 
 _smolder_wait_one :: extern "KERNEL32.dll" "WaitForSingleObject" fn(h: i64, ms: u32) -> u32
@@ -7543,9 +7766,14 @@ _smolder_hash_str :: fn(s: str) -> int {
 )SMOLDER";
 
 // The built-in library, with the sort functions for each item type.
+// --gc-test: free strings after every few made, to test the freeing.
+static bool gcTest = false;
+
 static std::string preludeText()
 {
     std::string out = preludeSrc;
+    if (gcTest)
+        for (size_t at = 0; (at = out.find("8388608", at)) != std::string::npos;) out.replace(at, 7, "1024");
     out += hashSrc;
     for (const char* t : {"int", "str", "u8", "i8", "bool"})
     {
@@ -7586,8 +7814,9 @@ static std::string preludeText()
 // - Output goes to a buffer, written out when print ends a line, when
 //   a frame starts, and at exit. While a "{...}" string is being made,
 //   output goes into that string instead.
-// - Memory for lists comes from the Windows heap. Strings made with
-//   "{...}" come from an area that is never freed.
+// - Memory for lists comes from the Windows heap. Strings made at run
+//   time come from 64 KB blocks of a heap of their own, freed by the
+//   library's _smolder_gc_note once nothing points into them.
 // - Only functions reachable from main (and from global variables'
 //   starting values) are generated.
 // - Each function keeps its most used simple variables (ints, bools,
@@ -7648,6 +7877,8 @@ struct Gen
     u32 savedCp = 0, conMode = 0, heap = 0;
     u32 sink = 0, buildPtr = 0, buildLen = 0, buildCap = 0;
     u32 arenaPtr = 0, arenaEnd = 0;
+    u32 gcState = 0;   // the string table's 7 words (see _smolder_gc_note)
+    Fn* gcFn = nullptr;
     // The "{...}" string made last and its room (lastP, lastN, lastCap),
     // and the one the string being made goes on from (baseP...): see
     // rtBuildStart.
@@ -7830,7 +8061,7 @@ struct Gen
         if (usedRead)
         {
             readFn();
-            usedBuild = true;  // it uses the never-freed area
+            usedBuild = true;  // it uses the string blocks
         }
         if (usedFiles || usedCstr)
         {
@@ -7843,6 +8074,7 @@ struct Gen
             fileFns();
             usedBuild = true;
         }
+        if (usedBuild) gcFns();
         if (usedLists) listFns();
         if (usedBuild) buildFns();
         if (usedLists || usedBuild || usedHeap) heapFns();
@@ -7868,6 +8100,28 @@ struct Gen
         exitFn();
         a.finish();
         return entry;
+    }
+
+    // The library's string freer and what it calls, made only when
+    // strings are made at run time.
+    void gcFns()
+    {
+        gcState = p.addBss(56);
+        gcFn = fns["_smolder_gc_note"];
+        std::set<Fn*> have(reach.begin(), reach.end());
+        std::vector<Fn*> todo = {gcFn}, more;
+        while (!todo.empty())
+        {
+            Fn* f = todo.back();
+            todo.pop_back();
+            if (have.count(f)) continue;
+            have.insert(f);
+            more.push_back(f);
+            for (Fn* g : f->calls) todo.push_back(g);
+        }
+        for (Fn* f : more) f->label = a.label();
+        for (Fn* f : more)
+            if (!f->ext) fn(f);
     }
 
     // ---- entry and exit ----
@@ -8580,7 +8834,7 @@ struct Gen
 
     // Making "{...}" strings: build_add(rcx = text, rdx = length) adds
     // to a growing buffer; build_end -> rax, rdx: the finished string,
-    // copied to memory that is never freed. arena(rcx = bytes) -> rax.
+    // copied to a string block. arena(rcx = bytes) -> rax.
     void buildFns()
     {
         buildLenSlot();
@@ -8713,13 +8967,56 @@ struct Gen
         a.store(RBP, -8, RCX);
         a.mov(RAX, RCX);
         a.imm(IM_ADD, RAX, 8);
-        a.imm(IM_CMP, RAX, 65536);
+        int chunk = gcTest ? 256 : 65536;
+        a.imm(IM_CMP, RAX, chunk);
         a.jcc(CC_GE, big);
-        a.movImm(RAX, 65536);
+        a.movImm(RAX, chunk);
         a.bind(big);
         a.store(RBP, -16, RAX);
-        a.mov(RCX, RAX);
-        a.call(rtAlloc);
+        if (gcFn)
+        {
+            // From the strings' own heap, made the first time.
+            int have = a.label(), ok = a.label();
+            a.load(RCX, GLOBAL, (int)gcState + 48);
+            a.test(RCX);
+            a.jcc(CC_NE, have);
+            a.zero(RCX);
+            a.zero(RDX);
+            a.zero(R8);
+            a.callImport("KERNEL32.dll", "HeapCreate");
+            a.store(GLOBAL, (int)gcState + 48, RAX);
+            a.mov(RCX, RAX);
+            a.bind(have);
+            a.zero(RDX);
+            a.load(R8, RBP, -16);
+            a.callImport("KERNEL32.dll", "HeapAlloc");
+            a.test(RAX);
+            a.jcc(CC_NE, ok);
+            panic(PANIC_MEMORY, Pos{0, 0});
+            a.bind(ok);
+        }
+        else
+        {
+            a.mov(RCX, RAX);
+            a.call(rtAlloc);
+        }
+        if (gcFn)
+        {
+            // Note the new block, with every register on the stack, so
+            // the strings they point to are seen.
+            static const int all[] = {RAX, RCX, RDX, RBX, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15};
+            for (int r : all) a.push(r);
+            a.mov(RCX, RSP);
+            a.lea(RDX, GLOBAL, (int)gcState);
+            a.push(RDX);
+            a.push(RCX);
+            a.push(RAX);
+            a.load(RCX, RBP, -16);
+            a.push(RCX);
+            a.call(gcFn->label);
+            a.imm(IM_ADD, RSP, 32);
+            for (int k = 13; k >= 0; k--) a.pop(all[k]);
+        }
         a.load(RCX, RBP, -16);
         a.op(OP_ADD, RCX, RAX);
         a.store(GLOBAL, (int)arenaEnd, RCX);
@@ -8755,7 +9052,7 @@ struct Gen
     }
 
     // read_chunk() -> rax, rdx: the next piece of standard input (up
-    // to 4 KB, often one typed line), copied to never-freed memory;
+    // to 4 KB, often one typed line), copied to a string block;
     // empty at the end of input.
     void readFn()
     {
@@ -9085,6 +9382,7 @@ struct Gen
 
         // CreateThread(0, 0, rtThreadStart, record, 0, 0)
         a.bind(rtSpawn);
+        if (gcState) a.storeImm(GLOBAL, (int)gcState + 40, 1);  // threads: free nothing
         frameStart(0);
         a.mov(R9, RCX);
         a.leaLabel(R8, rtThreadStart);
@@ -11841,7 +12139,7 @@ struct Gen
         }
         else if (n == "char")
         {
-            // A one-character string, in never-freed memory.
+            // A one-character string, in a string block.
             usedBuild = true;
             expr(e->args[0]);
             lockOut();
@@ -12019,6 +12317,23 @@ struct Gen
         else if (n == "_smolder_f64_bits" || n == "_smolder_bits_of")
         {
             expr(e->args[0]);  // an f64 is kept in rax as its bits already
+        }
+        else if (n == "_smolder_peek")
+        {
+            expr(e->args[0]);
+            a.load(RAX, RAX, 0);
+        }
+        else if (n == "_smolder_poke")
+        {
+            expr(e->args[0]);
+            a.push(RAX);
+            expr(e->args[1]);
+            a.pop(RCX);
+            a.store(RCX, 0, RAX);
+        }
+        else if (n == "_smolder_teb")
+        {
+            a.c.bytes({0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0, 0, 0});  // mov rax, gs:[0x30]
         }
         else if (n == "_smolder_alloc" || n == "_smolder_free")
         {
@@ -12757,11 +13072,71 @@ void smd_b_keep(Buf* b) {
     last_n = b->n;
     last_cap = b->cap;
 }
+// Strings are freed by the library's _smolder_gc_note (see there).
+static i64 gc_state[7];
+void smd_panic(i64 kind, i64 a, i64 b, const char* where, i64 wn);
+__declspec(dllimport) void* __stdcall HeapCreate(unsigned, u64, u64);
+void gc_note(i64 st, i64 low, i64 start, i64 size) __asm__("smd._smolder_gc_note");
+// Every register goes in roots first, with the text being copied, so
+// what they point to is seen; the stack is looked at from roots up.
+__attribute__((noinline)) static void gc_add_slow(void* q, i64 size, const void* keep) {
+    if (gc_state[5]) return;
+    u64 roots[32] __attribute__((aligned(16)));
+    __asm__ volatile(
+        "movq %%rbx, 0(%0)\n movq %%rsi, 8(%0)\n movq %%rdi, 16(%0)\n movq %%rbp, 24(%0)\n"
+        "movq %%r12, 32(%0)\n movq %%r13, 40(%0)\n movq %%r14, 48(%0)\n movq %%r15, 56(%0)\n"
+        "movdqu %%xmm6, 64(%0)\n movdqu %%xmm7, 80(%0)\n movdqu %%xmm8, 96(%0)\n movdqu %%xmm9, 112(%0)\n"
+        "movdqu %%xmm10, 128(%0)\n movdqu %%xmm11, 144(%0)\n movdqu %%xmm12, 160(%0)\n"
+        "movdqu %%xmm13, 176(%0)\n movdqu %%xmm14, 192(%0)\n movdqu %%xmm15, 208(%0)\n"
+        :: "r"(roots) : "memory");
+    roots[28] = (u64)keep;
+    roots[29] = (u64)q;
+    gc_note((i64)gc_state, (i64)roots, (i64)q, size);
+    __asm__ volatile("" :: "r"(roots) : "memory");
+}
+// Most of the time there is room in the table and no need to free yet.
+static inline void gc_add(void* q, i64 size, const void* keep) {
+    i64 n = gc_state[1];
+    if (n < gc_state[2] && gc_state[3] + size <= gc_state[4]) {
+        i64* t = (i64*)gc_state[0];
+        t[2 * n] = (i64)q;
+        t[2 * n + 1] = (i64)q + size;
+        gc_state[1] = n + 1;
+        gc_state[3] += size;
+        return;
+    }
+    gc_add_slow(q, size, keep);
+}
+// A string's room: from 64 KB blocks of the strings' own heap, taken in
+// turn; a long string gets a block of its own. A block is freed once no
+// string in it is used.
+#define CHUNK 65536
+static char* chunk_p;
+static char* chunk_end;
+static char* str_alloc(i64 n, const void* keep) {
+    if (gc_state[5]) return (char*)smd_alloc(n);  // threads: the shared heap, never freed
+    n = (n + 15) & ~(i64)15;
+    if (n <= chunk_end - chunk_p) {
+        char* r = chunk_p;
+        chunk_p += n;
+        return r;
+    }
+    if (!gc_state[6]) gc_state[6] = (i64)HeapCreate(0, 0, 0);
+    i64 size = n >= CHUNK / 4 ? n : CHUNK;
+    char* q = (char*)HeapAlloc((void*)gc_state[6], 0, (u64)size);
+    if (!q) smd_panic(3, 0, 0, "", 0);
+    gc_add(q, size, keep);
+    if (size == CHUNK) {
+        chunk_p = q + n;
+        chunk_end = q + size;
+    }
+    return q;
+}
 void smd_b_str(Buf* b, const char* p, i64 n) {
     if (b->n + n > b->cap) {
         i64 cap = b->cap ? b->cap * 2 : 64;
         while (cap < b->n + n) cap *= 2;
-        char* q = (char*)smd_alloc(cap);
+        char* q = str_alloc(cap, p);
         if (b->n) memcpy(q, b->p, (u64)b->n);
         b->p = q;
         b->cap = cap;
@@ -12918,7 +13293,7 @@ static unsigned __stdcall thread_start(void* rec) {
     code(rec);
     return 0;
 }
-i64 smd_spawn(void* rec) { return (i64)CreateThread(0, 0, (void*)thread_start, rec, 0, 0); }
+i64 smd_spawn(void* rec) { gc_state[5] = 1; return (i64)CreateThread(0, 0, (void*)thread_start, rec, 0, 0); }
 
 i64 smd_str_eq(const char* a, i64 an, const char* b, i64 bn) {
     if (an != bn) return 0;
@@ -13032,10 +13407,19 @@ void smd_start(void) {
 }
 )RT";
 
+// The speed runtime; with --gc-test its string blocks are tiny, so they
+// are freed far more often.
+static std::string runtimeText()
+{
+    std::string rt = speedRt;
+    if (gcTest) rt.replace(rt.find("CHUNK 65536"), 11, "CHUNK 256");
+    return rt;
+}
+
 // What the run time takes from kernel32 (more come from 'extern'
 // declarations, and make the list for each build).
 static const char* speedKernel32[] = {
-    "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapAlloc", "HeapReAlloc",
+    "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapCreate", "HeapAlloc", "HeapReAlloc",
     "SetThreadStackGuarantee", "SetUnhandledExceptionFilter", "AddVectoredExceptionHandler",
     "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "ReadFile",
     "CloseHandle", "GetFileAttributesW", "DeleteFileW", "MultiByteToWideChar", "QueryPerformanceCounter",
@@ -13381,6 +13765,8 @@ struct LLGen
         std::set<Fn*> seen;
         std::vector<Fn*> todo = {mainFn};
         for (Fn* f : init->calls) todo.push_back(f);
+        for (Fn* f : m.fns)
+            if (f->prelude && f->name == "_smolder_gc_note") todo.push_back(f);  // the runtime calls it
         while (!todo.empty())
         {
             Fn* f = todo.back();
@@ -13498,7 +13884,7 @@ struct LLGen
             else ins("ret " + ty(f->ret) + " " + zero(f->ret));
             term = true;
         }
-        std::string head = "define internal " + retOf(f) + " ", tail = "(" + paramsOf(f, env) + ") {\nentry:\n";
+        std::string head = std::string(f->prelude && f->name == "_smolder_gc_note" ? "define " : "define internal ") + retOf(f) + " ", tail = "(" + paramsOf(f, env) + ") {\nentry:\n";
         // A small function that calls itself: a second copy, with each
         // copy calling the other. LLVM then puts one inside the other, as
         // gcc does, which halves the calls and lets it share repeated ones.
@@ -14908,6 +15294,14 @@ struct LLGen
         if (n == "_smolder_free") { ins("call void @smd_free(ptr " + val("inttoptr i64 " + arg(0) + " to ptr") + ")"); return ""; }
         if (n == "_smolder_f64_bits") return val("bitcast i64 " + arg(0) + " to double");
         if (n == "_smolder_bits_of") return val("bitcast double " + arg(0) + " to i64");
+        if (n == "_smolder_peek") return val("load i64, ptr " + val("inttoptr i64 " + arg(0) + " to ptr"));
+        if (n == "_smolder_poke")
+        {
+            std::string at = val("inttoptr i64 " + arg(0) + " to ptr");
+            ins("store i64 " + arg(1) + ", ptr " + at);
+            return "";
+        }
+        if (n == "_smolder_teb") return val("load i64, ptr addrspace(256) inttoptr (i64 48 to ptr addrspace(256))");
         if (n == "_smolder_spawn") return val("call i64 @smd_spawn(ptr " + arg(0) + ")");
         if (n == "_smolder_read_chunk" || n == "_smolder_cmdline" || n == "_smolder_cstr")
         {
@@ -15222,7 +15616,7 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
         args.push_back(lib);
         made.push_back(lib);
     }
-    if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", speedRt)) return "cannot write to " + dir;
+    if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", runtimeText())) return "cannot write to " + dir;
     args.push_back(std::string("-Wl,/entry:smd_start,/stack:8388608,/subsystem:") + (gui ? "windows" : "console"));
     args.push_back("-o");
     args.push_back(out);
@@ -15473,6 +15867,10 @@ int main(int argc, char** argv)
         else if (x == "--speed")
         {
             speed = true;
+        }
+        else if (x == "--gc-test")
+        {
+            gcTest = true;
         }
         else if (x == "--native")
         {

@@ -1,0 +1,76 @@
+// Strings made at run time are freed once nothing uses them. Every place
+// a string can be kept must keep it: lists (a big one too), maps, structs,
+// fns that hold a copy, slices, globals and plain variables.
+
+Item :: struct {
+    name = ""
+    n = 0
+}
+
+var saved = ""
+
+make_namer :: fn(tag: str) -> fn(int) -> str {
+    let t = "<{tag}>"
+    fn(i: int) { "{t}{i}" }
+}
+
+// Lots of strings no one keeps.
+churn :: fn(n: int) -> int {
+    var total = 0
+    var i = 0
+    while i < n {
+        let s = "throwaway {i} {i * 3} {i * 7}"
+        total += s.len
+        i += 1
+    }
+    total
+}
+
+main :: fn() {
+    var names: []str
+    var big: []str
+    var ages: map[str]int
+    var items: []Item
+    let namer = make_namer("x")
+    let line = "the middle part of this line {churn(1)}"
+    let part = line.slice(4, 10)
+    saved = "global {churn(2)}"
+
+    var round = 0
+    while round < 40 {
+        names.add("name {round}")
+        ages["key {round}"] = round
+        items.add(Item{ name = "item {round}", n = round })
+        var k = 0
+        while k < 2000 {
+            big.add("b{round}.{k}")
+            k += 1
+        }
+        churn(20000)
+        round += 1
+    }
+
+    var ok = true
+    var r = 0
+    while r < 40 {
+        if names[r] != "name {r}" || ages["key {r}"] != r || items[r].name != "item {r}" {
+            ok = false
+        }
+        var k = 0
+        while k < 2000 {
+            if big[r * 2000 + k] != "b{r}.{k}" {
+                ok = false
+            }
+            k += 1
+        }
+        r += 1
+    }
+    print(ok)
+    print(names[39])
+    print(items[7].name)
+    print(big[79999])
+    print(namer(3))
+    print(part)
+    print(saved)
+    print(churn(10))
+}

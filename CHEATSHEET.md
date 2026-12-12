@@ -313,7 +313,8 @@ bump(&count)                // & gives a pointer to a variable
 free(a)                     // a becomes nil
 ```
 
-No garbage collector. Using a nil pointer stops the program with a
+Lists and `new` values are freed by you; strings made at run time are
+freed for you once nothing uses them. Using a nil pointer stops the program with a
 clear error. The compiler stops a pointer to a list item being used
 after the list may have grown.
 

@@ -8,7 +8,8 @@ Decided (2026-12-10):
 - Parameter types are required; return types are inferred.
 - A `match` that misses a case is a compile error.
 - No semicolons.
-- No garbage collector: `new`/`free`, `defer`, and a `temp` allocator.
+- Memory: `new`/`free` and `defer` for lists and values; strings made at
+  run time are freed for you.
 
 Working today:
 - Functions with parameters and return values, recursion.
@@ -1133,13 +1134,21 @@ main :: fn() {
 
 ## Memory
 
-No garbage collector.
+Lists, maps and `new` values are freed by you. Strings made at run time
+are freed for you.
 
 - Lists get their memory from Windows and grow by doubling.
   `free(list)` gives it back; the list is then empty but still usable.
   `defer free(list)` frees it at the end of the block.
-- A `"{...}"` string made at run time is kept until the program ends.
-  Printing, `write` and `draw` with `"{...}"` use no memory at all.
+- A string made at run time (`"{...}"`, `+`, `read_file`, `input`...)
+  is freed once nothing uses it, so a program can make strings for
+  hours and stay the same size. Strings come in 64 KB blocks; after
+  every 8 MB of new ones (or twice what is in use, if more), a block
+  that no variable, list, map, struct or fn copy points into is given
+  back. A program that never makes strings has none of this.
+- Once a thread has started, strings are no longer freed (the threads
+  could be using them).
+- Printing, `write` and `draw` with `"{...}"` use no memory at all.
   Joining onto the string made just before (`s = s + "x"` in a loop)
   goes on in place, so it is quick and uses little memory.
 - `new(T)` makes a single value on the heap; `free(p)` gives it back
@@ -1148,7 +1157,11 @@ No garbage collector.
 Choice made: the plan was a `temp`
 allocator cleared every frame for `"{...}"` strings. That would make a
 string kept across frames (a title made before the game loop, a
-message shown for a while) quietly turn into garbage. Strings are
-kept for the whole program instead. The cost is a little memory per
-string made: building one string every frame of a game is about 2 MB
-an hour. A `temp` allocator can still come later as an option.
+message shown for a while) quietly turn into garbage. Instead strings
+are freed when nothing points to them any more: nothing to write, and
+a kept string is always safe. Looking for what is still used takes a
+moment only after many megabytes of new strings, and making strings is
+as quick as before (quicker in the speed build).
+
+To test the freeing, `smolder --gc-test` frees after every few strings
+made, and `tests\run.bat --gc-test` runs every test that way.

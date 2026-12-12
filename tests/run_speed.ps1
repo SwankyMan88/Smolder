@@ -2,6 +2,8 @@
 # output against the same .out (and .err) files the lite build uses.
 # The programs in tests\fail must not compile, with the error in .err.
 #     powershell -File tests\run_speed.ps1
+#     powershell -File tests\run_speed.ps1 --gc-test   (free strings far more often)
+$opts = $args
 Set-Location (Split-Path $PSScriptRoot)
 $tmp = Join-Path $env:TEMP 'smolder_speed_tests'
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -9,7 +11,7 @@ $pass = 0; $fail = 0
 foreach ($f in Get-ChildItem tests\*.smd) {
     $out = [IO.Path]::ChangeExtension($f.FullName, '.out')
     if (-not (Test-Path $out)) { continue }
-    $msg = & .\smolder.exe --speed "tests\$($f.Name)" -o "$tmp\t.exe" 2>&1
+    $msg = & .\smolder.exe --speed @opts "tests\$($f.Name)" -o "$tmp\t.exe" 2>&1
     if ($LASTEXITCODE -ne 0) {
         "FAIL $($f.Name): does not build: " + ($msg | Out-String).Trim()
         $fail++
