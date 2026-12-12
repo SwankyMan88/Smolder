@@ -9661,16 +9661,22 @@ struct Gen
         int ir;
         bool imm = isImm(e->rhs, &iv);
         bool inReg = regOf(e->rhs, &ir);
+        // A list in a register or a plain variable can be read after the
+        // index without disturbing rcx.
+        Loc ll;
+        int lr;
+        bool plain = bt->kind == K_LIST && (regOf(e->lhs, &lr) || locOf(e->lhs, &ll));
         if (!imm && !inReg)
         {
             expr(e->rhs);
-            a.push(RAX);
+            if (plain) a.mov(RCX, RAX);
+            else a.push(RAX);
         }
         if (bt->kind == K_ARRAY) addrOf(e->lhs);
         else expr(e->lhs);
         if (imm) a.movImm(RCX, iv);
         else if (inReg) a.mov(RCX, ir);
-        else a.pop(RCX);
+        else if (!plain) a.pop(RCX);
         if (bt->kind == K_LIST)
         {
             a.load(RDX, RAX, 8);
@@ -9909,6 +9915,11 @@ struct Gen
         {
             a.sseMem(0x10, x, l.base, l.d);
         }
+        else if (f64Item(e))
+        {
+            itemAddr(e, x);
+            a.sseMem(0x10, x, RAX, 0);
+        }
         else if (farith(e) && x < 7 && !hasCall(e->rhs))
         {
             fexpr(e->lhs, x);
@@ -9916,6 +9927,11 @@ struct Gen
             u8 op = sseOp(e->op);
             if (y->kind == E_FLOAT) a.sseData(op, x, fconst(y->num));
             else if (isMem(y, &l)) a.sseMem(op, x, l.base, l.d);
+            else if (f64Item(y))
+            {
+                itemAddr(y, x + 1);
+                a.sseMem(op, x, RAX, 0);
+            }
             else
             {
                 fexpr(y, x + 1);
@@ -9942,6 +9958,23 @@ struct Gen
         }
     }
     bool noFexpr = false;
+
+    // list[i] of a []f64: read straight into an xmm register.
+    static bool f64Item(Expr* e)
+    {
+        return e->kind == E_INDEX && e->lhs->type->kind == K_LIST && e->type == TY_F64 && !hasCall(e->rhs) &&
+               !hasCall(e->lhs);
+    }
+
+    // rax = the address of the list item e, while xmm2..xmm(x-1) hold
+    // values (so the index is worked out the plain way).
+    void itemAddr(Expr* e, int x)
+    {
+        bool old = noFexpr;
+        if (x > 2) noFexpr = true;
+        indexAddr(e);
+        noFexpr = old;
+    }
 
     // Compare two decimals for a jump or setcc, as apply() does: a < b is
     // tested as b > a, so a NaN makes it false.
@@ -10374,6 +10407,19 @@ struct Gen
         if (locOf(target, &l))
         {
             setAt(l, target->type, value);
+            return;
+        }
+        // list[i] += v (and -= *= /=) of a []f64: find the item once.
+        if (f64Item(target) && farith(value) && value->lhs == target && !hasCall(value->rhs))
+        {
+            indexAddr(target);
+            Loc at = local(8);
+            a.store(RBP, at.d, RAX);
+            fexpr(value->rhs, 2);
+            a.load(RCX, RBP, at.d);
+            a.sseMem(0x10, 3, RCX, 0);
+            a.sd(sseOp(value->op), 3, 2);
+            a.sseMem(0x11, 3, RCX, 0);  // movsd [rcx], xmm3
             return;
         }
         // Work out the value, keep it, then find where it goes.
