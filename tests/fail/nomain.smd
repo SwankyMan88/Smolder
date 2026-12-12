@@ -1,0 +1,4 @@
+// A program with no main.
+helper :: fn() {
+    print("hi")
+}

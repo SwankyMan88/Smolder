@@ -1,0 +1,9 @@
+// Using a nil pointer stops the program with a clear error.
+P :: struct {
+    x = 0
+}
+main :: fn() {
+    var p: ^P = nil
+    print("before")
+    print(p.x)
+}

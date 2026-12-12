@@ -1,0 +1,1 @@
+tests\crash_index.smd:6:13: error: index 3 is outside the list (length 3)

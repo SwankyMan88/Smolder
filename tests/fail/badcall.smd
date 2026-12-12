@@ -1,0 +1,7 @@
+// Calling a function with the wrong number of values.
+add :: fn(a: int, b: int) -> int {
+    return a + b
+}
+main :: fn() {
+    print(add(1))
+}

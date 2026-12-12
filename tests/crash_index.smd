@@ -1,0 +1,7 @@
+// An index past the end of a list stops the program with a clear error.
+main :: fn() {
+    var xs = [1, 2, 3]
+    var i = 3
+    print("before")
+    print(xs[i])
+}

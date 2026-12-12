@@ -1,0 +1,3 @@
+// A brace that is never closed.
+main :: fn() {
+    print("hi")

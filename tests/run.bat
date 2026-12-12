@@ -1,15 +1,20 @@
 @echo off
 rem Compile every test and example. Those with a .out file next to them
 rem are also run (with the .in file as typed input, if there is one), and
-rem their output (and exit code) must match it:
+rem their output (and exit code) must match it. A .err file next to one
+rem holds the error text it must print as well.
+rem
+rem The programs in tests\fail must NOT compile: each one's .err file
+rem holds the error the compiler has to give.
 rem     tests\run.bat
 setlocal enabledelayedexpansion
 cd /d "%~dp0.."
 set fail=0
 set count=0
+set "tmp=%TEMP%\smolder_test"
 for %%f in (tests\*.smd examples\*.smd) do (
     set /a count+=1
-    .\smolder.exe "%%f" -o "%TEMP%\smolder_test.exe" > nul
+    .\smolder.exe "%%f" -o "%tmp%.exe" > nul
     if errorlevel 1 (
         echo FAIL %%f: does not compile
         set fail=1
@@ -19,14 +24,35 @@ for %%f in (tests\*.smd examples\*.smd) do (
     ) else (
         rem A .in file next to the test is its typed input.
         if exist "%%~dpnf.in" (
-            "%TEMP%\smolder_test.exe" < "%%~dpnf.in" > "%TEMP%\smolder_test.txt"
+            "%tmp%.exe" < "%%~dpnf.in" > "%tmp%.txt" 2> "%tmp%.err"
         ) else (
-            "%TEMP%\smolder_test.exe" < nul > "%TEMP%\smolder_test.txt"
+            "%tmp%.exe" < nul > "%tmp%.txt" 2> "%tmp%.err"
         )
-        echo exit !errorlevel!>> "%TEMP%\smolder_test.txt"
-        fc /b "%TEMP%\smolder_test.txt" "%%~dpnf.out" > nul
+        echo exit !errorlevel!>> "%tmp%.txt"
+        fc /b "%tmp%.txt" "%%~dpnf.out" > nul
         if errorlevel 1 (
             echo FAIL %%f: output differs from %%~nf.out
+            set fail=1
+        )
+        if exist "%%~dpnf.err" (
+            fc /b "%tmp%.err" "%%~dpnf.err" > nul
+            if errorlevel 1 (
+                echo FAIL %%f: error text differs from %%~nf.err
+                set fail=1
+            )
+        )
+    )
+)
+for %%f in (tests\fail\*.smd) do (
+    set /a count+=1
+    .\smolder.exe "%%f" -o "%tmp%.exe" > nul 2> "%tmp%.err"
+    if not errorlevel 1 (
+        echo FAIL %%f: compiles, but should not
+        set fail=1
+    ) else (
+        fc /b "%tmp%.err" "%%~dpnf.err" > nul
+        if errorlevel 1 (
+            echo FAIL %%f: the error differs from %%~nf.err
             set fail=1
         )
     )

@@ -1,0 +1,4 @@
+// Using a name that was never made.
+main :: fn() {
+    print(nope)
+}

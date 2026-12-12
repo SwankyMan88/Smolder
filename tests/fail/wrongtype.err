@@ -1,0 +1,1 @@
+tests\fail\wrongtype.smd:4:9: error: 'n' is int, but the value is str

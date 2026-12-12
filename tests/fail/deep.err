@@ -1,0 +1,1 @@
+tests\fail\deep.smd:3:1012: error: this is nested too deeply (more than 1000 levels)

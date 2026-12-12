@@ -1,0 +1,1 @@
+tests\fail\undefined.smd:3:11: error: unknown name 'nope'

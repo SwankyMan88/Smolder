@@ -1,0 +1,7 @@
+// Dividing by zero stops the program with a clear error.
+main :: fn() {
+    var a = 7
+    var b = 0
+    print("before")
+    print(a / b)
+}

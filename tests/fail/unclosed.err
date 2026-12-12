@@ -1,0 +1,1 @@
+tests\fail\unclosed.smd:2:14: error: this '{' is never closed
