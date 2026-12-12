@@ -63,7 +63,7 @@ smolder --version
 | `i8` `i16` `i32` | smaller signed integers |
 | `u8` `u16` `u32` | unsigned integers |
 | `f64` | 64-bit decimal number (`2.5`, `1.5e3`) |
-| `f32` | 32-bit decimal number |
+| `f32` | 32-bit decimal number (4 bytes in a list: fast for AI and graphics) |
 | `bool` | `true` or `false` |
 | `str` | text, UTF-8 |
 | `[]T` | list (grows) |

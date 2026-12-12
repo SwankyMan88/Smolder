@@ -240,9 +240,15 @@ Rules:
   (`var c: u8 = 300`), not a surprise.
 - Results wrap at run time: `u8` 255 + 1 is 0, `i8` 127 + 1 is -128.
 - Indexes, lengths and `for` ranges are `int`.
-- In a list, `bool`, `u8` and `i8` items take 1 byte each, so a
-  `[]u8` of a million items is 1 MB. Other values (and variables, struct
-  fields and arrays) take 8 bytes for now.
+- In a list or a map, `bool`, `u8` and `i8` items take 1 byte each, so
+  a `[]u8` of a million items is 1 MB, and `f32` items take 4 bytes, as
+  C's `float` does. Other values (and variables, struct fields and
+  arrays) take 8 bytes for now.
+- For number crunching (AI, graphics), a `[]f32` is half the memory of a
+  `[]f64`, and a `--speed` build works on twice as many items at once.
+  Each step is rounded to an f32, as in C, so results match C's `float`.
+  `&list[i]` of a `[]f32` gives a `^f32` that C reads as a `float*`;
+  `&` of an f32 variable or field is an error (use an f64 there).
 - `extern` functions and structs keep using C types as before; there
   a `u8` or `i32` reads as an `int` and an `f32` as an `f64`.
 

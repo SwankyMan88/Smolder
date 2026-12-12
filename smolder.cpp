@@ -561,7 +561,11 @@ static bool packed(Type t)
     return t && (t->kind == K_BOOL || (t->kind == K_INT && t->bits == 8));
 }
 
-static int itemSize(Type t) { return packed(t) ? 1 : 8 * t->slots; }
+// In a list or a map, f32 items take 4 bytes, as C's floats do, so a
+// []f32 is half the memory and loops over it use twice as many lanes.
+// A pointer to an f32 (^f32) points at 4 bytes too.
+static bool narrow(Type t) { return packed(t) || t == TY_F32; }
+static int itemSize(Type t) { return packed(t) ? 1 : t == TY_F32 ? 4 : 8 * t->slots; }
 
 // Does n fit in the int type t?
 static bool fits(Type t, int64_t n)
@@ -4234,6 +4238,8 @@ struct Checker
             bool listItem = x->kind == E_INDEX && x->lhs->type->kind == K_LIST;
             if (packed(xt) && xt->kind == K_INT && !xt->unsig && !listItem)
                 fail(e->pos, "'&' of an i8 works on list items only; use an int");
+            if (xt == TY_F32 && !listItem)
+                fail(e->pos, "'&' of an f32 works on list items only (a ^f32 points at 4 bytes, as in C); use an f64");
             if (x->kind == E_NAME && x->var) x->var->addrTaken = true;
             t = ptrTo(xt);
             break;
@@ -4857,10 +4863,10 @@ struct Checker
         }
         else if (n == "sort")
         {
-            // Small ints are kept as ints and f32s as f64s, so they
-            // share those sorts.
+            // Small ints are kept as ints, so they share that sort; f32
+            // items take 4 bytes, so they have their own.
             argCount(e, 0);
-            std::string w = packed(el) ? el->name : isInt(el) ? "int" : isFloat(el) ? "f64" : el == TY_STR ? "str" : "";
+            std::string w = packed(el) || el == TY_F32 ? el->name : isInt(el) ? "int" : isFloat(el) ? "f64" : el == TY_STR ? "str" : "";
             const char* which = w.empty() ? nullptr : w.c_str();
             if (!which) fail(e->lhs->pos, "sort works on lists of numbers and strings, not " + lt->name);
             return internalCall(e, std::string("_smolder_sort_") + which, {e->lhs->lhs});
@@ -7287,7 +7293,7 @@ static std::string preludeText()
             s.replace(at, 3, t);
         out += s;
     }
-    for (const char* t : {"int", "f64", "str", "u8", "i8"})
+    for (const char* t : {"int", "f64", "f32", "str", "u8", "i8"})
     {
         std::string s = sortSrc;
         for (size_t at = 0; (at = s.find("_T", at)) != std::string::npos; at += 2)
@@ -9328,6 +9334,11 @@ struct Gen
     // bool, u8 and i8 (see packed).
     void loadItem(int base, int off, Type t)
     {
+        if (t == TY_F32)
+        {
+            a.loadC(base, off, CK_F32);
+            return;
+        }
         if (!packed(t))
         {
             loadAt(base, off, t);
@@ -9339,7 +9350,8 @@ struct Gen
 
     void storeItem(int base, int off, Type t)
     {
-        if (packed(t)) a.store8(base, off, RAX);
+        if (t == TY_F32) a.storeC(base, off, CK_F32);
+        else if (packed(t)) a.store8(base, off, RAX);
         else storeAt(base, off, t);
     }
 
@@ -9362,9 +9374,10 @@ struct Gen
     // Is this place a packed list item (or the item a for loop is on)?
     static bool packedPlace(Expr* e)
     {
-        if (!packed(e->type)) return false;
+        if (!narrow(e->type)) return false;
         if (e->kind == E_INDEX) return e->lhs->type->kind == K_LIST;
-        if (e->kind == E_MAPAT || e->kind == E_DEREF) return true;
+        if (e->kind == E_DEREF) return true;
+        if (e->kind == E_MAPAT) return true;
         if (e->kind == E_NAME) return e->var && e->var->ref && e->var->packed;
         return false;
     }
@@ -9605,6 +9618,13 @@ struct Gen
             {
                 a.zero(RCX);
                 a.store8(RAX, 0, RCX);
+            }
+            else if (vt == TY_F32)
+            {
+                a.mov(RCX, RAX);
+                a.zero(RAX);
+                a.storeC(RCX, 0, CK_U32);  // 4 bytes of zero
+                a.mov(RAX, RCX);
             }
             else if (!needsInit(vt))
             {
@@ -10360,7 +10380,7 @@ struct Gen
         // Work out the value, keep it, then find where it goes.
         Type t = target->type;
         int32_t x;
-        bool imm = isScalar(t) && t->kind != K_LIST && isImm(value, &x);
+        bool imm = isScalar(t) && t->kind != K_LIST && t != TY_F32 && isImm(value, &x);
         Loc keep;
         if (!imm)
         {
@@ -10385,7 +10405,7 @@ struct Gen
         a.mov(RCX, RAX);
         a.load(RAX, RBP, keep.d);
         if (t->kind == K_STR) a.load(RDX, RBP, keep.d + 8);
-        if (pk) a.store8(RCX, 0, RAX);
+        if (pk) storeItem(RCX, 0, t);
         else storeAt(RCX, 0, t);
     }
 
@@ -10436,7 +10456,7 @@ struct Gen
         bool list = ct->kind == K_LIST;
         int esz = list ? itemSize(ct->elem) : 8 * slots(ct->elem);
         Var* v = s->var;
-        v->packed = list && packed(ct->elem);
+        v->packed = list && narrow(ct->elem);
         v->addr = alloc(8);
         int idx = s->var2 ? (s->var2->addr = alloc(8)) : alloc(8);
         int coll = alloc(8);  // the list header, or the array's address
@@ -11241,7 +11261,7 @@ struct Gen
         case LOP_INSERT:
         {
             Expr* item = e->args.back();
-            bool imm = isScalar(el) && el->kind != K_LIST && isImm(item, &x);
+            bool imm = isScalar(el) && el->kind != K_LIST && el != TY_F32 && isImm(item, &x);
             Loc val, at;
             if (!imm)
             {
@@ -11347,7 +11367,12 @@ struct Gen
                 a.load8(R9, RDX, 0);
                 a.store8(R8, 0, R9);
             }
-            for (int k = 0; !packed(el) && k < slots(el); k++)
+            else if (el == TY_F32)
+            {
+                a.loadC(RDX, 0, CK_U32);
+                a.storeC(R8, 0, CK_U32);
+            }
+            for (int k = 0; !narrow(el) && k < slots(el); k++)
             {
                 a.load(R9, RDX, 8 * k);
                 a.store(R8, 8 * k, R9);
@@ -12755,6 +12780,7 @@ struct LLGen
     std::string load(Type t, const std::string& a, bool pk = false, const std::string& md = "")
     {
         if (isBlock(t)) return a;
+        if (pk && t == TY_F32) return val("fpext float " + val("load float, ptr " + a + md) + " to double");
         if (pk && packed(t))
         {
             std::string b = val("load i8, ptr " + a + md);
@@ -12775,6 +12801,10 @@ struct LLGen
         if (isBlock(t))
         {
             copy(a, v, t);
+        }
+        else if (pk && t == TY_F32)
+        {
+            ins("store float " + val("fptrunc double " + v + " to float") + ", ptr " + a + md);
         }
         else if (pk && packed(t))
         {
@@ -13563,7 +13593,7 @@ struct LLGen
         std::string idx = s->var2 ? (slots[s->var2] = slot("i64")) : slot("i64");
         ins("store i64 0, ptr " + idx);
         std::string at = slots[s->var] = slot("ptr");
-        if (list && packed(el)) packedRefs.insert(s->var);
+        if (list && narrow(el)) packedRefs.insert(s->var);
         if (list) listItems[s->var] = {coll, idx, esz};
         std::string test = label(), top = label(), next = label(), end = label();
         bind(test);
@@ -13637,7 +13667,7 @@ struct LLGen
         {
         case E_NAME:
             if (!e->var) no(e->pos, "this name as a place");
-            if (pk) *pk = e->var->ref && packedRefs.count(e->var) && packed(e->type);
+            if (pk) *pk = e->var->ref && packedRefs.count(e->var) && narrow(e->type);
             return varAddr(e->var);
         case E_FIELD:
         {
@@ -13658,7 +13688,7 @@ struct LLGen
         {
             Type bt = e->lhs->type;
             bool list = bt->kind == K_LIST;
-            if (pk) *pk = list && packed(e->type);
+            if (pk) *pk = list && narrow(e->type);
             std::string i = expr(e->rhs);
             std::string data, n;
             if (list)
@@ -13684,10 +13714,10 @@ struct LLGen
             return itemAt(data, i, esz);
         }
         case E_DEREF:
-            if (pk) *pk = packed(e->type);
+            if (pk) *pk = narrow(e->type);
             return expr(e->lhs);
         case E_MAPAT:
-            if (pk) *pk = packed(e->type);
+            if (pk) *pk = narrow(e->type);
             return mapAt(e);
         default:
             if (isBlock(e->type)) return expr(e);
@@ -14288,7 +14318,7 @@ struct LLGen
             cbr(val("icmp slt i64 " + i + ", " + n), have, add);
             bind(add);
             std::string p = val("call ptr @smd_list_add(ptr " + vals + ", i64 " + itos(esz) + ")");
-            if (packed(vt)) ins("store i8 0, ptr " + p);
+            if (narrow(vt)) store(vt, p, zero(vt), true);
             else if (isBlock(vt) || vt->kind == K_LIST) initValue(vt, p);
             else store(vt, p, zero(vt));
             br(have);

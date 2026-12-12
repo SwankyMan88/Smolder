@@ -1,0 +1,5 @@
+main :: fn() {
+    var x: f32 = 1.5
+    var p = &x
+    print(p^)
+}

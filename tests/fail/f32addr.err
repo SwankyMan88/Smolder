@@ -1,0 +1,1 @@
+tests\fail\f32addr.smd:3:13: error: '&' of an f32 works on list items only (a ^f32 points at 4 bytes, as in C); use an f64
