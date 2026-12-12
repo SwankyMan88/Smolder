@@ -2681,6 +2681,7 @@ struct Checker
             {"_smolder_free", 1, TY_VOID},
             {"_smolder_cstr", 1, TY_STR},
             {"_smolder_spawn", 1, TY_INT},
+            {"_smolder_f64_bits", 1, TY_F64},
         };
         for (const Intrinsic& x : list)
             if (n == x.name) return &x;
@@ -6239,26 +6240,9 @@ sin :: fn(x: f64) -> f64 {
 
 cos :: fn(x: f64) -> f64 { sin(x + PI / 2.0) }
 
-// 2 to the power k, by squaring.
-_smolder_pow2 :: fn(k: int) -> f64 {
-    var out = 1.0
-    var base = 2.0
-    if k < 0 {
-        base = 0.5
-    }
-    var m = abs(k)
-    while m > 0 {
-        if m & 1 != 0 {
-            out *= base
-        }
-        base *= base
-        m = m >> 1
-    }
-    out
-}
-
 // e to the power x: x = k * ln 2 + r with r small, so e^x is 2^k times
-// a short series for e^r (accurate to about 1e-15).
+// a short series for e^r (accurate to about 1e-15), worked out from the
+// highest term down so it needs no division.
 exp :: fn(x: f64) -> f64 {
     if x != x {
         return x
@@ -6269,18 +6253,30 @@ exp :: fn(x: f64) -> f64 {
     if x < -745.2 {
         return 0.0
     }
-    let k = floor(x / 0.6931471805599453 + 0.5)
+    let k = floor(x * 1.4426950408889634 + 0.5)
     let r = (x - k * 0.6931471803691238) - k * 1.9082149292705877e-10
-    var term = 1.0
-    var sum = 1.0
-    for n in 1..14 {
-        term = term * r / f64(n)
-        sum += term
+    var p = 1.6059043836821613e-10
+    p = p * r + 2.08767569878681e-09
+    p = p * r + 2.505210838544172e-08
+    p = p * r + 2.755731922398589e-07
+    p = p * r + 2.7557319223985893e-06
+    p = p * r + 2.48015873015873e-05
+    p = p * r + 0.0001984126984126984
+    p = p * r + 0.001388888888888889
+    p = p * r + 0.008333333333333333
+    p = p * r + 0.041666666666666664
+    p = p * r + 0.16666666666666666
+    p = p * r + 0.5
+    p = p * r + 1.0
+    p = p * r + 1.0
+    let n = int(k)
+    if n > 1023 {
+        return p * _smolder_f64_bits((n + 1022) << 52) * 2.0
     }
-    if k < -1000.0 {
-        return sum * _smolder_pow2(int(k) + 200) * _smolder_pow2(-200)
+    if n < -1022 {
+        return p * _smolder_f64_bits((n + 1223) << 52) * _smolder_f64_bits(823 << 52)
     }
-    sum * _smolder_pow2(int(k))
+    p * _smolder_f64_bits((n + 1023) << 52)
 }
 
 // The natural log of x: x = m * 2^e with m near 1, then a short series
@@ -11618,6 +11614,10 @@ struct Gen
             usedCmdline = true;
             a.call(rtCmdline);
         }
+        else if (n == "_smolder_f64_bits")
+        {
+            expr(e->args[0]);  // an f64 is kept in rax as its bits already
+        }
         else if (n == "_smolder_alloc" || n == "_smolder_free")
         {
             usedHeap = true;
@@ -14439,6 +14439,7 @@ struct LLGen
         if (n == "_smolder_key_pressed") return val("call i64 @smd_key_pressed(i64 " + arg(0) + ")");
         if (n == "_smolder_alloc") return val("ptrtoint ptr " + val("call ptr @smd_alloc(i64 " + arg(0) + ")") + " to i64");
         if (n == "_smolder_free") { ins("call void @smd_free(ptr " + val("inttoptr i64 " + arg(0) + " to ptr") + ")"); return ""; }
+        if (n == "_smolder_f64_bits") return val("bitcast i64 " + arg(0) + " to double");
         if (n == "_smolder_spawn") return val("call i64 @smd_spawn(ptr " + arg(0) + ")");
         if (n == "_smolder_read_chunk" || n == "_smolder_cmdline" || n == "_smolder_cstr")
         {
@@ -14706,7 +14707,7 @@ static int runTool(const std::vector<std::string>& args)
 }
 
 // Build the .exe from LLVM IR with clang and lld. Returns "" or an error.
-static std::string speedBuild(const std::string& ll, const std::string& out, bool gui,
+static std::string speedBuild(const std::string& ll, const std::string& out, bool gui, bool native,
                                const std::map<std::string, std::set<std::string>>& imports)
 {
     std::string bin = findLlvm();
@@ -14737,6 +14738,10 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
                                      // usually goes the same way costs less than a cmov chain.
                                      "-mllvm", "-x86-cmov-converter-force-all",
                                      dir + "program.ll", dir + "speed_rt.c"};
+    // --native: every instruction this processor has (AVX2 and wider
+    // vectors on most), for a program that will run on this computer.
+    // Floats are not fused (no FMA), so the answers stay the same.
+    if (native) args.push_back("-march=native");
     for (auto& [dll, fns] : imports)
     {
         std::string base = dll.substr(0, dll.find_last_of('.'));
@@ -14959,6 +14964,8 @@ static void usage()
             "         --window                       no console window (for raylib games)\n"
             "         --speed                        build with LLVM for the fastest program\n"
             "                                        (Smolder Speed download; part of the language so far)\n"
+            "         --native                       a speed build using all of this processor\n"
+            "                                        (AVX2...); it may not run on older ones\n"
             "         --profile                      time every function while it runs;\n"
             "                                        results go to <name>.profile\n");
 }
@@ -14970,6 +14977,7 @@ int main(int argc, char** argv)
     bool stats = false;
     bool gui = false;
     bool speed = false;  // --speed: LLVM builds the .exe
+    bool native = false; // --native: a speed build for this processor only
     bool keepLl = false; // --ll: also keep the LLVM IR, as game.ll
     bool profile = false;
     std::string src, out;
@@ -14997,6 +15005,10 @@ int main(int argc, char** argv)
         else if (x == "--speed")
         {
             speed = true;
+        }
+        else if (x == "--native")
+        {
+            native = speed = true;
         }
         else if (x == "--ll")
         {
@@ -15065,7 +15077,7 @@ int main(int argc, char** argv)
                 fclose(f);
             }
         }
-        std::string err = speedBuild(ll, out, gui, lg.imports);
+        std::string err = speedBuild(ll, out, gui, native, lg.imports);
         if (!err.empty())
         {
             fprintf(stderr, "error: %s\n", err.c_str());
