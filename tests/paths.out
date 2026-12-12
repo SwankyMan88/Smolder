@@ -1,0 +1,12 @@
+nested: true true
+write: true true
+read: [xy] exists true
+is_file: true false, is_dir: false true
+["café ünï.txt", "dé"]
+["café ünï.txt", "dé"]
+empty path is the current folder: true
+file_exists on a folder: true
+delete: true false
+remove: true true true true
+gone: false
+exit 0

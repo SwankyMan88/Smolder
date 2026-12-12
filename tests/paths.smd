@@ -1,0 +1,18 @@
+// File and folder names with any letters, folders made inside folders,
+// paths that end in a slash, and is_file against is_dir.
+
+main :: fn() {
+    var top = "smolder_paths_tmp"
+    print("nested: {make_dir(top + "\\dé\\日本/inner")} {is_dir(top + "\\dé\\日本\\inner")}")
+    var name = top + "\\café ünï.txt"
+    print("write: {write_file(name, "x")} {append_file(name, "y")}")
+    print("read: [{read_file(name)}] exists {file_exists(name)}")
+    print("is_file: {is_file(name)} {is_file(top)}, is_dir: {is_dir(name)} {is_dir(top + "/")}")
+    print(list_dir(top))
+    print(list_dir(top + "\\"))
+    print("empty path is the current folder: {list_dir("").len == list_dir(".").len}")
+    print("file_exists on a folder: {file_exists(top)}")
+    print("delete: {delete_file(name)} {file_exists(name)}")
+    print("remove: {remove_dir(top + "\\dé\\日本\\inner")} {remove_dir(top + "\\dé\\日本")} {remove_dir(top + "\\dé/")} {remove_dir(top)}")
+    print("gone: {is_dir(top)}")
+}

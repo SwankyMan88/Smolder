@@ -472,7 +472,8 @@ write_file("save.txt", "level 3\n")    // true if it worked
 append_file("save.txt", "score 40\n")
 var text = read_file("save.txt")       // "" if it cannot be read
 for line in text.lines() { }
-file_exists("save.txt")
+file_exists("save.txt")                // true for a file or a folder
+is_file("save.txt")                    // true only for a file
 delete_file("save.txt")
 ```
 
@@ -480,6 +481,7 @@ Folders:
 
 ```
 make_dir("saves")                  // true if it was made
+make_dir("saves\\2026\\june")       // folders above it are made too
 if is_dir("saves") { }
 for name in list_dir("saves") { }  // files and folders, sorted, without . and ..
 remove_dir("saves")                // only when it is empty
@@ -498,7 +500,10 @@ for word in args() {
 Options for the compiler go before the file name (`smolder run
 --profile game.smd`); words after it go to the program.
 
-File names are relative to the folder the program runs in. `read_line`
+File names are relative to the folder the program runs in, and may use
+any letters (`"cafÃ©.txt"`, `"æ—¥æœ¬\\ã‚¹ã‚³ã‚¢.txt"`). `\\` and `/` both
+separate folders, a slash at the end of a folder name is fine, and `""`
+is the current folder. `read_line`
 writes out any waiting output first, so a prompt made with `write`
 shows before the user types. See `examples/todo.smd`.
 
@@ -940,7 +945,7 @@ Press the Profile button (the pulse icon next to Run, or Ctrl+F5) in
 VS Code, or run `smolder run --profile game.smd`. The program runs as
 usual; when it ends:
 
-- each function's line shows `33.1 ms self (88.5%) · 33.1 ms total ·
+- each function's line shows `33.1 ms self (88.5%) Â· 33.1 ms total Â·
   200 calls`, and the three slowest are highlighted,
 - the Output panel ("Smolder Profile") lists every function, slowest
   first,

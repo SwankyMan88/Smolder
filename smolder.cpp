@@ -6320,21 +6320,63 @@ args :: fn() -> []str {
     out
 }
 
-_smolder_find_first :: extern "KERNEL32.dll" "FindFirstFileA" fn(pattern: str, data: i64) -> i64
-_smolder_find_next :: extern "KERNEL32.dll" "FindNextFileA" fn(h: i64, data: i64) -> i32
+_smolder_find_first :: extern "KERNEL32.dll" "FindFirstFileW" fn(pattern: i64, data: i64) -> i64
+_smolder_find_next :: extern "KERNEL32.dll" "FindNextFileW" fn(h: i64, data: i64) -> i32
 _smolder_find_close :: extern "KERNEL32.dll" "FindClose" fn(h: i64) -> i32
-_smolder_make_dir :: extern "KERNEL32.dll" "CreateDirectoryA" fn(path: str, security: i64) -> i32
-_smolder_remove_dir :: extern "KERNEL32.dll" "RemoveDirectoryA" fn(path: str) -> i32
-_smolder_attrs :: extern "KERNEL32.dll" "GetFileAttributesA" fn(path: str) -> u32
+_smolder_make_dir :: extern "KERNEL32.dll" "CreateDirectoryW" fn(path: i64, security: i64) -> i32
+_smolder_remove_dir :: extern "KERNEL32.dll" "RemoveDirectoryW" fn(path: i64) -> i32
+_smolder_attrs :: extern "KERNEL32.dll" "GetFileAttributesW" fn(path: i64) -> u32
+_smolder_to_wide :: extern "KERNEL32.dll" "MultiByteToWideChar" fn(cp: i32, flags: i32, text: str, n: i32, out: i64, room: i32) -> i32
+_smolder_from_wide :: extern "KERNEL32.dll" "WideCharToMultiByte" fn(cp: i32, flags: i32, text: i64, n: i32, out: i64, room: i32, a: i64, b: i64) -> i32
+
+// A path as Windows' wide text (UTF-16, a 0 at the end), so names with
+// any letters work. Free it with _smolder_free.
+_smolder_wide :: fn(path: str) -> i64 {
+    var n = _smolder_to_wide(65001, 0, path, -1, 0, 0)
+    var w = _smolder_alloc(n * 2 + 2)
+    _smolder_to_wide(65001, 0, path, -1, w, n)
+    w
+}
+
+// Wide text from Windows back to a str.
+_smolder_narrow :: fn(w: i64) -> str {
+    var n = _smolder_from_wide(65001, 0, w, -1, 0, 0, 0, 0)
+    var out = _smolder_alloc(n + 1)
+    _smolder_from_wide(65001, 0, w, -1, out, n, 0, 0)
+    var s = "{_smolder_cstr(out)}"
+    _smolder_free(out)
+    s
+}
+
+// A folder path without a slash at the end; "" is the current folder.
+_smolder_folder :: fn(path: str) -> str {
+    var p = path
+    while p.len > 1 && (p[p.len - 1] == 92 || p[p.len - 1] == 47) {
+        p = p.slice(0, p.len - 1)
+    }
+    if p == "" {
+        p = "."
+    }
+    p
+}
+
+_smolder_attrs_of :: fn(path: str) -> int {
+    var w = _smolder_wide(path)
+    var a = int(_smolder_attrs(w))
+    _smolder_free(w)
+    a
+}
 
 // The names in a folder (files and folders, without . and ..), sorted.
 list_dir :: fn(path: str) -> []str {
     var out: []str
-    var data = _smolder_alloc(320)  // WIN32_FIND_DATAA; the name is at 44
-    var h = _smolder_find_first(path + "\\*", data)
+    var data = _smolder_alloc(592)  // WIN32_FIND_DATAW; the name is at 44
+    var w = _smolder_wide(_smolder_folder(path) + "\\*")
+    var h = _smolder_find_first(w, data)
+    _smolder_free(w)
     if h != -1 {
         while true {
-            var name = "{_smolder_cstr(data + 44)}"
+            var name = _smolder_narrow(data + 44)
             if name != "." && name != ".." {
                 out.add(name)
             }
@@ -6351,15 +6393,40 @@ list_dir :: fn(path: str) -> []str {
 
 // True if path is a folder.
 is_dir :: fn(path: str) -> bool {
-    var a = _smolder_attrs(path)
+    var a = _smolder_attrs_of(_smolder_folder(path))
     a != 0xFFFFFFFF && a & 16 != 0
 }
 
-// Make a folder; true if it worked (false if it is already there).
-make_dir :: fn(path: str) -> bool { _smolder_make_dir(path, 0) != 0 }
+// True if path is a file (not a folder).
+is_file :: fn(path: str) -> bool {
+    var a = _smolder_attrs_of(path)
+    a != 0xFFFFFFFF && a & 16 == 0
+}
+
+// Make a folder, and any folders above it that are missing. True if
+// it worked (false if it is already there).
+make_dir :: fn(path: str) -> bool {
+    var p = _smolder_folder(path)
+    var cut = p.len - 1
+    while cut > 0 && p[cut] != 92 && p[cut] != 47 {
+        cut -= 1
+    }
+    if cut > 0 && !is_dir(p.slice(0, cut)) {
+        make_dir(p.slice(0, cut))
+    }
+    var w = _smolder_wide(p)
+    var ok = _smolder_make_dir(w, 0) != 0
+    _smolder_free(w)
+    ok
+}
 
 // Remove an empty folder; true if it worked.
-remove_dir :: fn(path: str) -> bool { _smolder_remove_dir(path) != 0 }
+remove_dir :: fn(path: str) -> bool {
+    var w = _smolder_wide(_smolder_folder(path))
+    var ok = _smolder_remove_dir(w) != 0
+    _smolder_free(w)
+    ok
+}
 
 _smolder_log2 :: fn(n: int) -> int {
     var k = 0
@@ -6694,6 +6761,7 @@ struct Gen
     u32 guard = 0;       // its stack guarantee, in bytes
     int rtPanic = -1, rtBuildAdd = -1, rtBuildEnd = -1, rtArena = -1;
     int rtStrEq = -1, rtReadChunk = -1;
+    int rtWide = -1;  // a file name as Windows' wide text
     int rtCstr = -1, rtReadFile = -1, rtWriteFile = -1, rtAppendFile = -1;
     int rtFileExists = -1, rtDeleteFile = -1;
     int initLabel = -1;  // sets up global variables
@@ -6891,6 +6959,7 @@ struct Gen
         }
         if (usedFiles)
         {
+            wideFn();
             fileFns();
             usedBuild = true;
         }
@@ -7762,6 +7831,39 @@ struct Gen
         a.ret();
     }
 
+    // wide(rcx = text, rdx = length) -> rax: the UTF-8 text as UTF-16
+    // with a 0 at the end, so file names with any letters work.
+    void wideFn()
+    {
+        rtWide = a.label();
+        a.bind(rtWide);
+        frameStart(32);
+        a.imm(IM_SUB, RSP, 16);                 // room for 6 arguments
+        a.store(RBP, -8, RCX);
+        a.store(RBP, -16, RDX);
+        a.lea(RCX, RDX, 1);
+        a.op(OP_ADD, RCX, RCX);                 // 2 bytes a letter, and the 0
+        a.call(rtArena);
+        a.store(RBP, -24, RAX);
+        a.movImm(RCX, 65001);                   // from UTF-8
+        a.zero(RDX);
+        a.load(R8, RBP, -8);
+        a.load(R9, RBP, -16);
+        a.load(RAX, RBP, -24);
+        a.store(RSP, 32, RAX);
+        a.load(RAX, RBP, -16);
+        a.store(RSP, 40, RAX);
+        a.callImport("KERNEL32.dll", "MultiByteToWideChar");
+        a.op(OP_ADD, RAX, RAX);                 // letters made -> bytes
+        a.load(RCX, RBP, -24);
+        a.op(OP_ADD, RCX, RAX);
+        a.storeImm8(RCX, 0, 0);
+        a.storeImm8(RCX, 1, 0);
+        a.load(RAX, RBP, -24);
+        a.leave();
+        a.ret();
+    }
+
     void fileFns()
     {
         // read_file(rcx, rdx = name) -> rax, rdx: the whole file, or "".
@@ -7769,7 +7871,7 @@ struct Gen
         a.bind(rtReadFile);
         frameStart(32);
         a.imm(IM_SUB, RSP, 16);                 // room for 7 arguments
-        a.call(rtCstr);
+        a.call(rtWide);
         a.mov(RCX, RAX);
         a.movImm(RDX, 0x80000000);             // GENERIC_READ
         a.movImm(R8, 1);                       // others may read too
@@ -7777,7 +7879,7 @@ struct Gen
         a.storeRspImm(32, 3);                 // OPEN_EXISTING
         a.storeRspImm(40, 0x80);              // FILE_ATTRIBUTE_NORMAL
         a.storeRspImm(48, 0);
-        a.callImport("KERNEL32.dll", "CreateFileA");
+        a.callImport("KERNEL32.dll", "CreateFileW");
         a.imm(IM_CMP, RAX, -1);
         a.jcc(CC_E, failRead);
         a.store(RBP, -8, RAX);                  // handle
@@ -7821,7 +7923,7 @@ struct Gen
         a.store(RBP, -8, R8);
         a.store(RBP, -16, R9);
         a.store(RBP, -24, R10);
-        a.call(rtCstr);
+        a.call(rtWide);
         a.mov(RCX, RAX);
         a.load(RAX, RBP, -24);
         a.test(RAX);
@@ -7838,22 +7940,33 @@ struct Gen
         a.zero(R9);
         a.storeRspImm(40, 0x80);
         a.storeRspImm(48, 0);
-        a.callImport("KERNEL32.dll", "CreateFileA");
+        a.callImport("KERNEL32.dll", "CreateFileW");
         a.imm(IM_CMP, RAX, -1);
         a.jcc(CC_E, failWrite);
         a.store(RBP, -32, RAX);                 // handle
         a.mov(RCX, RAX);
         a.load(RDX, RBP, -8);
         a.load(R8, RBP, -16);
+        a.storeImm(RBP, -40, 0);
         a.lea(R9, RBP, -40);
         a.storeRspImm(32, 0);
         a.callImport("KERNEL32.dll", "WriteFile");
         a.store(RBP, -48, RAX);
         a.load(RCX, RBP, -32);
         a.callImport("KERNEL32.dll", "CloseHandle");
+        // It worked if WriteFile said so and wrote every byte.
+        int failed = a.label(), wrote = a.label();
         a.load(RAX, RBP, -48);
         a.test(RAX);
-        a.setcc(CC_NE);
+        a.jcc(CC_E, failed);
+        a.load(RAX, RBP, -40);
+        a.load(RDX, RBP, -16);
+        a.op(OP_CMP, RAX, RDX);
+        a.setcc(CC_E);
+        a.jmp(wrote);
+        a.bind(failed);
+        a.zero(RAX);
+        a.bind(wrote);
         a.leave();
         a.ret();
         a.bind(failWrite);
@@ -7864,9 +7977,9 @@ struct Gen
         // file_exists / delete_file(rcx, rdx = name) -> rax.
         a.bind(rtFileExists);
         frameStart(0);
-        a.call(rtCstr);
+        a.call(rtWide);
         a.mov(RCX, RAX);
-        a.callImport("KERNEL32.dll", "GetFileAttributesA");
+        a.callImport("KERNEL32.dll", "GetFileAttributesW");
         a.c.bytes({0x83, 0xF8, 0xFF});          // cmp eax, -1 (not found)
         a.setcc(CC_NE);
         a.leave();
@@ -7874,9 +7987,9 @@ struct Gen
 
         a.bind(rtDeleteFile);
         frameStart(0);
-        a.call(rtCstr);
+        a.call(rtWide);
         a.mov(RCX, RAX);
-        a.callImport("KERNEL32.dll", "DeleteFileA");
+        a.callImport("KERNEL32.dll", "DeleteFileW");
         a.test(RAX);
         a.setcc(CC_NE);
         a.leave();
@@ -11352,6 +11465,7 @@ static bool readFile(const std::string& path, std::string& out)
 static const char* speedRt = R"RT(
 typedef long long i64;
 typedef unsigned long long u64;
+typedef unsigned short u16;
 typedef struct { char* data; i64 len; i64 cap; } List;
 __declspec(dllimport) void* __stdcall GetStdHandle(unsigned);
 __declspec(dllimport) int __stdcall WriteFile(void*, const void*, unsigned, unsigned*, void*);
@@ -11497,11 +11611,12 @@ void smd_list_remove(List* l, i64 i, i64 size, const char* where, i64 wn) {
 void smd_list_free(List* l);
 
 // ---- files, input, time, threads ----
-__declspec(dllimport) void* __stdcall CreateFileA(const char*, unsigned, unsigned, void*, unsigned, unsigned, void*);
+__declspec(dllimport) void* __stdcall CreateFileW(const u16*, unsigned, unsigned, void*, unsigned, unsigned, void*);
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned, unsigned, const char*, int, u16*, int);
 __declspec(dllimport) int __stdcall ReadFile(void*, void*, unsigned, unsigned*, void*);
 __declspec(dllimport) int __stdcall CloseHandle(void*);
-__declspec(dllimport) unsigned __stdcall GetFileAttributesA(const char*);
-__declspec(dllimport) int __stdcall DeleteFileA(const char*);
+__declspec(dllimport) unsigned __stdcall GetFileAttributesW(const u16*);
+__declspec(dllimport) int __stdcall DeleteFileW(const u16*);
 __declspec(dllimport) int __stdcall QueryPerformanceCounter(i64*);
 __declspec(dllimport) int __stdcall QueryPerformanceFrequency(i64*);
 __declspec(dllimport) void __stdcall Sleep(unsigned);
@@ -11513,9 +11628,19 @@ char* smd_cstr(const char* p, i64 n) {
     memcpy(c, p, (u64)n);
     return c;
 }
+void smd_free(void* p);
+// A file name as Windows' wide text (UTF-16, a 0 at the end), so names
+// with any letters work. Freed by the caller.
+static u16* smd_wide(const char* p, i64 n) {
+    u16* w = (u16*)smd_alloc(2 * n + 2);
+    int got = n ? MultiByteToWideChar(65001, 0, p, (int)n, w, (int)n) : 0;
+    w[got] = 0;
+    return w;
+}
 void smd_read_file(Buf* b, const char* name, i64 nn) {
-    char* c = smd_cstr(name, nn);
-    void* h = CreateFileA(c, 0x80000000, 1, 0, 3, 0x80, 0);
+    u16* c = smd_wide(name, nn);
+    void* h = CreateFileW(c, 0x80000000, 1, 0, 3, 0x80, 0);
+    smd_free(c);
     if (h == (void*)-1) return;
     char t[4096];  // small: the speed build has no stack probes
     unsigned got;
@@ -11523,8 +11648,9 @@ void smd_read_file(Buf* b, const char* name, i64 nn) {
     CloseHandle(h);
 }
 i64 smd_write_file(const char* name, i64 nn, const char* p, i64 n, i64 append) {
-    char* c = smd_cstr(name, nn);
-    void* h = CreateFileA(c, 0x40000000, 0, 0, append ? 4 : 2, 0x80, 0);
+    u16* c = smd_wide(name, nn);
+    void* h = CreateFileW(c, 0x40000000, 0, 0, append ? 4 : 2, 0x80, 0);
+    smd_free(c);
     if (h == (void*)-1) return 0;
     if (append) SetFilePointer(h, 0, 0, 2);
     unsigned done;
@@ -11532,8 +11658,18 @@ i64 smd_write_file(const char* name, i64 nn, const char* p, i64 n, i64 append) {
     CloseHandle(h);
     return ok && done == (unsigned)n;
 }
-i64 smd_file_exists(const char* name, i64 nn) { return GetFileAttributesA(smd_cstr(name, nn)) != 0xFFFFFFFF; }
-i64 smd_delete_file(const char* name, i64 nn) { return DeleteFileA(smd_cstr(name, nn)) != 0; }
+i64 smd_file_exists(const char* name, i64 nn) {
+    u16* c = smd_wide(name, nn);
+    i64 r = GetFileAttributesW(c) != 0xFFFFFFFF;
+    smd_free(c);
+    return r;
+}
+i64 smd_delete_file(const char* name, i64 nn) {
+    u16* c = smd_wide(name, nn);
+    i64 r = DeleteFileW(c) != 0;
+    smd_free(c);
+    return r;
+}
 void smd_read_chunk(Buf* b) {
     char t[4096];
     unsigned got = 0;
@@ -11679,8 +11815,8 @@ void smd_start(void) {
 static const char* speedKernel32[] = {
     "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapAlloc", "HeapReAlloc",
     "SetThreadStackGuarantee", "SetUnhandledExceptionFilter",
-    "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileA", "ReadFile",
-    "CloseHandle", "GetFileAttributesA", "DeleteFileA", "QueryPerformanceCounter",
+    "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "ReadFile",
+    "CloseHandle", "GetFileAttributesW", "DeleteFileW", "MultiByteToWideChar", "QueryPerformanceCounter",
     "QueryPerformanceFrequency", "Sleep", "GetCommandLineA", "CreateThread", "SetFilePointer",
 };
 
