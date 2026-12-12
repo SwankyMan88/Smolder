@@ -160,7 +160,7 @@ Rules:
   `random`. A program's own function, global or constant can also take
   the name of a library function (`log`, `exp`, `sort_by`...): in that
   program's file, its own wins. Words the compiler handles itself
-  (`print`, `len`, `free`...) cannot be taken.
+  (`print`, `new`, `free`...) cannot be taken.
 - Globals cost nothing in the .exe file: they live in a section that
   Windows fills with zeros when the program starts.
 
