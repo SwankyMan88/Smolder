@@ -1108,6 +1108,8 @@ No garbage collector.
   `defer free(list)` frees it at the end of the block.
 - A `"{...}"` string made at run time is kept until the program ends.
   Printing, `write` and `draw` with `"{...}"` use no memory at all.
+  Joining onto the string made just before (`s = s + "x"` in a loop)
+  goes on in place, so it is quick and uses little memory.
 - `new(T)` makes a single value on the heap; `free(p)` gives it back
   (see "Pointers").
 
