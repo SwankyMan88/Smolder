@@ -62,12 +62,13 @@ Linus has 80 HP
 
 <p align="center"><img src="docs/images/exe-size.svg" alt="Hello world .exe size: Smolder 1 KB, g++ 18 KB, g++ static 1,013 KB" width="760"></p>
 <p align="center"><img src="docs/images/compile-speed.svg" alt="Compile time for 140,000 lines: Smolder 0.5 s, g++ -O0 7.0 s, g++ -O2 39.4 s" width="760"></p>
-<p align="center"><img src="docs/images/run-speed.svg" alt="Run time: Smolder against g++ -O0 and -O2 on four programs" width="760"></p>
+<p align="center"><img src="docs/images/run-speed.svg" alt="Run time: Smolder Lite and Speed against g++ -O0 and -O2 on four programs" width="760"></p>
 
-Smolder's programs beat unoptimized C++ on loops, decimal math and the
-sieve, and stay close on calls. Optimized C++ is still 2-3× faster;
-closing that gap is on the [roadmap](DESIGN.md). The
-programs are in [bench/](bench), and `bench\run.ps1` measures them.
+Smolder Lite beats unoptimized C++ on all four programs except calls,
+where it is even. Smolder Speed beats gcc -O2 on the loop (165 ms
+against 288), matches it on the physics, and is within 1.3× on fib and
+the sieve. The programs are in [bench/](bench), and `bench\run.ps1`
+measures them.
 
 ### The same program, side by side
 
