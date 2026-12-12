@@ -17,6 +17,11 @@
 //
 // House rules for this file are in STYLE.md.
 
+// Bump these two for a release: smolder --version prints them.
+#define VERSION "0.8"
+#define UPDATED "2026-12-12"
+#define HOLDER "SwankyMan88"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -42,7 +47,7 @@ using u64 = uint64_t;
 // ---------------------------------------------------------------
 
 // Source files: 0 is the built-in library, 1 the program, then imports.
-static std::vector<std::string> gFiles;
+static std::vector<std::string> fileNames;
 
 struct Pos
 {
@@ -53,7 +58,7 @@ struct Pos
 
 static std::string fileName(int f)
 {
-    return f >= 0 && f < (int)gFiles.size() ? gFiles[f] : "?";
+    return f >= 0 && f < (int)fileNames.size() ? fileNames[f] : "?";
 }
 
 // Print "file:line:col: error: msg" and stop.
@@ -506,36 +511,36 @@ struct TypeInfo
 
 using Type = TypeInfo*;
 
-static TypeInfo tiVoid(K_VOID, "nothing", 0);
-static TypeInfo tiInt(K_INT, "int", 1);
-static TypeInfo tiBool(K_BOOL, "bool", 1);
-static TypeInfo tiStr(K_STR, "str", 2);  // pointer and length
-static TypeInfo tiF64(K_FLOAT, "f64", 1);
+static TypeInfo voidInfo(K_VOID, "nothing", 0);
+static TypeInfo intInfo(K_INT, "int", 1);
+static TypeInfo boolInfo(K_BOOL, "bool", 1);
+static TypeInfo strInfo(K_STR, "str", 2);  // pointer and length
+static TypeInfo f64Info(K_FLOAT, "f64", 1);
 
 // Small numbers. Each still takes a whole slot (8 bytes), but every
 // result is cut to its size, so a u8 goes 255 + 1 = 0. An f32 is kept
 // as an f64 rounded to f32 after each step, which gives exactly the
 // f32 answer.
-static TypeInfo tiI8(K_INT, "i8", 1, 8), tiI16(K_INT, "i16", 1, 16), tiI32(K_INT, "i32", 1, 32);
-static TypeInfo tiU8(K_INT, "u8", 1, 8, true), tiU16(K_INT, "u16", 1, 16, true),
-    tiU32(K_INT, "u32", 1, 32, true);
-static TypeInfo tiF32(K_FLOAT, "f32", 1, 32);
+static TypeInfo i8Info(K_INT, "i8", 1, 8), i16Info(K_INT, "i16", 1, 16), i32Info(K_INT, "i32", 1, 32);
+static TypeInfo u8Info(K_INT, "u8", 1, 8, true), u16Info(K_INT, "u16", 1, 16, true),
+    u32Info(K_INT, "u32", 1, 32, true);
+static TypeInfo f32Info(K_FLOAT, "f32", 1, 32);
 
 static Type const TY_NONE = nullptr;
-static Type const TY_VOID = &tiVoid;
-static Type const TY_INT = &tiInt;
-static Type const TY_BOOL = &tiBool;
-static Type const TY_STR = &tiStr;
-static Type const TY_F64 = &tiF64;
-static Type const TY_F32 = &tiF32;
+static Type const TY_VOID = &voidInfo;
+static Type const TY_INT = &intInfo;
+static Type const TY_BOOL = &boolInfo;
+static Type const TY_STR = &strInfo;
+static Type const TY_F64 = &f64Info;
+static Type const TY_F32 = &f32Info;
 
 // Number types by name; i64 is another name for int.
 static Type numType(const std::string& n)
 {
     static const std::pair<const char*, Type> names[] = {
-        {"int", &tiInt}, {"i64", &tiInt}, {"f64", &tiF64}, {"f32", &tiF32},
-        {"i8", &tiI8}, {"i16", &tiI16}, {"i32", &tiI32},
-        {"u8", &tiU8}, {"u16", &tiU16}, {"u32", &tiU32},
+        {"int", &intInfo}, {"i64", &intInfo}, {"f64", &f64Info}, {"f32", &f32Info},
+        {"i8", &i8Info}, {"i16", &i16Info}, {"i32", &i32Info},
+        {"u8", &u8Info}, {"u16", &u16Info}, {"u32", &u32Info},
     };
     for (auto& x : names)
         if (n == x.first) return x.second;
@@ -3007,7 +3012,7 @@ struct Checker
                 v.type = want;
             }
             if (c->type == TY_F64 && want == TY_F32) v = {TY_F32, numBits(TY_F32, bitsF64(v.num)), ""};
-            return isFloat(want) && c->type == TY_INT ? valF(v, want) : v;
+            return isFloat(want) && c->type == TY_INT ? asFloat(v, want) : v;
         }
         case E_FIELD:
         {
@@ -3059,8 +3064,8 @@ struct Checker
             Val l = eval(e->lhs, isNum(want) ? want : TY_NONE);
             Val r = eval(e->rhs, l.type);
             // everything here is a constant, so ints join floats freely
-            if (isFloat(l.type) && isInt(r.type)) r = valF(r, l.type);
-            if (isFloat(r.type) && isInt(l.type)) l = valF(l, r.type);
+            if (isFloat(l.type) && isInt(r.type)) r = asFloat(r, l.type);
+            if (isFloat(r.type) && isInt(l.type)) l = asFloat(l, r.type);
             Type t = binaryType(e, l.type, r.type);
             if (isFloat(l.type))
             {
@@ -3112,7 +3117,7 @@ struct Checker
     }
 
     // An int constant as the float type ft.
-    static Val valF(Val v, Type ft)
+    static Val asFloat(Val v, Type ft)
     {
         if (isInt(v.type)) return {ft, numBits(ft, (double)v.num), ""};
         return v;
@@ -5474,7 +5479,7 @@ struct Asm
         case CK_U16: case CK_I16: c.b(0x66); if (hi) c.b(0x41); c.b(0x89); mem(0, base, disp); break;
         case CK_U32: case CK_I32: if (hi) c.b(0x41); c.b(0x89); mem(0, base, disp); break;
         case CK_F32:
-            movqX(0, RAX);
+            toXmm(0, RAX);
             c.bytes({0xF2, 0x0F, 0x5A, 0xC0});  // cvtsd2ss xmm0, xmm0
             c.b(0xF3);
             if (hi) c.b(0x41);
@@ -5489,13 +5494,13 @@ struct Asm
     void f32ToF64()
     {
         c.bytes({0xF3, 0x0F, 0x5A, 0xC0});  // cvtss2sd xmm0, xmm0
-        movqR(RAX, 0);
+        fromXmm(RAX, 0);
     }
 
     // rax (an f64's bits) -> eax (a float's bits)
     void f64ToF32()
     {
-        movqX(0, RAX);
+        toXmm(0, RAX);
         c.bytes({0xF2, 0x0F, 0x5A, 0xC0});  // cvtsd2ss xmm0, xmm0
         c.bytes({0x66, 0x0F, 0x7E, 0xC0});  // movd eax, xmm0
     }
@@ -5512,7 +5517,7 @@ struct Asm
         case CK_U32: c.bytes({0x89, 0xC0}); break;                      // mov eax, eax
         case CK_I32: c.bytes({0x48, 0x63, 0xC0}); break;                // movsxd rax, eax
         case CK_F32: f32ToF64(); break;
-        case CK_F64: movqR(RAX, 0); break;
+        case CK_F64: fromXmm(RAX, 0); break;
         default: break;
         }
     }
@@ -5523,8 +5528,8 @@ struct Asm
     // ---- f64 (SSE2) ----
 
     // movq xmm, r64 / movq r64, xmm
-    void movqX(int x, int r) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x6E}); modrm(x, r); }
-    void movqR(int r, int x) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x7E}); modrm(x, r); }
+    void toXmm(int x, int r) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x6E}); modrm(x, r); }
+    void fromXmm(int r, int x) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x7E}); modrm(x, r); }
 
     // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E, sqrtsd 0x51
     void sd(u8 op, int d, int s) { c.bytes({0xF2, 0x0F, op}); modrm(d, s); }
@@ -5533,7 +5538,7 @@ struct Asm
 
     // F2 0F op with a memory operand: movsd load 0x10 / store 0x11,
     // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E.
-    void sdMem(u8 op, int x, int base, int disp)
+    void sseMem(u8 op, int x, int base, int disp)
     {
         c.b(0xF2);
         if (base >= 8 && base != GLOBAL) c.b(0x41);
@@ -5542,7 +5547,7 @@ struct Asm
     }
 
     // The same with a constant in the data section.
-    void sdData(u8 op, int x, size_t off)
+    void sseData(u8 op, int x, size_t off)
     {
         c.bytes({0xF2, 0x0F, op});
         ripData(x, off);
@@ -8239,7 +8244,7 @@ struct Gen
         if (!noFexpr && isFloat(t) && farith(e) && !hasCall(e->rhs))
         {
             fexpr(e, 2);
-            a.movqR(reg, 2);
+            a.fromXmm(reg, 2);
             return;
         }
         if (isImm(e, &x))
@@ -8736,7 +8741,7 @@ struct Gen
         if (isFloat(t) && !noFexpr)
         {
             fexpr(e, 2);
-            a.sdMem(0x11, 2, l.base, l.d);  // movsd [place], xmm2
+            a.sseMem(0x11, 2, l.base, l.d);  // movsd [place], xmm2
             return;
         }
         // x = x + 1 and x = x - 1 change the value in place.
@@ -8882,7 +8887,7 @@ struct Gen
         return at;
     }
 
-    static u8 sdOp(Tok op)
+    static u8 sseOp(Tok op)
     {
         switch (op)
         {
@@ -8905,23 +8910,23 @@ struct Gen
         int r;
         if (e->kind == E_FLOAT)
         {
-            a.sdData(0x10, x, fconst(e->num));
+            a.sseData(0x10, x, fconst(e->num));
         }
         else if (regOf(e, &r))
         {
-            a.movqX(x, r);
+            a.toXmm(x, r);
         }
         else if (isMem(e, &l))
         {
-            a.sdMem(0x10, x, l.base, l.d);
+            a.sseMem(0x10, x, l.base, l.d);
         }
         else if (farith(e) && x < 7 && !hasCall(e->rhs))
         {
             fexpr(e->lhs, x);
             Expr* y = e->rhs;
-            u8 op = sdOp(e->op);
-            if (y->kind == E_FLOAT) a.sdData(op, x, fconst(y->num));
-            else if (isMem(y, &l)) a.sdMem(op, x, l.base, l.d);
+            u8 op = sseOp(e->op);
+            if (y->kind == E_FLOAT) a.sseData(op, x, fconst(y->num));
+            else if (isMem(y, &l)) a.sseMem(op, x, l.base, l.d);
             else
             {
                 fexpr(y, x + 1);
@@ -8932,9 +8937,9 @@ struct Gen
         else if (e->kind == E_UNARY && e->op == T_MINUS && isFloat(e->type))
         {
             fexpr(e->lhs, x);
-            a.movqR(RAX, x);
+            a.fromXmm(RAX, x);
             a.bitOp(7, RAX, 63);  // flip the sign bit
-            a.movqX(x, RAX);
+            a.toXmm(x, RAX);
         }
         else
         {
@@ -8944,7 +8949,7 @@ struct Gen
             if (x > 2) noFexpr = true;
             expr(e);
             noFexpr = old;
-            a.movqX(x, RAX);
+            a.toXmm(x, RAX);
         }
     }
     bool noFexpr = false;
@@ -8971,9 +8976,9 @@ struct Gen
         if (isCompare(op)) return;
         if (t == TY_F32)
         {
-            a.movqX(0, RAX);
+            a.toXmm(0, RAX);
             a.roundF32(0);
-            a.movqR(RAX, 0);
+            a.fromXmm(RAX, 0);
         }
         else if (isSmall(t) && op != T_AMP && op != T_PIPE && op != T_TILDE && op != T_SHR)
         {
@@ -8985,10 +8990,10 @@ struct Gen
     {
         if (isFloat(t))
         {
-            a.movqX(0, RAX);
+            a.toXmm(0, RAX);
             if (o.kind == IN_REG)
             {
-                a.movqX(1, o.r);
+                a.toXmm(1, o.r);
             }
             else if (o.kind == IN_MEM)
             {
@@ -8997,7 +9002,7 @@ struct Gen
             else
             {
                 loadOperand(RCX, o);
-                a.movqX(1, RCX);
+                a.toXmm(1, RCX);
             }
             switch (op)
             {
@@ -9009,7 +9014,7 @@ struct Gen
             case T_LT: case T_LE: a.ucomisd(1, 0); return;
             default: a.ucomisd(0, 1); return;
             }
-            a.movqR(RAX, 0);
+            a.fromXmm(RAX, 0);
             return;
         }
         switch (op)
@@ -9804,7 +9809,7 @@ struct Gen
         if (!noFexpr && farith(e) && !hasCall(e->rhs))
         {
             fexpr(e, 2);
-            a.movqR(RAX, 2);
+            a.fromXmm(RAX, 2);
             return;
         }
         if (!noFexpr && isFloat(t) && isCompare(op) && !hasCall(e->rhs)) fcompare(e);
@@ -10018,7 +10023,7 @@ struct Gen
             else if (floats[i])
             {
                 a.load(RAX, RBP, words[i]);
-                a.movqX((int)i, RAX);
+                a.toXmm((int)i, RAX);
             }
             else
             {
@@ -10401,7 +10406,7 @@ struct Gen
             Type from = e->args[0]->type;
             if (isInt(to) && isFloat(from))
             {
-                a.movqX(0, RAX);
+                a.toXmm(0, RAX);
                 a.cvttsd2si(RAX, 0);
                 cut(to);
             }
@@ -10409,13 +10414,13 @@ struct Gen
             {
                 a.cvtsi2sd(0, RAX);
                 if (to == TY_F32) a.roundF32(0);
-                a.movqR(RAX, 0);
+                a.fromXmm(RAX, 0);
             }
             else if (to == TY_F32 && from == TY_F64)
             {
-                a.movqX(0, RAX);
+                a.toXmm(0, RAX);
                 a.roundF32(0);
-                a.movqR(RAX, 0);
+                a.fromXmm(RAX, 0);
             }
             else if (isSmall(to) && from != to)
             {
@@ -10459,10 +10464,10 @@ struct Gen
         else if (n == "sqrt" || n == "floor" || n == "ceil")
         {
             expr(e->args[0]);
-            a.movqX(0, RAX);
+            a.toXmm(0, RAX);
             if (n == "sqrt") a.sd(0x51, 0, 0);
             else a.roundsd(0, 0, n == "floor" ? 9 : 10);
-            a.movqR(RAX, 0);
+            a.fromXmm(RAX, 0);
         }
         else if (n == "min" || n == "max" || n == "clamp")
         {
@@ -10487,18 +10492,18 @@ struct Gen
             a.pop(RAX);
             if (f)
             {
-                a.movqX(0, RAX);
+                a.toXmm(0, RAX);
                 if (n != "min")
                 {
-                    a.movqX(1, RDX);
+                    a.toXmm(1, RDX);
                     a.c.bytes({0xF2, 0x0F, 0x5F, 0xC1});    // maxsd xmm0, xmm1
                 }
                 if (n != "max")
                 {
-                    a.movqX(1, RCX);
+                    a.toXmm(1, RCX);
                     a.c.bytes({0xF2, 0x0F, 0x5D, 0xC1});    // minsd xmm0, xmm1
                 }
-                a.movqR(RAX, 0);
+                a.fromXmm(RAX, 0);
             }
             else
             {
@@ -11623,6 +11628,13 @@ struct LLGen
     {
         return val("getelementptr i8, ptr " + p + ", i64 " + off);
     }
+
+    // The address of item i in a block of items: data + i * size.
+    std::string itemAt(const std::string& data, const std::string& i, int size)
+    {
+        std::string off = val("mul i64 " + i + ", " + itos(size));
+        return gepv(data, off);
+    }
     static std::string fbits(int64_t bits)
     {
         char b[32];
@@ -11781,7 +11793,7 @@ struct LLGen
     {
         return makeStr(load(ptrTy(), b), load(TY_INT, gep(b, 8)));
     }
-    void bText(const std::string& b, const std::string& s)
+    void putText(const std::string& b, const std::string& s)
     {
         if (s.empty()) return;
         ins("call void @smd_b_str(ptr " + b + ", ptr " + strPtr(s) + ", i64 " + itos((int64_t)s.size()) + ")");
@@ -11863,7 +11875,7 @@ struct LLGen
         {
             // As the lite build does: normal colours and the cursor back.
             std::string b = newBuf();
-            bText(b, "\x1b[0m\x1b[?25h");
+            putText(b, "\x1b[0m\x1b[?25h");
             ins("call void @smd_b_line(ptr " + b + ", i64 0)");
         }
         ins("ret i64 " + code);
@@ -12181,11 +12193,14 @@ struct LLGen
             int esz = itemSize(el);
             std::string lo = load(TY_INT, i);
             std::string d = val("sub i64 " + hi + ", " + lo);
-            std::string n = val("select i1 " + val("icmp sgt i64 " + d + ", 0") + ", i64 " + d + ", i64 0");
+            // How many items: b - a, or none when the range runs backwards.
+            std::string more = val("icmp sgt i64 " + d + ", 0");
+            std::string n = val("select i1 " + more + ", i64 " + d + ", i64 0");
             std::string l = expr(c->self);
             ins("call void @smd_list_reserve(ptr " + l + ", i64 " + n + ", i64 " + itos(esz) + ")");
             std::string len = hload(TY_INT, gep(l, 8));
-            std::string base = gepv(hload(ptrTy(), l), val("mul i64 " + len + ", " + itos(esz)));
+            std::string data = hload(ptrTy(), l);
+            std::string base = itemAt(data, len, esz);
             std::string k = slot("i64");
             ins("store i64 0, ptr " + k);
             std::string test = label(), top = label(), end = label();
@@ -12196,7 +12211,8 @@ struct LLGen
             bind(top);
             ins("store i64 " + val("add i64 " + lo + ", " + kv) + ", ptr " + i);
             std::string x = expr(c->args[0]);
-            store(el, gepv(base, val("mul i64 " + kv + ", " + itos(esz))), x, true, ITEM);
+            std::string at = itemAt(base, kv, esz);
+            store(el, at, x, true, ITEM);
             ins("store i64 " + val("add i64 " + kv + ", 1") + ", ptr " + k);
             br(test);
             bind(end);
@@ -12236,7 +12252,8 @@ struct LLGen
         cbr(val("icmp slt i64 " + i + ", " + n), top, end);
         bind(top);
         std::string data = list ? hload(ptrTy(), coll) : coll;
-        ins("store ptr " + gepv(data, val("mul i64 " + i + ", " + itos(esz))) + ", ptr " + at);
+        std::string item = itemAt(data, i, esz);
+        ins("store ptr " + item + ", ptr " + at);
         loops.push_back({next, end, s->label, defers.size()});
         block(s->body);
         loops.pop_back();
@@ -12341,7 +12358,7 @@ struct LLGen
             panic(0, i, n, e->pos);
             bind(ok);
             int esz = list ? itemSize(e->type) : 8 * e->type->slots;
-            return gepv(data, val("mul i64 " + i + ", " + itos(esz)));
+            return itemAt(data, i, esz);
         }
         case E_DEREF:
             if (pk) *pk = packed(e->type);
@@ -12822,8 +12839,8 @@ struct LLGen
             std::string last = val("sub i64 " + load(TY_INT, gep(vals, 8)) + ", 1");
             ins("store i64 " + last + ", ptr " + gep(vals, 8));
             std::string data = load(ptrTy(), vals);
-            std::string from = gepv(data, val("mul i64 " + last + ", " + itos(esz)));
-            std::string to = gepv(data, val("mul i64 " + i + ", " + itos(esz)));
+            std::string from = itemAt(data, last, esz);
+            std::string to = itemAt(data, i, esz);
             ins("call void @llvm.memcpy.p0.p0.i64(ptr " + to + ", ptr " + from + ", i64 " + itos(esz) + ", i1 false)");
             bind(end);
             return "";
@@ -12876,7 +12893,8 @@ struct LLGen
         std::string fast = label(), slow = label(), done = label();
         cbr(val("icmp slt i64 " + n + ", " + cap), fast, slow);
         bind(fast);
-        std::string p1 = gepv(hload(ptrTy(), l), val("mul i64 " + n + ", " + itos(esz)));
+        std::string data = hload(ptrTy(), l);
+        std::string p1 = itemAt(data, n, esz);
         ins("store i64 " + val("add i64 " + n + ", 1") + ", ptr " + gep(l, 8) + HEAD);
         br(done);
         bind(slow);
@@ -12920,7 +12938,9 @@ struct LLGen
         }
         bind(have);
         std::string vals = load(ptrTy(), gep(place(e->lhs, nullptr), 8 * MAP_VALS));
-        ins("store ptr " + gepv(load(ptrTy(), vals), val("mul i64 " + i + ", " + itos(esz))) + ", ptr " + r);
+        std::string data = load(ptrTy(), vals);
+        std::string item = itemAt(data, i, esz);
+        ins("store ptr " + item + ", ptr " + r);
         bind(done);
         return load(ptrTy(), r);
     }
@@ -12951,7 +12971,7 @@ struct LLGen
         {
             console = true;
             std::string b = newBuf();
-            bText(b, e->text);
+            putText(b, e->text);
             ins("call void @smd_b_line(ptr " + b + ", i64 0)");
             return "";
         }
@@ -13074,7 +13094,7 @@ struct LLGen
         }
         if (x->kind == E_STR)
         {
-            bText(b, x->text);
+            putText(b, x->text);
             return;
         }
         writeTyped(b, x->type, expr(x), false);
@@ -13096,9 +13116,9 @@ struct LLGen
         }
         else if (t->kind == K_STR)
         {
-            if (quote) bText(b, "\"");
+            if (quote) putText(b, "\"");
             ins("call void @smd_b_str(ptr " + b + ", ptr " + sptr(v) + ", i64 " + slen(v) + ")");
-            if (quote) bText(b, "\"");
+            if (quote) putText(b, "\"");
         }
         else if (t->kind == K_ENUM)
         {
@@ -13113,15 +13133,15 @@ struct LLGen
             std::string nil = label(), some = label(), end = label();
             cbr(val("icmp eq ptr " + v + ", null"), nil, some);
             bind(nil);
-            bText(b, "nil");
+            putText(b, "nil");
             br(end);
             bind(some);
-            bText(b, t->name);
+            putText(b, t->name);
             bind(end);
         }
         else if (t->kind == K_FN)
         {
-            bText(b, t->name);
+            putText(b, t->name);
         }
         else
         {
@@ -13170,20 +13190,20 @@ struct LLGen
         std::string b = "%b", v = "%v";
         if (isMap(t))
         {
-            bText(b, "{");
+            putText(b, "{");
             std::string keys = load(ptrTy(), gep(v, 8 * MAP_KEYS)), vals = load(ptrTy(), gep(v, 8 * MAP_VALS));
             each(keys, [&](const std::string& i)
             {
                 std::string first = label(), go = label();
                 cbr(val("icmp eq i64 " + i + ", 0"), first, go);
                 bind(go);
-                bText(b, ", ");
+                putText(b, ", ");
                 bind(first);
                 writeItem(b, t->key, keys, i);
-                bText(b, ": ");
+                putText(b, ": ");
                 writeItem(b, t->elem, vals, i);
             });
-            bText(b, "}");
+            putText(b, "}");
         }
         else if (isTagged(t))
         {
@@ -13195,14 +13215,14 @@ struct LLGen
                 std::string yes = label(), next = label();
                 cbr(val("icmp eq i64 " + tag + ", " + itos((int64_t)k)), yes, next);
                 bind(yes);
-                bText(b, en->items[k]);
+                putText(b, en->items[k]);
                 auto& d = en->data[k];
                 for (size_t j = 0; j < d.size(); j++)
                 {
-                    bText(b, j ? ", " : "(");
+                    putText(b, j ? ", " : "(");
                     writeTyped(b, d[j]->type, load(d[j]->type, gep(v, d[j]->off)), true);
                 }
-                if (!d.empty()) bText(b, ")");
+                if (!d.empty()) putText(b, ")");
                 br(end);
                 bind(next);
             }
@@ -13210,28 +13230,28 @@ struct LLGen
         }
         else if (t->kind == K_STRUCT)
         {
-            bText(b, t->name + "{");
+            putText(b, t->name + "{");
             const std::vector<Field*>& fs = t->st->fields;
             for (size_t k = 0; k < fs.size(); k++)
             {
                 Field* f = fs[k];
-                bText(b, (k ? ", " : "") + f->name + " = ");
+                putText(b, (k ? ", " : "") + f->name + " = ");
                 std::string a = gep(v, f->off);
                 writeTyped(b, f->type, f->ck ? loadC(f->ck, a) : load(f->type, a), true);
             }
-            bText(b, "}");
+            putText(b, "}");
         }
         else  // a list or an array
         {
-            bText(b, "[");
+            putText(b, "[");
             auto one = [&](const std::string& i, const std::string& data) {
                 std::string first = label(), go = label();
                 cbr(val("icmp eq i64 " + i + ", 0"), first, go);
                 bind(go);
-                bText(b, ", ");
+                putText(b, ", ");
                 bind(first);
                 int esz = t->kind == K_LIST ? itemSize(t->elem) : 8 * t->elem->slots;
-                std::string a = gepv(data, val("mul i64 " + i + ", " + itos(esz)));
+                std::string a = itemAt(data, i, esz);
                 writeTyped(b, t->elem, load(t->elem, a, t->kind == K_LIST), true);
             };
             if (t->kind == K_LIST)
@@ -13252,7 +13272,7 @@ struct LLGen
                 br(test);
                 bind(end);
             }
-            bText(b, "]");
+            putText(b, "]");
         }
         ins("ret void");
         term = true;
@@ -13268,7 +13288,8 @@ struct LLGen
     // Item i of the list at l, written.
     void writeItem(const std::string& b, Type el, const std::string& l, const std::string& i)
     {
-        std::string a = gepv(load(ptrTy(), l), val("mul i64 " + i + ", " + itos(itemSize(el))));
+        std::string data = load(ptrTy(), l);
+        std::string a = itemAt(data, i, itemSize(el));
         writeTyped(b, el, load(el, a, true), true);
     }
 
@@ -13410,7 +13431,7 @@ static std::string findImport(const std::string& from, std::string name)
 // so they are set up first.
 static void loadProgram(Module& mod, const std::string& src, const std::string& text)
 {
-    gFiles = {"<smolder library>", src};
+    fileNames = {"<smolder library>", src};
     loadFile(mod, 0, preludeText(), true);
     loadFile(mod, 1, text, false);
 
@@ -13418,7 +13439,7 @@ static void loadProgram(Module& mod, const std::string& src, const std::string& 
     for (size_t k = 0; k < mod.imports.size(); k++)
     {
         ImportDecl im = mod.imports[k];  // a copy: loading adds to the list
-        std::string path = findImport(gFiles[im.pos.file], im.path);
+        std::string path = findImport(fileNames[im.pos.file], im.path);
         if (path.empty())
         {
             std::string name = im.path;
@@ -13434,8 +13455,8 @@ static void loadProgram(Module& mod, const std::string& src, const std::string& 
         {
             std::string body;
             if (!readFile(path, body)) fail(im.pos, "cannot read " + path);
-            id = (int)gFiles.size();
-            gFiles.push_back(path);
+            id = (int)fileNames.size();
+            fileNames.push_back(path);
             full.push_back(fp);
             loadFile(mod, id, body, false);
         }
@@ -13443,8 +13464,8 @@ static void loadProgram(Module& mod, const std::string& src, const std::string& 
     }
 
     // Order files so that imported ones come first.
-    std::vector<int> rank(gFiles.size(), -1);
-    std::vector<bool> busy(gFiles.size(), false);
+    std::vector<int> rank(fileNames.size(), -1);
+    std::vector<bool> busy(fileNames.size(), false);
     int next = 0;
     auto visit = [&](auto& self, int f) -> void {
         if (rank[f] >= 0 || busy[f]) return;
@@ -13454,7 +13475,7 @@ static void loadProgram(Module& mod, const std::string& src, const std::string& 
         rank[f] = next++;
     };
     visit(visit, 0);
-    for (int f = 1; f < (int)gFiles.size(); f++) visit(visit, f);
+    for (int f = 1; f < (int)fileNames.size(); f++) visit(visit, f);
     std::stable_sort(mod.globals.begin(), mod.globals.end(), [&](Stmt* a, Stmt* b)
     {
         return rank[a->var->pos.file] < rank[b->var->pos.file];
@@ -13538,14 +13559,27 @@ static std::string exePath(const std::string& src)
     return src + ".exe";
 }
 
+// Who made it, which one it is, and what it was built with:
+// the first thing you see, like gcc --version.
+static void banner(FILE* to)
+{
+    fprintf(to,
+            "Smolder " VERSION " (updated " UPDATED ")\n"
+            "Copyright (c) 2026 " HOLDER ". MIT License: free to use, change and share;\n"
+            "comes with no warranty. See LICENSE for the full text.\n"
+            "Target: x86_64-windows. Built %s with g++ %s, C++%ld.\n\n",
+            __DATE__, __VERSION__, (long)(__cplusplus / 100 % 100));
+}
+
 static void usage()
 {
+    banner(stderr);
     fprintf(stderr,
-            "Smolder compiler\n"
             "usage: smolder <file.smd> [-o out.exe]   build an .exe\n"
             "       smolder run <file.smd> [words]     build and run it; the words go to\n"
             "                                          the program (see args())\n"
-            "options: --stats                        show what is in the .exe\n"
+            "options: --version                      who made it, which version, built when\n"
+            "         --stats                        show what is in the .exe\n"
             "         --window                       no console window (for raylib games)\n"
             "         --speed                        build with LLVM for the fastest program\n"
             "                                        (Smolder Speed download; part of the language so far)\n"
@@ -13590,6 +13624,11 @@ int main(int argc, char** argv)
         else if (x == "--stats")
         {
             stats = true;
+        }
+        else if (x == "--version" || x == "-v")
+        {
+            banner(stdout);
+            return 0;
         }
         else if (x == "-h" || x == "--help")
         {

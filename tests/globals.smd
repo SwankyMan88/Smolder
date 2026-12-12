@@ -86,7 +86,9 @@ main :: fn() {
         }
     }
     print("5 frames at 100 fps took at least 30 ms: {time_ms() - t0 >= 30}")
-    print("frame_count {frame_count()}, frame_ms in range: {frame_ms() >= 5 && frame_ms() < 200}")
+    // A frame that starts late (Windows can sleep 15 ms past the time asked)
+    // lets the next one start right away, so a single frame can be 0 ms.
+    print("frame_count {frame_count()}, frame_ms in range: {frame_ms() >= 0 && frame_ms() < 200}")
 
     write("no new line, ")
     write(42)
