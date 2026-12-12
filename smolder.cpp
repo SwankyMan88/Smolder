@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
@@ -6897,14 +6898,9 @@ struct Gen
         if (usedBuild) buildFns();
         if (usedLists || usedBuild || usedHeap) heapFns();
         if (usedStrEq) strEqFn();
-        // Any program that calls functions can run out of stack: catch
+        // A function that can call itself can run out of stack: catch
         // that (and other crashes) and say so in plain words.
-        bool crash = usedPanic || !mainFn->calls.empty();
-        if (crash)
-        {
-            usedPanic = true;
-            crashFn();
-        }
+        if (anyRecursion()) crashFn();
         if (usedPanic) panicFn();
         writeFn();
         directFn();
@@ -7270,6 +7266,25 @@ struct Gen
         writeText("\n");
         a.movImm(RCX, 1);
         a.jmp(rtExit);
+    }
+
+    // True if some function can end up calling itself, directly or
+    // through others: a walk of the call graph that looks for a loop.
+    bool anyRecursion()
+    {
+        std::map<Fn*, int> state;  // 1: on the current path, 2: done
+        std::function<bool(Fn*)> walk = [&](Fn* f)
+        {
+            int& s = state[f];
+            if (s == 1) return true;
+            if (s == 2) return false;
+            s = 1;
+            for (Fn* g : f->calls)
+                if (walk(g)) return true;
+            s = 2;
+            return false;
+        };
+        return walk(mainFn);
     }
 
     // Windows calls this with rcx = the crash's details when the
