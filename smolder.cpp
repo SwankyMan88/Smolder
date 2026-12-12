@@ -6821,7 +6821,8 @@ struct Gen
     int rtListNew = -1, rtListMake = -1, rtListAdd = -1, rtListInsert = -1;
     int rtListRemove = -1, rtListPop = -1, rtListFree = -1;
     int rtCrash = -1;   // set when the program has a crash handler
-    int rtOverflow = -1;  // the first look at a crash: stack overflows only
+    int rtOverflow = -1;  // the first look at a crash
+    u32 imageSpan = 0;    // rtOverflow's offset in the image, then the image's size
     u32 guard = 0;       // its stack guarantee, in bytes
     int rtPanic = -1, rtBuildAdd = -1, rtBuildEnd = -1, rtArena = -1;
     int rtStrEq = -1, rtReadChunk = -1;
@@ -7033,7 +7034,7 @@ struct Gen
         if (usedStrEq) strEqFn();
         // A function that can call itself can run out of stack: catch
         // that (and other crashes) and say so in plain words.
-        if (anyRecursion()) crashFn();
+        if (anyRecursion() || usedLists || usedHeap || threads) crashFn();
         if (usedPanic) panicFn();
         writeFn();
         directFn();
@@ -7092,6 +7093,20 @@ struct Gen
             a.callImport("KERNEL32.dll", "SetThreadStackGuarantee");
             a.leaLabel(RCX, rtCrash);
             a.callImport("KERNEL32.dll", "SetUnhandledExceptionFilter");
+            // The image's base and size, for telling our own code apart:
+            // GetModuleHandle(0) is the base; the size is in its header.
+            a.zero(RCX);
+            a.callImport("KERNEL32.dll", "GetModuleHandleA");
+            a.leaLabel(RDX, rtOverflow);
+            a.op(OP_SUB, RDX, RAX);
+            a.store(GLOBAL, (int)imageSpan, RDX);
+            a.movImm(R11, 0xFFFFFFFF);
+            a.load(RCX, RAX, 0x3C);               // e_lfanew
+            a.op(OP_AND, RCX, R11);
+            a.op(OP_ADD, RCX, RAX);
+            a.load(RDX, RCX, 0x50);               // SizeOfImage
+            a.op(OP_AND, RDX, R11);
+            a.store(GLOBAL, (int)imageSpan + 8, RDX);
             a.movImm(RCX, 1);
             a.leaLabel(RDX, rtOverflow);
             a.callImport("KERNEL32.dll", "AddVectoredExceptionHandler");
@@ -7427,19 +7442,34 @@ struct Gen
         rtCrash = a.label();
         rtOverflow = a.label();
         guard = p.addBss(8);
+        imageSpan = p.addBss(16);
 
         // Windows asks this one first, before it looks for anyone else.
-        // It takes stack overflows and nothing more: other crashes may be
-        // caught on purpose inside a DLL (a graphics driver, say).
-        int mine = a.label();
+        // It takes stack overflows, and bad memory use inside this .exe's
+        // own code. Anything else is left alone: a DLL (a graphics driver,
+        // say) may cause and catch its own on purpose.
+        int mine = a.label(), notOurs = a.label();
         a.bind(rtOverflow);
-        a.load(RAX, RCX, 0);
-        a.load(RAX, RAX, 0);
+        a.load(R8, RCX, 0);                   // the exception record
+        a.load(RAX, R8, 0);
         a.movImm(RDX, 0xFFFFFFFF);
         a.op(OP_AND, RAX, RDX);
         a.movImm(RDX, 0xC00000FD);
         a.op(OP_CMP, RAX, RDX);
         a.jcc(CC_E, mine);
+        a.movImm(RDX, 0xC0000005);
+        a.op(OP_CMP, RAX, RDX);
+        a.jcc(CC_NE, notOurs);
+        // Where it happened, as an offset into this .exe's image.
+        a.load(R9, R8, 16);                   // the faulting address
+        a.leaLabel(RAX, rtOverflow);
+        a.load(RDX, GLOBAL, (int)imageSpan);  // code start .. end, set at start
+        a.op(OP_SUB, RAX, RDX);               // rax = the image base
+        a.op(OP_SUB, R9, RAX);
+        a.load(RDX, GLOBAL, (int)imageSpan + 8);
+        a.op(OP_CMP, R9, RDX);
+        a.jcc(CC_B, mine);                    // inside the image: ours
+        a.bind(notOurs);
         a.zero(RAX);                          // not ours: keep looking
         a.ret();
         a.bind(mine);
