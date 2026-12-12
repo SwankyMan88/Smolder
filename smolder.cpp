@@ -19,7 +19,7 @@
 // House rules for this file are in STYLE.md.
 
 // Bump these two for a release: smolder --version prints them.
-#define VERSION "0.10.0"
+#define VERSION "1.0.0"
 #define UPDATED "2026-12-12"
 #define HOLDER "SwankyMan88"
 

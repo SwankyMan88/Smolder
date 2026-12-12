@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Smolder.Setup" version="0.10.0.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="Smolder.Setup" version="1.0.0.0" processorArchitecture="amd64"/>
   <description>Smolder Setup</description>
   <!-- Runs as the user: no admin prompt (a program named setup would get one otherwise). -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
