@@ -682,8 +682,9 @@ var q: Player                      // all defaults
 ```
 
 Fields in a literal can be split by `,` or by new lines. A field
-default must be a simple value (a number, string, bool, enum member
-or constant).
+default is a value worked out when compiling (a number, string, bool,
+enum member, constant, or math on those), or a struct literal made of
+them: `pos = Vec2{ x = 1.0 }`. A list field starts empty.
 
 Structs are values: `var b = a` copies, and a function gets its own
 copy of a struct argument.

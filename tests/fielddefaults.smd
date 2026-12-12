@@ -1,0 +1,36 @@
+// Field defaults that are struct literals, worked out in other ways
+// of making a struct too.
+V :: struct {
+    x = 0.0
+    y = 5.0
+}
+Tag :: struct {
+    name = "none"
+    at = V{ y = 1.0 }
+}
+LIMIT :: 10
+P :: struct {
+    name = "bob"
+    hp = LIMIT * 2
+    pos = V{ x = 1.5 }
+    tag = Tag{ name = "hero", at = V{ x = 3.0 } }
+    items: []int
+}
+show :: fn(p: P) {
+    print("{p.name} {p.hp} ({p.pos.x}, {p.pos.y}) {p.tag.name} ({p.tag.at.x}, {p.tag.at.y}) {p.items}")
+}
+var kept: P
+main :: fn() {
+    show(P{})
+    show(P{ pos = V{ x = 9.0, y = 9.0 }, hp = 1 })
+    var p: P
+    p.items.add(4)
+    show(p)
+    var ps: [2]P
+    show(ps[1])
+    var list = [P{}, P{ name = "amy" }]
+    show(list[1])
+    show(kept)
+    var t = Tag{}
+    print("{t.name} {t.at.x} {t.at.y}")
+}

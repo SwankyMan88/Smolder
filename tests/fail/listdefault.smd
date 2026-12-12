@@ -1,0 +1,7 @@
+// A list field can't have a default yet: it starts empty.
+P :: struct {
+    items = [1, 2, 3]
+}
+main :: fn() {
+    var p = P{}
+}

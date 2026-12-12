@@ -1,0 +1,1 @@
+tests\fail\listdefault.smd:3:13: error: a list field starts empty; add to it after making the struct

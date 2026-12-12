@@ -755,6 +755,17 @@ struct Field
     bool hasDef = false;    // the default, worked out while compiling
     int64_t num = 0;
     std::string text;
+    // A default written as a struct literal (pos = Vec2{ x = 1.0 }): the
+    // struct's own defaults, then these fields set over them, each at
+    // its offset inside this field.
+    struct Sub;
+    std::vector<Sub> subs;
+};
+
+struct Field::Sub
+{
+    int off = 0;
+    Field value;  // its type, and the default (hasDef, num, text)
 };
 
 struct StructDecl
@@ -3003,10 +3014,21 @@ struct Checker
                     fail(f->pos, "field '" + f->name + "' is already in '" + s->name + "'");
 
             Type t = resolve(f->texpr);
-            if (f->init)
+            if (f->init && f->init->kind == E_STRUCTLIT)
             {
-                if (f->init->kind == E_STRUCTLIT)
-                    fail(f->init->pos, "a field default must be a simple value for now");
+                Type lt = literalType(f->init);
+                if (t && t != lt)
+                    fail(f->init->pos, "field '" + f->name + "' is " + typeName(t) +
+                                       ", but the default is " + typeName(lt));
+                t = lt;
+                layout(t->st);
+                defaults(f->init, t, 0, f->subs);
+                f->hasDef = true;
+            }
+            else if (f->init)
+            {
+                if (f->init->kind == E_LIST)
+                    fail(f->init->pos, "a list field starts empty; add to it after making the struct");
                 Val v = eval(f->init, t);
                 if (t && v.type != t)
                 {
@@ -4683,6 +4705,90 @@ struct Checker
         }
         e->self = e->lhs->lhs;
         return ret;
+    }
+
+    // A struct literal used as a field default: each value it sets,
+    // worked out now, at its offset (literals inside it are followed).
+    void defaults(Expr* e, Type st, int base, std::vector<Field::Sub>& out)
+    {
+        for (size_t k = 0; k < e->args.size(); k++)
+        {
+            Field* g = findField(st, e->names[k]);
+            if (!g) fail(e->namePos[k], st->name + " has no field '" + e->names[k] + "'");
+            Expr* x = e->args[k];
+            if (x->kind == E_STRUCTLIT)
+            {
+                Type lt = literalType(x);
+                if (lt != g->type)
+                    fail(x->pos, "'" + g->name + "' is " + typeName(g->type) + ", but this is " + typeName(lt));
+                natural(lt, base + g->off, out);  // what g's own default set, undone
+                defaults(x, lt, base + g->off, out);
+                continue;
+            }
+            if (g->type->kind == K_LIST || g->type->kind == K_ARRAY || isMap(g->type))
+                fail(x->pos, "a list field starts empty; add to it after making the struct");
+            Val v = eval(x, g->type);
+            if (v.type != g->type)
+                fail(x->pos, "'" + g->name + "' is " + typeName(g->type) + ", but this is " + typeName(v.type));
+            Field::Sub s;
+            s.off = base + g->off;
+            s.value.type = g->type;
+            s.value.hasDef = true;
+            s.value.num = v.num;
+            s.value.text = v.text;
+            out.push_back(s);
+        }
+    }
+
+    // Set every plain field of a struct st at base to st's own defaults
+    // (for a literal written over a field whose default was another one).
+    void natural(Type st, int base, std::vector<Field::Sub>& out)
+    {
+        if (st->st->cLayout) return;
+        for (Field* h : st->st->fields)
+        {
+            Type ht = h->type;
+            if (ht->kind == K_STRUCT)
+            {
+                natural(ht, base + h->off, out);
+                for (Field::Sub& s : h->subs)
+                {
+                    Field::Sub c = s;
+                    c.off += base + h->off;
+                    out.push_back(c);
+                }
+            }
+            else if (ht->kind != K_LIST && ht->kind != K_ARRAY && !isMap(ht))
+            {
+                Field::Sub c;
+                c.off = base + h->off;
+                c.value.type = ht;
+                c.value.hasDef = h->hasDef;
+                c.value.num = h->num;
+                c.value.text = h->text;
+                out.push_back(c);
+            }
+        }
+    }
+
+    // The struct a literal names.
+    Type literalType(Expr* e)
+    {
+        Type st;
+        {
+            int f = file;
+            if (!e->qual.empty())
+            {
+                auto im = imports.find({file, e->qual});
+                if (im == imports.end()) fail(e->pos, "unknown import '" + e->qual + "'");
+                f = im->second;
+                notPrivate(e->text, e->pos);
+            }
+            InFile in(file, f);
+            st = types.get(e->text);
+        }
+        if (!st || st->kind != K_STRUCT) fail(e->pos, "unknown struct '" + e->text + "'");
+        return st;
     }
 
     Type structLit(Expr* e)
@@ -8873,7 +8979,7 @@ struct Gen
         for (Field* f : t->st->fields)
         {
             if (needsInit(f->type)) return true;
-            if (f->hasDef && (f->num != 0 || !f->text.empty())) return true;
+            if (f->hasDef && (f->num != 0 || !f->text.empty() || !f->subs.empty())) return true;
         }
         return false;
     }
@@ -8989,6 +9095,7 @@ struct Gen
         else
         {
             initValue(t, base, d);
+            for (Field::Sub& s : f->subs) initField(&s.value, base, d + s.off);
         }
     }
 
@@ -12683,7 +12790,11 @@ struct LLGen
         if (f->hasDef && t->kind == K_STR) store(t, a, strVal(f->text));
         else if (f->hasDef && isFloat(t)) store(t, a, fbits(f->num));
         else if (f->hasDef && !isBlock(t) && t->kind != K_LIST) store(t, a, ty(t) == "ptr" ? "null" : itos(f->num));
-        else initValue(t, a);
+        else
+        {
+            initValue(t, a);
+            for (Field::Sub& s : f->subs) initField(&s.value, gep(a, s.off));
+        }
     }
 
     void stmt(Stmt* s)
