@@ -1,0 +1,1 @@
+tests\fail\itemptr_field.smd:16:13: error: 'h.p' points at an item of 'xs' (line 14), but the list can grow on line 15, which moves its items; take the & again after that, or keep the index instead

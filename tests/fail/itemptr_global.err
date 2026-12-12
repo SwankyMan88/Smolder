@@ -1,0 +1,1 @@
+tests\fail\itemptr_global.smd:9:11: error: 'p' points at an item of 'all' (line 7), but the list can grow on line 8, which moves its items; take the & again after that, or keep the index instead

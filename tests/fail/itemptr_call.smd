@@ -1,0 +1,10 @@
+// The list is grown by a function it is handed to.
+more :: fn(xs: []int) {
+    xs.add(1)
+}
+main :: fn() {
+    var xs = [1, 2, 3]
+    let p = &xs[0]
+    more(xs)
+    print(p^)
+}

@@ -1,0 +1,17 @@
+// A pointer kept in a struct's field; the list grows two calls down.
+H :: struct {
+    p: ^int
+}
+deeper :: fn(ys: []int) {
+    ys.add(2)
+}
+more :: fn(xs: []int) {
+    deeper(xs)
+}
+main :: fn() {
+    var xs = [1, 2, 3]
+    var h: H
+    h.p = &xs[1]
+    more(xs)
+    print(h.p^)
+}

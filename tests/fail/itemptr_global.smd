@@ -1,0 +1,10 @@
+// A global list, grown by a function that is called.
+var all = [1, 2, 3]
+grow :: fn() {
+    all.add(4)
+}
+main :: fn() {
+    let p = &all[0]
+    grow()
+    print(p^)
+}

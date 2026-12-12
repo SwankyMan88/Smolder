@@ -2174,20 +2174,138 @@ struct Parser
 // new list). This walks a function in order and stops with an error
 // when such a pointer is used after its list may have moved. A loop is
 // walked twice, so a grow at its end counts against a use at its start.
-// It only follows variables: a pointer handed to another function, or
-// kept in a struct, is not followed.
+//
+// It follows pointers kept in variables and in their fields (h.p), and
+// a list grown by a function it is handed to, or a global list grown by
+// a function called. A pointer handed to another function is not
+// followed into it.
+struct Grows
+{
+    // Can calling g grow (or clear, or replace) what its k-th parameter
+    // holds? Worked out once per function and parameter.
+    std::map<std::pair<Fn*, int>, int> params;  // 1 working on it, 2 no, 3 yes
+    std::map<Fn*, std::set<Var*>> globals;      // global lists g may grow
+    std::set<Fn*> doing;
+
+    static Var* root(Expr* e)
+    {
+        while (e && (e->kind == E_FIELD || e->kind == E_INDEX || e->kind == E_DEREF || e->kind == E_ADDR))
+            e = e->lhs;
+        return e && e->kind == E_NAME ? e->var : nullptr;
+    }
+
+    // For each argument of a call (the value before '.' first, for a
+    // method), the parameter of e->fn it goes to.
+    template <class F> static void eachArg(Expr* e, F f)
+    {
+        Fn* g = e->fn;
+        int first = 0;
+        if (e->self && e->listOp == LOP_NONE)
+        {
+            f(e->self, 0);
+            first = 1;
+        }
+        for (size_t k = 0; k < e->args.size(); k++) f(e->args[k], first + (int)k);
+        (void)g;
+    }
+
+    bool growsParam(Fn* g, int k)
+    {
+        if (!g || g->ext || k >= (int)g->params.size()) return false;
+        auto key = std::make_pair(g, k);
+        auto it = params.find(key);
+        if (it != params.end()) return it->second == 3;  // 1: a loop of calls, so no
+        params[key] = 1;
+        Var* p = g->params[k];
+        bool yes = false;
+        for (Stmt* s : g->body) yes = yes || stmtGrows(s, [&](Var* v) { return v == p; });
+        params[key] = yes ? 3 : 2;
+        return yes;
+    }
+
+    std::set<Var*>& globalsOf(Fn* g)
+    {
+        auto it = globals.find(g);
+        if (it != globals.end() || doing.count(g)) return globals[g];
+        doing.insert(g);
+        std::set<Var*> out;
+        for (Stmt* s : g->body)
+            stmtGrows(s, [&](Var* v) {
+                if (v->global) out.insert(v);
+                return false;
+            });
+        doing.erase(g);
+        return globals[g] = out;
+    }
+
+    // Does any of this grow a list whose root variable is(v)? Calls are
+    // followed (globals they grow are passed to is() too).
+    template <class Is> bool exprGrows(Expr* e, Is is)
+    {
+        if (!e) return false;
+        bool yes = exprGrows(e->self, is) || exprGrows(e->lhs, is) || exprGrows(e->rhs, is);
+        for (Expr* x : e->args) yes = exprGrows(x, is) || yes;
+        if (e->kind != E_CALL) return yes;
+        if (e->listOp != LOP_NONE && e->listOp != LOP_SLICE)
+        {
+            Var* r = root(e->self);
+            return (r && is(r)) || yes;
+        }
+        if (e->fn && !e->fn->ext)
+        {
+            eachArg(e, [&](Expr* x, int k) {
+                Var* r = root(x);
+                if (r && is(r) && growsParam(e->fn, k)) yes = true;
+            });
+            for (Var* gv : globalsOf(e->fn))
+                if (is(gv)) yes = true;
+        }
+        return yes;
+    }
+
+    template <class Is> bool stmtGrows(Stmt* s, Is is)
+    {
+        bool yes = exprGrows(s->e, is) || exprGrows(s->e2, is);
+        if (s->kind == S_ASSIGN && s->e2 && s->e2->kind == E_NAME && s->e2->var &&
+            s->e2->var->type->kind == K_LIST && s->e2->var->global && is(s->e2->var))
+            yes = true;  // a global list set to a new one
+        for (Stmt* x : s->body) yes = stmtGrows(x, is) || yes;
+        for (Stmt* x : s->els) yes = stmtGrows(x, is) || yes;
+        for (Arm& arm : s->arms)
+            for (Stmt* x : arm.body) yes = stmtGrows(x, is) || yes;
+        return yes;
+    }
+};
+
 struct ItemPtrs
 {
     struct Made { Var* list; Pos at; int when; };
     struct Grew { Pos at; int when; };
-    std::map<Var*, Made> ptrs;  // pointer variable -> the list it points into
-    std::map<Var*, Grew> grew;  // list variable -> when it last moved
+    Grows& grows;
+    std::map<std::string, Made> ptrs;  // where a pointer is kept -> the list it points into
+    std::map<Var*, Grew> grew;         // list variable -> when it last moved
     int now = 0;
 
-    static Var* root(Expr* e)
+    ItemPtrs(Grows& g) : grows(g) {}
+
+    // Where a value is kept, as text: a variable, or a field of one
+    // (h.p, h.a.b). "" for anything else.
+    static std::string place(Expr* e)
     {
-        while (e && (e->kind == E_FIELD || e->kind == E_INDEX)) e = e->lhs;
-        return e && e->kind == E_NAME ? e->var : nullptr;
+        if (!e) return "";
+        if (e->kind == E_NAME && e->var) return std::to_string((uintptr_t)e->var);
+        if (e->kind == E_FIELD)
+        {
+            std::string in = place(e->lhs);
+            return in.empty() ? "" : in + "." + e->text;
+        }
+        return "";
+    }
+
+    static std::string nameOf(Expr* e)
+    {
+        if (e->kind == E_FIELD) return nameOf(e->lhs) + "." + e->text;
+        return e->kind == E_NAME ? e->text : "?";
     }
 
     // The list variable that &x points into, if x is a list item.
@@ -2197,7 +2315,7 @@ struct ItemPtrs
         Expr* x = e->lhs;
         while (x->kind == E_FIELD) x = x->lhs;
         if (x->kind != E_INDEX || x->lhs->type->kind != K_LIST) return nullptr;
-        return root(x->lhs);
+        return Grows::root(x->lhs);
     }
 
     void moved(Var* list, Pos at)
@@ -2205,26 +2323,61 @@ struct ItemPtrs
         if (list) grew[list] = Grew{at, ++now};
     }
 
+    // A value is put at place to: if it is &list[i], remember that (a
+    // struct literal's fields too); anything else there forgets it.
+    void keep(const std::string& to, Expr* value)
+    {
+        if (to.empty()) return;
+        for (auto it = ptrs.lower_bound(to); it != ptrs.end() && it->first.compare(0, to.size(), to) == 0;)
+        {
+            const std::string& k = it->first;
+            if (k.size() == to.size() || k[to.size()] == '.') it = ptrs.erase(it);
+            else ++it;
+        }
+        if (Var* l = itemOf(value)) ptrs[to] = Made{l, value->pos, ++now};
+        if (value && value->kind == E_STRUCTLIT)
+            for (size_t k = 0; k < value->args.size() && k < value->names.size(); k++)
+                keep(to + "." + value->names[k], value->args[k]);
+    }
+
+    void check(Expr* e)
+    {
+        std::string at = place(e);
+        if (at.empty()) return;
+        auto it = ptrs.find(at);
+        if (it == ptrs.end()) return;
+        Made& m = it->second;
+        auto g = grew.find(m.list);
+        if (g != grew.end() && g->second.when > m.when)
+            fail(e->pos, "'" + nameOf(e) + "' points at an item of '" + m.list->name +
+                         "' (line " + lineOf(m.at) + "), but the list can grow on line " +
+                         lineOf(g->second.at) + ", which moves its items; take the & again "
+                         "after that, or keep the index instead");
+    }
+
     void expr(Expr* e)
     {
         if (!e) return;
         now++;
-        if (e->kind == E_NAME && e->var && ptrs.count(e->var))
-        {
-            Made& m = ptrs[e->var];
-            auto g = grew.find(m.list);
-            if (g != grew.end() && g->second.when > m.when)
-                fail(e->pos, "'" + e->var->name + "' points at an item of '" + m.list->name +
-                             "' (line " + lineOf(m.at) + "), but the list can grow on line " +
-                             lineOf(g->second.at) + ", which moves its items; take the & again "
-                             "after that, or keep the index instead");
-        }
+        if (e->kind == E_NAME || e->kind == E_FIELD) check(e);
+        if (e->kind != E_FIELD || place(e).empty()) expr(e->lhs);  // h.p: h itself is not the pointer
         expr(e->self);
-        expr(e->lhs);
         expr(e->rhs);
         for (Expr* x : e->args) expr(x);
-        if (e->kind == E_CALL && e->listOp != LOP_NONE && e->listOp != LOP_SLICE)
-            moved(root(e->self), e->pos);
+        if (e->kind != E_CALL) return;
+        if (e->listOp != LOP_NONE && e->listOp != LOP_SLICE)
+        {
+            moved(Grows::root(e->self), e->pos);
+            return;
+        }
+        if (e->fn && !e->fn->ext)
+        {
+            Grows::eachArg(e, [&](Expr* x, int k) {
+                Var* r = Grows::root(x);
+                if (r && grows.growsParam(e->fn, k)) moved(r, e->pos);
+            });
+            for (Var* gv : grows.globalsOf(e->fn)) moved(gv, e->pos);
+        }
     }
 
     void block(std::vector<Stmt*>& list)
@@ -2238,19 +2391,17 @@ struct ItemPtrs
         {
         case S_VAR:
             expr(s->e);
-            if (Var* l = itemOf(s->e)) ptrs[s->var] = Made{l, s->e->pos, ++now};
-            else ptrs.erase(s->var);
+            if (s->var) keep(std::to_string((uintptr_t)s->var), s->e);
             break;
         case S_ASSIGN:
         {
             expr(s->e);
-            Var* to = s->e2 && s->e2->kind == E_NAME ? s->e2->var : nullptr;
-            if (!to) expr(s->e2);
-            if (to)
+            std::string to = place(s->e2);
+            if (to.empty()) expr(s->e2);
+            else
             {
-                if (Var* l = itemOf(s->e)) ptrs[to] = Made{l, s->e->pos, ++now};
-                else ptrs.erase(to);
-                if (to->type->kind == K_LIST) moved(to, s->pos);
+                keep(to, s->e);
+                if (s->e2->kind == E_NAME && s->e2->var->type->kind == K_LIST) moved(s->e2->var, s->pos);
             }
             break;
         }
@@ -2283,6 +2434,7 @@ struct ItemPtrs
 
 struct Checker
 {
+    std::vector<Fn*> checked;  // the program's functions, as they are checked
     Module& m;
 
     // Names of one kind, for every file. A lookup sees the names of
@@ -2446,6 +2598,14 @@ struct Checker
         // A fn written inline is checked where it is; a generic one, per copy.
         for (size_t k = 0; k < m.fns.size(); k++)
             if (!m.fns[k]->lambda && m.fns[k]->tparams.empty()) checkFn(m.fns[k]);
+        // With every function checked, look for pointers into lists
+        // used after the list may have grown.
+        Grows grows;
+        for (Fn* f : checked)
+        {
+            ItemPtrs look(grows);
+            look.block(f->body);
+        }
         file = 0;
         if (writesF64) initFn.calls.push_back(fns["_smolder_write_float"]);
 
@@ -3512,11 +3672,7 @@ struct Checker
         // An if/else at the end gives a value from each branch.
         bool tailOk = f->name != "main" || f->retWritten != TY_NONE;
         block(f->body, tailOk);
-        if (!f->prelude)
-        {
-            ItemPtrs look;
-            look.block(f->body);
-        }
+        if (!f->prelude) checked.push_back(f);
 
         Type t = f->retWritten;
         if (t == TY_NONE) t = rets.empty() ? TY_VOID : rets[0].second;

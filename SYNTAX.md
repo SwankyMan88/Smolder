@@ -760,10 +760,11 @@ Choices made (open to change):
   function can change it: `bump(&count)`, `move(&player, 5)`,
   `var b = &bytes[2]`. As in C, the pointer must not be used after the
   variable is gone (its function has returned, or the list has grown
-  or shrunk). Within one function the compiler catches a pointer to a
-  list item used after that list may have grown; one handed to another
-  function or kept in a struct it does not follow. `&` cannot point at
-  a map's value.
+  or shrunk). The compiler catches a pointer to a list item, kept in a
+  variable or a field, used after that list may have grown, also by a
+  function the list was handed to (or a function that grows a global
+  list). A pointer handed to another function is not followed into it.
+  `&` cannot point at a map's value.
 - `extern` functions take pointers too: C gets the address, as for a
   `void*` or `uint8_t*` parameter.
 - The nil check costs one test per use. A method's `self` is checked

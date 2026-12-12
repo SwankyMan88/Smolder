@@ -1,0 +1,21 @@
+// Pointers to list items that the compiler lets through: the list is
+// only read, a different list grows, or the & is taken again.
+look :: fn(xs: []int) -> int {
+    return xs[0] + xs.len
+}
+H :: struct {
+    p: ^int
+}
+main :: fn() {
+    var xs = [1, 2, 3]
+    let p = &xs[0]
+    print(look(xs))
+    var other = [4]
+    var h = H{ p = &xs[2] }
+    other.add(1)
+    print(p^ + h.p^)
+    xs.sort()
+    print(p^)
+    h.p = &xs[1]
+    print(h.p^)
+}
