@@ -1,0 +1,10 @@
+// The same with a field of a struct the fn has a copy of.
+Pos :: struct {
+    x = 0
+}
+
+main :: fn() {
+    var p = Pos{}
+    let move = fn() { p.x = 5 }
+    move()
+}

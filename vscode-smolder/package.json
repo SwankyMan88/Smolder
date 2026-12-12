@@ -2,7 +2,7 @@
     "name": "smolder",
     "displayName": "Smolder",
     "description": "Syntax colors, snippets, run button and profiler for the Smolder language.",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "publisher": "smolder-lang",
     "license": "MIT",
     "engines": {

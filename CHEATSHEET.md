@@ -124,6 +124,7 @@ full.slice(0, 3)                      // "Ada"
 "a,b".split(",")                      // ["a", "b"]
 "  hi  ".trim()                       // "hi"
 "42".to_int()                         // 42 (0 if not a number)
+let n, ok = "abc".try_int()           // 0, false ("0" gives 0, true)
 "2.5".to_f64()                        // 2.5
 "x".starts_with("x")                  // true
 char(65)                              // "A"

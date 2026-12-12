@@ -1,0 +1,9 @@
+// Two DLL names with the same stem ("kernel32" and "kernel32.dll"):
+// each keeps its own import list in the speed build.
+ticks :: extern "kernel32" "GetTickCount64" fn() -> u64
+pid :: extern "kernel32.dll" "GetCurrentProcessId" fn() -> u32
+
+main :: fn() {
+    print(ticks() > 0)
+    print(pid() > 0)
+}

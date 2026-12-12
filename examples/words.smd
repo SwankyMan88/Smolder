@@ -1,0 +1,44 @@
+// Count the words in a piece of text with a map, then print the most
+// common ones as a small table.
+
+TEXT :: "the cat sat on the mat and the dog sat on the log the cat saw the dog and the dog saw the cat"
+
+main :: fn() {
+    // Count each word: a missing key starts at 0.
+    var counts: map[str]int
+    for word in TEXT.split(" ") {
+        counts[word] += 1
+    }
+
+    // Put the words in a list and sort it: most used first, then a to z.
+    var words: []str
+    for w, n in counts {
+        words.add(w)
+    }
+    words.sort()
+    var i = 1
+    while i < words.len {
+        var j = i
+        while j > 0 && counts[words[j]] > counts[words[j - 1]] {
+            let t = words[j]
+            words[j] = words[j - 1]
+            words[j - 1] = t
+            j -= 1
+        }
+        i += 1
+    }
+
+    print("{counts.len} different words, {TEXT.split(" ").len} in all")
+    for w in words {
+        // Pad the word to 5 letters so the numbers line up, then draw a bar.
+        var line = w
+        while line.len < 5 {
+            line = line + " "
+        }
+        line = line + " {counts[w]} "
+        for k in 0..counts[w] {
+            line = line + "#"
+        }
+        print(line)
+    }
+}

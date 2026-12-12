@@ -1,0 +1,30 @@
+missing folder: dir false, file false, list []
+make true, again false, is dir true
+make nested true, is dir true
+empty folder lists []
+write empty true, is file true
+empty reads [] ok true, len 0, lines 0
+missing reads [] ok false, exists false
+delete missing false
+write into a missing folder false
+write true, append true
+lines ["one", "two"]
+listing ["a b.txt", "deep", "empty.txt"]
+deep write true, reads deep
+remove full folder false
+then empty it true, remove true
+a file is not a folder: is_dir false, remove_dir false
+cleaned true, gone true
+try_int [0]: 0 true
+try_int [42]: 42 true
+try_int [ -7 ]: -7 true
+try_int [abc]: 0 false
+try_int []: 0 false
+try_int [12abc]: 0 false
+try_int [99999999999999999999]: 0 false
+try_f64 [2.5]: 2.5 true
+try_f64 [-0.0]: 0 true
+try_f64 [1e3]: 1000 true
+try_f64 [x]: 0 false
+try_f64 [.]: 0 false
+exit 0

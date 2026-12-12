@@ -1,0 +1,5 @@
+// try_read_file gives two results: the text and whether it worked.
+main :: fn() {
+    let text = try_read_file("notes.txt")
+    print(text)
+}

@@ -1,0 +1,1 @@
+tests\fail\file_tryone.smd:3:16: error: this gives 2 values; take them with 'var a, b = ...'

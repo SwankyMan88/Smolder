@@ -1,0 +1,63 @@
+// File and folder functions at the edges: empty files, missing folders,
+// odd names, and numbers that are not numbers.
+
+DIR :: "tests/files2_tmp"
+
+main :: fn() {
+    // Start clean, in case an earlier run stopped half way.
+    delete_file("{DIR}/a b.txt")
+    delete_file("{DIR}/empty.txt")
+    delete_file("{DIR}/deep/x/y/z.txt")
+    remove_dir("{DIR}/deep/x/y")
+    remove_dir("{DIR}/deep/x")
+    remove_dir("{DIR}/deep")
+    remove_dir(DIR)
+
+    // Folders
+    print("missing folder: dir {is_dir(DIR)}, file {is_file(DIR)}, list {list_dir(DIR)}")
+    print("make {make_dir(DIR)}, again {make_dir(DIR)}, is dir {is_dir(DIR)}")
+    print("make nested {make_dir("{DIR}/deep/x/y")}, is dir {is_dir("{DIR}/deep/x/y")}")
+    print("empty folder lists {list_dir("{DIR}/deep/x/y")}")
+
+    // An empty file
+    print("write empty {write_file("{DIR}/empty.txt", "")}, is file {is_file("{DIR}/empty.txt")}")
+    let text, ok = try_read_file("{DIR}/empty.txt")
+    print("empty reads [{text}] ok {ok}, len {text.len}, lines {text.lines().len}")
+
+    // A missing file: read_file gives "", try_read_file says it failed
+    let gone, found = try_read_file("{DIR}/nope.txt")
+    print("missing reads [{gone}] ok {found}, exists {file_exists("{DIR}/nope.txt")}")
+    print("delete missing {delete_file("{DIR}/nope.txt")}")
+    print("write into a missing folder {write_file("{DIR}/no/such/f.txt", "x")}")
+
+    // A name with a space, append, and text with no final newline
+    let odd = "{DIR}/a b.txt"
+    print("write {write_file(odd, "one")}, append {append_file(odd, "\ntwo")}")
+    print("lines {read_file(odd).lines()}")
+    print("listing {list_dir(DIR)}")
+
+    // A file deep in folders made just now
+    print("deep write {write_file("{DIR}/deep/x/y/z.txt", "deep")}, reads {read_file("{DIR}/deep/x/y/z.txt")}")
+
+    // A folder with something in it cannot be removed; an empty one can
+    print("remove full folder {remove_dir("{DIR}/deep/x/y")}")
+    print("then empty it {delete_file("{DIR}/deep/x/y/z.txt")}, remove {remove_dir("{DIR}/deep/x/y")}")
+    print("a file is not a folder: is_dir {is_dir(odd)}, remove_dir {remove_dir(odd)}")
+
+    // Clean up
+    delete_file(odd)
+    delete_file("{DIR}/empty.txt")
+    remove_dir("{DIR}/deep/x")
+    remove_dir("{DIR}/deep")
+    print("cleaned {remove_dir(DIR)}, gone {!is_dir(DIR)}")
+
+    // Numbers from text: try_int and try_f64 tell "0" from "abc"
+    for t in ["0", "42", " -7 ", "abc", "", "12abc", "99999999999999999999"] {
+        let n, is_num = t.try_int()
+        print("try_int [{t}]: {n} {is_num}")
+    }
+    for t in ["2.5", "-0.0", "1e3", "x", "."] {
+        let x, is_num = t.try_f64()
+        print("try_f64 [{t}]: {x} {is_num}")
+    }
+}

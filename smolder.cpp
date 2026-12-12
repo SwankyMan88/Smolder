@@ -19,7 +19,7 @@
 // House rules for this file are in STYLE.md.
 
 // Bump these two for a release: smolder --version prints them.
-#define VERSION "1.0.0"
+#define VERSION "1.1.0"
 #define UPDATED "2026-12-12"
 #define HOLDER "SwankyMan88"
 
@@ -2958,6 +2958,24 @@ struct Checker
         return in;
     }
 
+    // Is v the copy that a fn written inline has of a variable around it?
+    bool isCopy(Var* v)
+    {
+        for (Fn* f = cur; f && f->lambda; f = f->parent)
+            for (auto& c : f->captures)
+                if (c.second == v) return true;
+        return false;
+    }
+
+    // Changing such a copy would quietly leave the variable outside as
+    // it was, so it is an error, with the ways to do it instead.
+    [[noreturn]] void copyChanged(Pos at, const std::string& n, Type t)
+    {
+        std::string ty = t ? t->name : "int";
+        fail(at, "this fn has its own copy of '" + n + "', so changing it here would not change the '" +
+                 n + "' outside; keep it behind a pointer, which every fn shares ('var " + n + " = new(" + ty + ")'), or make it a global");
+    }
+
     // Find a variable: a local, then a global. at: where it is used.
     Var* lookup(const std::string& n, Pos at, bool qualified = false)
     {
@@ -4083,6 +4101,7 @@ struct Checker
                 }
                 if (v->isConst) fail(target->pos, "'" + n + "' is a const and cannot be changed");
                 if (!v->mut) fail(target->pos, "loop variable '" + n + "' cannot be changed");
+                if (isCopy(v)) copyChanged(target->pos, n, v->type);
                 target->var = v;
                 target->type = v->type;
             }
@@ -4093,6 +4112,12 @@ struct Checker
             else if (target->kind == E_FIELD || target->kind == E_INDEX)
             {
                 expr(target);
+                // p.x = ... on a struct a fn has only a copy of.
+                Expr* root = target;
+                while (root->kind == E_FIELD && root->lhs && root->lhs->type && root->lhs->type->kind == K_STRUCT)
+                    root = root->lhs;
+                if (root != target && root->kind == E_NAME && root->var && isCopy(root->var))
+                    copyChanged(target->pos, root->text, root->var->type);
                 makeEntry(target);  // m[k] = v makes the entry
                 bool global = target->kind == E_NAME && target->var;  // math.score
                 if (target->kind == E_INDEX && target->lhs->type == TY_STR)
@@ -6763,6 +6788,18 @@ str.is_int :: fn(self: str) -> bool {
 str.to_int :: fn(self: str) -> int {
     let n, ok = _smolder_parse_int(self)
     n
+}
+
+// The whole number and whether the text was one: "abc" gives 0, false
+// and "0" gives 0, true. let n, ok = s.try_int()
+str.try_int :: fn(self: str) -> (int, bool) {
+    let n, ok = _smolder_parse_int(self)
+    return n, ok
+}
+
+// The same for decimal numbers. let x, ok = s.try_f64()
+str.try_f64 :: fn(self: str) -> (f64, bool) {
+    return self.to_f64(), self.is_f64()
 }
 
 // Is it a number, like "2.5", "-3" or "1e6"?
@@ -15604,9 +15641,12 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
     // vectors on most), for a program that will run on this computer.
     // Floats are not fused (no FMA), so the answers stay the same.
     if (native) args.push_back("-march=native");
+    // Each library file gets its own number: "a.dll" and "a.l" would
+    // otherwise both make a.lib, and the second would replace the first.
+    int libNo = 0;
     for (auto& [dll, fns] : imports)
     {
-        std::string base = dll.substr(0, dll.find_last_of('.'));
+        std::string base = "imp" + std::to_string(libNo++) + "_" + dll.substr(0, dll.find_last_of('.'));
         std::string def = "LIBRARY " + dll + "\nEXPORTS\n";
         for (const std::string& f : fns) def += f + "\n";
         std::string lib = dir + base + ".lib";

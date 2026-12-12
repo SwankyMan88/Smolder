@@ -1,0 +1,32 @@
+// Guess the number. The computer picks one from 1 to 100 and says
+// higher or lower after each guess. Typing something that is not a
+// number is caught with try_int, so "abc" is not taken as 0.
+
+main :: fn() {
+    let secret = random(1, 100)
+    print("I am thinking of a number from 1 to 100.")
+    var tries = 0
+    while true {
+        write("Your guess: ")
+        let text = read_line()
+        if input_ended() {
+            print("")
+            print("Bye! It was {secret}.")
+            return
+        }
+        let guess, ok = text.try_int()
+        if !ok {
+            print("'{text}' is not a whole number, try again")
+            continue
+        }
+        tries += 1
+        if guess < secret {
+            print("higher")
+        } else if guess > secret {
+            print("lower")
+        } else {
+            print("Yes! {secret} in {tries} tries.")
+            return
+        }
+    }
+}

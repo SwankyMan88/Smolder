@@ -1,0 +1,1 @@
+tests\fail\capture_assign.smd:4:23: error: this fn has its own copy of 'count', so changing it here would not change the 'count' outside; keep it behind a pointer, which every fn shares ('var count = new(int)'), or make it a global

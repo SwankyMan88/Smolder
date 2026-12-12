@@ -1,0 +1,7 @@
+// A fn written inline changing a variable from around it: it only has a copy.
+main :: fn() {
+    var count = 0
+    let bump = fn() { count += 1 }
+    bump()
+    print(count)
+}

@@ -415,9 +415,18 @@ var big = keep(nums, fn(x: int) { x > limit })
 ```
 
 The variables it uses are **copied when the fn is made**: changing
-`limit` afterwards does not change the fn, and changing the copy inside
-does not change `limit`. A list, a map or a pointer copy still points
-to the same data, so the fn can add to an outer list.
+`limit` afterwards does not change the fn. Changing a plain variable
+(or a struct's field) inside would change only the copy, so it is an
+error; keep the value behind a pointer, which every fn shares, or make
+it a global:
+
+```
+var count = new(int)
+let bump = fn() { count^ += 1 }    // count += 1 would be an error
+```
+
+A list, a map or a pointer copy still points to the same data, so the
+fn can add to an outer list.
 
 ## Strings
 
@@ -454,6 +463,7 @@ var upper = char(c - 'a' + 'A')
 | `s.lines()` | the lines, without `\n` or `\r\n` |
 | `s.trim()` | without spaces and new lines at both ends |
 | `s.is_int()`, `s.to_int()` | `"42".to_int()` is 42; 0 if not a number, or too big for an int (`is_int` is false then) |
+| `s.try_int()`, `s.try_f64()` | the number and whether the text was one: `let n, ok = "abc".try_int()` gives 0, false; `"0"` gives 0, true |
 | `s.is_f64()`, `s.to_f64()` | `"2.5".to_f64()` is 2.5 |
 
 `match` works on strings (it needs an `else` arm):

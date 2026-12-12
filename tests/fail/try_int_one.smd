@@ -1,0 +1,5 @@
+// try_int gives two results: the number and whether the text was one.
+main :: fn() {
+    let n: int = "12".try_int()
+    print(n)
+}

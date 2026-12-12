@@ -24,7 +24,7 @@
 #include <vector>
 
 static const wchar_t* APP = L"Smolder";
-static const wchar_t* VERSION = L"1.0.0";
+static const wchar_t* VERSION = L"1.1.0";
 static const wchar_t* PUBLISHER = L"Smolder";
 static const wchar_t* EXTENSION_ID = L"smolder-lang.smolder";
 static const wchar_t* UNINSTALL_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Smolder";

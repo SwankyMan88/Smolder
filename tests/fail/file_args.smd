@@ -1,0 +1,4 @@
+// read_file takes a path, not a number.
+main :: fn() {
+    print(read_file(42))
+}

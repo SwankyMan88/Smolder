@@ -1,0 +1,1 @@
+tests\fail\file_args.smd:3:21: error: the file name must be a str, got int

@@ -1,0 +1,1 @@
+tests\fail\capture_field.smd:8:25: error: this fn has its own copy of 'p', so changing it here would not change the 'p' outside; keep it behind a pointer, which every fn shares ('var p = new(Pos)'), or make it a global
