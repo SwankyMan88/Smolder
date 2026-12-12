@@ -6,6 +6,7 @@
 # Test input and expected output are compared byte for byte.
 *.out -text
 *.in -text
+*.err -text
 
 *.dll binary
 *.ico binary
