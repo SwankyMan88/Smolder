@@ -10,11 +10,16 @@ From the `Programming Language` folder, with the compiler that is there
 (`.\smolder.exe`, not an older one on the PATH):
 
 ```bash
-.\smolder.exe --speed --window Demo\chess.smd -o chess.exe
-.\chess.exe              # you play white, in a window
-.\chess.exe black        # you play black
-.\chess.exe time 5000    # let it think 5 seconds a move (2 by default)
+.\smolder.exe --speed --window Demo\chess.smd -o Demo\chess.exe
+gcc -O2 Demo\chess.c -o Demo\chess_c.exe
+Demo\chess.exe              # you play white, in a window
+Demo\chess.exe black        # you play black
+Demo\chess.exe time 5000    # let it think 5 seconds a move (2 by default)
+Demo\chess_c.exe            # the C version, typing moves in the console
 ```
+
+`raylib.dll` is copied next to `chess.exe` when it is built; keep the
+two together.
 
 The pieces are the chess symbols (♔ to ♟) of the Segoe UI Symbol font
 that comes with Windows. Click one of your pieces: the squares it can go to get a dot. Then
@@ -89,12 +94,12 @@ runs:
 | `gcc -O2` | 1278 ms | 4.45 million | 565 ms |
 
 ```bash
-.\smolder.exe Demo\chess.smd -o chess_lite.exe
-.\smolder.exe --speed Demo\chess.smd -o chess_speed.exe
-.\smolder.exe --native Demo\chess.smd -o chess_native.exe
-gcc -O2 Demo\chess.c -o chess_c.exe
-.\chess_speed.exe bench
-.\chess_speed.exe perft
+.\smolder.exe Demo\chess.smd -o Demo\chess_lite.exe
+.\smolder.exe --speed Demo\chess.smd -o Demo\chess_speed.exe
+.\smolder.exe --native Demo\chess.smd -o Demo\chess_native.exe
+gcc -O2 Demo\chess.c -o Demo\chess_c.exe
+Demo\chess_speed.exe bench
+Demo\chess_c.exe bench
 ```
 
 The speed build is within about 10% of gcc. The plain build needs no
