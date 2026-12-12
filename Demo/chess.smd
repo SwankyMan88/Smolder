@@ -1132,23 +1132,53 @@ square_at :: fn(x: int, y: int, you: int) -> int {
     square(row, file)
 }
 
-// A piece: a round token, its letter in the middle.
+// The pieces are the chess symbols of a Windows font (♔ to ♟). Each is
+// drawn twice: the solid shape (♚) in the piece's color, then for white
+// the outline (♔) on top, so a white piece has a dark edge.
+Font :: extern struct {
+    base_size: i32
+    glyph_count: i32
+    glyph_padding: i32
+    texture: rl.Texture
+    recs: u64
+    glyphs: u64
+}
+load_codepoints :: extern "raylib.dll" "LoadCodepoints" fn(text: str, count: i64) -> i64
+load_font_ex :: extern "raylib.dll" "LoadFontEx" fn(file: str, size: i32, codepoints: i64, count: i32) -> Font
+draw_codepoint :: extern "raylib.dll" "DrawTextCodepoint" fn(font: Font, codepoint: i32, pos: rl.Vector2, size: f32, color: rl.Color)
+set_texture_filter :: extern "raylib.dll" "SetTextureFilter" fn(texture: rl.Texture, filter: i32)
+
+heap_of :: extern "KERNEL32.dll" "GetProcessHeap" fn() -> i64
+heap_alloc :: extern "KERNEL32.dll" "HeapAlloc" fn(heap: i64, flags: u32, size: i64) -> i64
+heap_free :: extern "KERNEL32.dll" "HeapFree" fn(heap: i64, flags: u32, p: i64) -> i32
+
+GLYPH_SIZE :: 84
+var font: Font
+
+load_pieces :: fn() {
+    // raylib writes how many symbols it found into `count`; there are 12.
+    let count = heap_alloc(heap_of(), 8, 8)
+    let points = load_codepoints("♔♕♖♗♘♙♚♛♜♝♞♟", count)
+    font = load_font_ex("C:/Windows/Fonts/seguisym.ttf", GLYPH_SIZE, points, 12)
+    set_texture_filter(font.texture, 1)     // smooth when scaled
+    heap_free(heap_of(), 0, count)
+}
+
+// The symbols run king, queen, rook, bishop, knight, pawn; our kinds
+// run pawn (1) to king (6), so kind k is symbol 6 - k.
 draw_piece :: fn(p: int, x: int, y: int) {
-    let names = " PNBRQK"
     let kind = p & 7
-    let white = p < BLACK
-    let cx = x + CELL / 2
-    let cy = y + CELL / 2
-    let fill = if white { rl.rgb(250, 250, 245) } else { rl.rgb(40, 40, 45) }
-    let ink = if white { rl.rgb(40, 40, 45) } else { rl.rgb(250, 250, 245) }
-    let r = if kind == PAWN { 22.0 } else { 30.0 }
-    rl.draw_circle(cx + 2, cy + 3, r, rl.rgba(0, 0, 0, 70))
-    rl.draw_circle(cx, cy, r, fill)
-    rl.draw_circle_lines(cx, cy, r, ink)
-    let letter = names.slice(kind, kind + 1)
-    let size = if kind == PAWN { 26 } else { 36 }
-    let w = rl.measure_text(letter, size)
-    rl.draw_text(letter, cx - w / 2, cy - size / 2 + 2, size, ink)
+    let solid = 0x265A + (6 - kind)
+    let outline = 0x2654 + (6 - kind)
+    let at = rl.vec2(f64(x + 4), f64(y - 4))
+    let shadow = rl.vec2(f64(x + 6), f64(y - 1))
+    draw_codepoint(font, solid, shadow, GLYPH_SIZE, rl.rgba(0, 0, 0, 60))
+    if p < BLACK {
+        draw_codepoint(font, solid, at, GLYPH_SIZE, rl.rgb(250, 250, 245))
+        draw_codepoint(font, outline, at, GLYPH_SIZE, rl.rgb(30, 30, 30))
+    } else {
+        draw_codepoint(font, solid, at, GLYPH_SIZE, rl.rgb(30, 30, 30))
+    }
 }
 
 // Every legal move from one square.
@@ -1222,6 +1252,7 @@ play_window :: fn(you_in: int, ms: int) {
     var you = you_in
     rl.init_window(8 * CELL, 8 * CELL + BAR, "Smolder chess")
     rl.set_target_fps(60)
+    load_pieces()
     load_fen(START)
     var picked = 0
     var targets: []int

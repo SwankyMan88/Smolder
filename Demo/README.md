@@ -16,7 +16,8 @@ From the `Programming Language` folder, with the compiler that is there
 .\chess.exe time 5000    # let it think 5 seconds a move (2 by default)
 ```
 
-Click one of your pieces: the squares it can go to get a dot. Then
+The pieces are the chess symbols (♔ to ♟) of the Segoe UI Symbol font
+that comes with Windows. Click one of your pieces: the squares it can go to get a dot. Then
 click one of them. The last move is tinted, and a king in check turns
 red. The line under the board says whose move it is, check, and the
 result. N starts a new game and F swaps sides. A pawn reaching the last
