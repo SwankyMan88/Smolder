@@ -12669,8 +12669,8 @@ struct LLGen
 
     explicit LLGen(Module& mod) : m(mod)
     {
-        for (const char* f : speedKernel32) imports["KERNEL32.dll"].insert(f);
-        imports["USER32.dll"].insert("GetAsyncKeyState");
+        for (const char* f : speedKernel32) imports["kernel32.dll"].insert(f);
+        imports["user32.dll"].insert("GetAsyncKeyState");
     }
 
     [[noreturn]] void no(Pos p, const std::string& what)
@@ -14067,7 +14067,11 @@ struct LLGen
     // copy; a big struct comes back through a hidden first address.
     std::string callExtern(Fn* g, const std::vector<Expr*>& xs)
     {
-        imports[g->dll].insert(g->sym);
+        // One list per DLL, whatever case its name is written in: two
+        // lists would both make the same .lib and the last would win.
+        std::string dll = g->dll;
+        for (char& c : dll) c = (char)tolower((unsigned char)c);
+        imports[dll].insert(g->sym);
         auto cStruct = [](Type t) { return t->kind == K_STRUCT && t->st->cLayout; };
         auto small = [](int n) { return n == 1 || n == 2 || n == 4 || n == 8; };
         std::string declParams, args, retC = "void", retAt;

@@ -1,0 +1,10 @@
+// A DLL named in lower case that the run time also uses (as KERNEL32).
+// The speed build once made two kernel32.lib files, and the second
+// left out what the run time needs.
+length :: extern "kernel32.dll" "lstrlenA" fn(s: str) -> i32
+upper :: extern "Kernel32.DLL" "GetACP" fn() -> u32
+
+main :: fn() {
+    print(length("hello"))
+    print(upper() > 0)
+}
