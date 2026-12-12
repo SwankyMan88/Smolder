@@ -288,6 +288,43 @@ attacked :: fn(sq: int, by: int) -> bool {
 
 in_check :: fn() -> bool { attacked(kings[side], 1 - side) }
 
+// The square of a piece giving check to the side to move, or 0: the
+// same look outward from the king as attacked(), giving where it found
+// the piece. The window shows it, so a check can be seen, not taken on
+// trust.
+checker :: fn() -> int {
+    let sq = kings[side]
+    let them = (1 - side) * BLACK
+    let ahead = if side == WHITE_SIDE { -10 } else { 10 }
+    if board[sq + ahead - 1] == PAWN + them {
+        return sq + ahead - 1
+    }
+    if board[sq + ahead + 1] == PAWN + them {
+        return sq + ahead + 1
+    }
+    for d in knight_jumps {
+        if board[sq + d] == KNIGHT + them {
+            return sq + d
+        }
+    }
+    for d in king_steps {
+        var at = sq + d
+        while board[at] == EMPTY {
+            at += d
+        }
+        let p = board[at]
+        let diagonal = d == -11 || d == -9 || d == 9 || d == 11
+        let slider = if diagonal { BISHOP } else { ROOK }
+        if p == slider + them || p == QUEEN + them {
+            return at
+        }
+        if at == sq + d && p == KING + them {
+            return at
+        }
+    }
+    0
+}
+
 // ---- making moves ----
 
 move_from :: fn(m: int) -> int { m & 127 }
@@ -964,6 +1001,17 @@ move_text :: fn(m: int) -> str {
     t
 }
 
+piece_name :: fn(p: int) -> str {
+    match p & 7 {
+        PAWN => "pawn"
+        KNIGHT => "knight"
+        BISHOP => "bishop"
+        ROOK => "rook"
+        QUEEN => "queen"
+        else => "king"
+    }
+}
+
 // The legal move written as text, or 0. "e7e8" means a queen.
 find_move :: fn(text: str) -> int {
     let n = gen_moves(0, false)
@@ -1215,7 +1263,7 @@ draw_all :: fn(you: int, picked: int, targets: []int, last: int, status: str) {
                 rl.draw_rectangle(x, y, CELL, CELL, pick_tint)
             }
             let p = board[sq]
-            if (p & 7) == KING && side_of(p) == side && in_check() {
+            if ((p & 7) == KING && side_of(p) == side && in_check()) || (sq == checker() && sq != 0) {
                 rl.draw_rectangle(x, y, CELL, CELL, check_tint)
             }
             // The file letters along the bottom, the rank numbers down the left.
@@ -1311,7 +1359,8 @@ play_window :: fn(you_in: int, ms: int) {
         } else if side != you {
             status = "Thinking..."
         } else if in_check() {
-            status = "Check! Your move"
+            let from = checker()
+            status = "Check from the {piece_name(board[from])} on {square_text(from)}!"
         } else {
             status = "Your move ({if you == WHITE_SIDE { "white" } else { "black" }})"
         }
@@ -1332,7 +1381,39 @@ var perft_fens = [
 var perft_depths = [5, 4, 5, 4, 4, 4]
 var perft_counts = [4865609, 4085603, 674624, 422333, 2103487, 3894594]
 
+// Positions where check depends on whether a piece stands in the way:
+// each says whether the side to move is in check.
+var check_fens = [
+    "k3r3/8/8/8/8/8/4R3/4K3 w - - 0 1",        // own rook between: no
+    "k3r3/8/8/8/8/8/8/4K3 w - - 0 1",          // nothing between: yes
+    "k3r3/8/8/8/4p3/8/8/4K3 w - - 0 1",        // their own pawn between: no
+    "k7/8/8/b7/8/8/3N4/4K3 w - - 0 1",         // own knight on the diagonal: no
+    "k7/8/8/b7/8/8/8/4K3 w - - 0 1",           // open diagonal: yes
+    "k7/8/8/8/8/8/8/4KB1q w - - 0 1",          // own bishop beside: no
+    "k7/8/8/8/8/8/8/4K2q w - - 0 1",           // open row: yes
+    "k7/8/8/8/8/3n4/8/4K3 w - - 0 1",          // knight jumps over: yes
+    "k7/8/8/8/8/4n3/8/4K3 w - - 0 1",          // knight in front: no
+    "4k3/4r3/8/8/8/8/8/K3R3 b - - 0 1",        // black's rook between: no
+    "4k3/8/8/8/8/8/8/K3R3 b - - 0 1",          // black, open file: yes
+    "4k3/3P4/8/8/8/8/8/K7 b - - 0 1"]          // white pawn: yes
+var check_answers = [false, true, false, false, true, false, true, true, false, false, true, true]
+
+checks_all :: fn() -> bool {
+    var all_right = true
+    for i in 0..check_fens.len {
+        load_fen(check_fens[i])
+        let right = in_check() == check_answers[i] && (checker() != 0) == check_answers[i]
+        if !right {
+            all_right = false
+            print("check test {i + 1}: WRONG ({check_fens[i]})")
+        }
+    }
+    print("check tests: {if all_right { "all right" } else { "SOME WRONG" }}")
+    all_right
+}
+
 perft_all :: fn() {
+    checks_all()
     var all_right = true
     let t0 = time_ms()
     var total = 0

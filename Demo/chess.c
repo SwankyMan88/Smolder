@@ -237,6 +237,30 @@ static int attacked(int sq, int by)
 
 static int in_check(void) { return attacked(kings[side], 1 - side); }
 
+// The square of a piece giving check to the side to move, or 0.
+static int checker(void)
+{
+    int sq = kings[side];
+    int them = (1 - side) * BLACK;
+    int ahead = side == WHITE_SIDE ? -10 : 10;
+    if (board[sq + ahead - 1] == PAWN + them) return sq + ahead - 1;
+    if (board[sq + ahead + 1] == PAWN + them) return sq + ahead + 1;
+    for (int k = 0; k < 8; k++)
+        if (board[sq + knight_jumps[k]] == KNIGHT + them) return sq + knight_jumps[k];
+    for (int k = 0; k < 8; k++)
+    {
+        int d = king_steps[k];
+        int at = sq + d;
+        while (board[at] == EMPTY) at += d;
+        int p = board[at];
+        int diagonal = d == -11 || d == -9 || d == 9 || d == 11;
+        int slider = diagonal ? BISHOP : ROOK;
+        if (p == slider + them || p == QUEEN + them) return at;
+        if (at == sq + d && p == KING + them) return at;
+    }
+    return 0;
+}
+
 // ---- making moves ----
 
 static int move_from(int m) { return m & 127; }
@@ -840,6 +864,19 @@ static const char* move_text(int m)
     return t;
 }
 
+static const char* piece_name(int p)
+{
+    switch (p & 7)
+    {
+    case PAWN: return "pawn";
+    case KNIGHT: return "knight";
+    case BISHOP: return "bishop";
+    case ROOK: return "rook";
+    case QUEEN: return "queen";
+    default: return "king";
+    }
+}
+
 static int find_move(const char* text)
 {
     int n = gen_moves(0, 0);
@@ -1095,7 +1132,7 @@ static void draw_all(int you, int picked, const int* targets, int n_targets, int
             if (last != 0 && (sq == move_from(last) || sq == move_to(last))) DrawRectangle(x, y, CELL, CELL, tint);
             if (sq == picked) DrawRectangle(x, y, CELL, CELL, pick_tint);
             int p = board[sq];
-            if ((p & 7) == KING && side_of(p) == side && in_check()) DrawRectangle(x, y, CELL, CELL, check_tint);
+            if (((p & 7) == KING && side_of(p) == side && in_check()) || (sq == checker() && sq != 0)) DrawRectangle(x, y, CELL, CELL, check_tint);
             Color label = is_light ? dark : light;
             if (y == 7 * CELL)
             {
@@ -1205,7 +1242,14 @@ static void play_window(int you, i64 ms)
         char status[128];
         if (result[0]) snprintf(status, sizeof status, "%s   (N for a new game)", result);
         else if (side != you) snprintf(status, sizeof status, "Thinking...");
-        else if (in_check()) snprintf(status, sizeof status, "Check! Your move");
+        else if (in_check())
+        {
+            int from = checker();
+            char where[8];
+            strcpy(where, move_text(from | (from << 7)));
+            where[2] = 0;
+            snprintf(status, sizeof status, "Check from the %s on %s!", piece_name(board[from]), where);
+        }
         else snprintf(status, sizeof status, "Your move (%s)", you == WHITE_SIDE ? "white" : "black");
         draw_all(you, picked, targets, n_targets, last, status);
     }
@@ -1224,8 +1268,41 @@ static const char* perft_fens[6] = {
 static const int perft_depths[6] = {5, 4, 5, 4, 4, 4};
 static const i64 perft_counts[6] = {4865609, 4085603, 674624, 422333, 2103487, 3894594};
 
+static const char* check_fens[12] = {
+    "k3r3/8/8/8/8/8/4R3/4K3 w - - 0 1",
+    "k3r3/8/8/8/8/8/8/4K3 w - - 0 1",
+    "k3r3/8/8/8/4p3/8/8/4K3 w - - 0 1",
+    "k7/8/8/b7/8/8/3N4/4K3 w - - 0 1",
+    "k7/8/8/b7/8/8/8/4K3 w - - 0 1",
+    "k7/8/8/8/8/8/8/4KB1q w - - 0 1",
+    "k7/8/8/8/8/8/8/4K2q w - - 0 1",
+    "k7/8/8/8/8/3n4/8/4K3 w - - 0 1",
+    "k7/8/8/8/8/4n3/8/4K3 w - - 0 1",
+    "4k3/4r3/8/8/8/8/8/K3R3 b - - 0 1",
+    "4k3/8/8/8/8/8/8/K3R3 b - - 0 1",
+    "4k3/3P4/8/8/8/8/8/K7 b - - 0 1"};
+static const int check_answers[12] = {0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1};
+
+static int checks_all(void)
+{
+    int all_right = 1;
+    for (int i = 0; i < 12; i++)
+    {
+        load_fen(check_fens[i]);
+        int right = in_check() == check_answers[i] && (checker() != 0) == check_answers[i];
+        if (!right)
+        {
+            all_right = 0;
+            printf("check test %d: WRONG (%s)\n", i + 1, check_fens[i]);
+        }
+    }
+    printf("check tests: %s\n", all_right ? "all right" : "SOME WRONG");
+    return all_right;
+}
+
 static void perft_all(void)
 {
+    checks_all();
     int all_right = 1;
     i64 t0 = time_ms();
     i64 total = 0;
