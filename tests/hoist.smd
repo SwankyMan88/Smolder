@@ -1,0 +1,37 @@
+// Loops over list[base + i]: the speed build checks the ends once and
+// skips the check per item. Results, and errors, must be the same.
+dot :: fn(a: []f64, b: []f64, from: int, n: int) -> f64 {
+    var sum = 0.0
+    for i in 0..n {
+        sum += a[from + i] * b[i]
+    }
+    return sum
+}
+
+main :: fn() {
+    var a = [1.0, 2.0, 3.0, 4.0, 5.0]
+    var b = [1.0, 1.0, 1.0]
+    print(dot(a, b, 0, 3))
+    print(dot(a, b, 2, 3))
+    print(dot(a, b, 1, 0))
+    var grid: [6]int
+    for i in 0..6 {
+        grid[i] = i * i
+    }
+    var row = 2
+    for i in 0..3 {
+        grid[row + i] += 100
+    }
+    print(grid)
+    var back = 0.0
+    for i in 3..1 {
+        back += a[i]
+    }
+    print(back)
+    print("before")
+    var sum = 0.0
+    for i in 0..4 {
+        sum += b[i]         // b has 3 items: stops at i = 3
+    }
+    print(sum)
+}

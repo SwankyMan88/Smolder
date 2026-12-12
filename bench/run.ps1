@@ -12,7 +12,7 @@ function best($exe) {
     }
     "{0,6:N0} ms  ({1})" -f $t, $out
 }
-foreach ($b in 'fib', 'loop', 'game', 'sieve') {
+foreach ($b in 'fib', 'loop', 'game', 'sieve', 'matmul') {
     & .\smolder.exe "bench\$b.smd" -o "$tmp\$b.exe" | Out-Null
     & .\smolder.exe --speed "bench\$b.smd" -o "$tmp\$b-speed.exe" | Out-Null
     gcc -O0 -o "$tmp\$b-O0.exe" "bench\$b.c"

@@ -1,0 +1,29 @@
+// Matrix multiply: two 512 x 512 matrices of f64, in flat lists.
+matmul :: fn(a: []f64, b: []f64, c: []f64, n: int) {
+    for i in 0..n {
+        for k in 0..n {
+            let aik = a[i * n + k]
+            for j in 0..n {
+                c[i * n + j] += aik * b[k * n + j]
+            }
+        }
+    }
+}
+
+main :: fn() {
+    let n = 512
+    var a: []f64
+    var b: []f64
+    var c: []f64
+    for i in 0..n * n {
+        a.add(f64(i % 7) * 0.5)
+        b.add(f64(i % 5) * 0.25)
+        c.add(0.0)
+    }
+    matmul(a, b, c, n)
+    var sum = 0.0
+    for x in c {
+        sum += x
+    }
+    print(int(sum))
+}

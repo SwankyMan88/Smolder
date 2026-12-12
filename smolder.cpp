@@ -12507,6 +12507,7 @@ struct LLGen
     int tmp = 0, lab = 0, nstr = 0;
     bool term = false;     // the current block has ended
     bool threaded = false; // the program starts threads
+    std::set<Expr*> unchecked;  // list indexes already checked before their loop (see hoist)
     std::map<Var*, std::string> slots;
     std::set<Var*> packedRefs;
     std::map<std::string, std::string> strs;
@@ -13256,7 +13257,46 @@ struct LLGen
             ins("store i64 " + val("add i64 " + len + ", " + n) + ", ptr " + gep(l, 8) + HEAD);
             return;
         }
+        // An innermost loop that reads list[base + i]: check both ends
+        // once, then run a copy of the loop with no check per item, which
+        // LLVM can also turn into vector code. If an end is outside, the
+        // usual loop runs, and stops at the bad index as always.
+        std::vector<Expr*> fast = hoist(s);
+        if (!fast.empty())
+        {
+            std::string lo = load(TY_INT, i);
+            std::string ok = val("icmp slt i64 " + lo + ", " + hi);
+            std::string last = val("sub i64 " + hi + ", 1");
+            for (Expr* x : fast)
+            {
+                Expr* base = indexBase(x->rhs, v);
+                std::string b = base ? expr(base) : "0";
+                std::string n = x->lhs->type->kind == K_LIST ? hload(TY_INT, gep(expr(x->lhs), 8))
+                                                             : itos(x->lhs->type->count);
+                std::string a = val("icmp ult i64 " + val("add i64 " + b + ", " + lo) + ", " + n);
+                std::string z = val("icmp ult i64 " + val("add i64 " + b + ", " + last) + ", " + n);
+                ok = val("and i1 " + ok + ", " + val("and i1 " + a + ", " + z));
+            }
+            std::string quick = label(), slow = label(), done = label();
+            cbr(ok, quick, slow);
+            bind(quick);
+            unchecked.insert(fast.begin(), fast.end());
+            rangeLoop(s, i, hi);
+            for (Expr* x : fast) unchecked.erase(x);
+            br(done);
+            bind(slow);
+            rangeLoop(s, i, hi);
+            br(done);
+            bind(done);
+            return;
+        }
+        rangeLoop(s, i, hi);
+    }
+
+    void rangeLoop(Stmt* s, const std::string& i, const std::string& hi)
+    {
         std::string test = label(), top = label(), next = label(), end = label();
+        br(test);
         bind(test);
         std::string x = load(TY_INT, i);
         cbr(val("icmp slt i64 " + x + ", " + hi), top, end);
@@ -13269,6 +13309,100 @@ struct LLGen
         ins("store i64 " + val("add i64 " + y + ", 1") + ", ptr " + i);
         br(test);
         bind(end);
+    }
+
+    // ---- checking list indexes once per loop ----
+
+    // For an index i, base + i or i + base: base (nullptr for just i).
+    // Returns e itself if it is not one of those.
+    static Expr* indexBase(Expr* e, Var* i)
+    {
+        auto isI = [&](Expr* x) { return x->kind == E_NAME && x->var == i; };
+        if (isI(e)) return nullptr;
+        if (e->kind == E_BINARY && e->op == T_PLUS)
+        {
+            if (isI(e->rhs)) return e->lhs;
+            if (isI(e->lhs)) return e->rhs;
+        }
+        return e;
+    }
+
+    // A value that stays the same through the loop: numbers, and
+    // variables the loop does not set, with + - *.
+    static bool steady(Expr* e, const std::set<Var*>& set)
+    {
+        switch (e->kind)
+        {
+        case E_INT: return true;
+        case E_NAME: return e->var && !e->var->global && !set.count(e->var) && isInt(e->type);
+        case E_BINARY:
+            return (e->op == T_PLUS || e->op == T_MINUS || e->op == T_STAR) &&
+                   steady(e->lhs, set) && steady(e->rhs, set);
+        default: return false;
+        }
+    }
+
+    // The loop's list[base + i] reads and writes that can be checked
+    // before it, or none if the loop may change a list's length. Only an
+    // innermost loop with no calls that could reach a list, and no fn
+    // values (whose code would be made twice).
+    std::vector<Expr*> hoist(Stmt* loop)
+    {
+        std::set<Var*> set;  // variables the loop sets
+        std::vector<Expr*> found;
+        bool ok = true;
+        std::function<void(Expr*)> look = [&](Expr* e) {
+            if (!e || !ok) return;
+            if (e->kind == E_FNREF || e->kind == E_MAPAT) ok = false;
+            if (e->kind == E_CALL)
+            {
+                if (e->listOp != LOP_NONE || (e->fn && !e->fn->prelude) || e->fn == nullptr) ok = false;
+                for (Expr* a : e->args)
+                    if (a->type && (a->type->kind == K_LIST || a->type->kind == K_PTR || isMap(a->type))) ok = false;
+                if (e->self) ok = false;
+            }
+            if (e->kind == E_INDEX && e->lhs->kind == E_NAME && e->lhs->var &&
+                (e->lhs->type->kind == K_LIST || e->lhs->type->kind == K_ARRAY))
+                found.push_back(e);
+            look(e->lhs);
+            look(e->rhs);
+            look(e->self);
+            for (Expr* a : e->args) look(a);
+        };
+        std::function<void(std::vector<Stmt*>&)> walk = [&](std::vector<Stmt*>& list) {
+            for (Stmt* s : list)
+            {
+                if (!ok) return;
+                if (s->kind == S_FOR || s->kind == S_WHILE || s->kind == S_DEFER || s->kind == S_MATCH) ok = false;
+                if (s->kind == S_VAR && s->var) set.insert(s->var);
+                if (s->kind == S_ASSIGN)
+                {
+                    Expr* to = s->e2;
+                    while (to && (to->kind == E_FIELD || to->kind == E_INDEX)) to = to->lhs;
+                    if (to && to->kind == E_NAME && to->var)
+                    {
+                        if (s->e2->kind == E_NAME) set.insert(to->var);
+                        if (to->var->type->kind == K_LIST && s->e2->kind == E_NAME) ok = false;
+                    }
+                    else ok = false;
+                }
+                look(s->e);
+                look(s->e2);
+                walk(s->body);
+                walk(s->els);
+            }
+        };
+        walk(loop->body);
+        std::vector<Expr*> out;
+        if (!ok) return out;
+        for (Expr* x : found)
+        {
+            Expr* base = indexBase(x->rhs, loop->var);
+            if (base == x->rhs || (base && !steady(base, set))) continue;
+            if (set.count(x->lhs->var) || x->lhs->var->global) continue;
+            out.push_back(x);
+        }
+        return out;
     }
 
     void forEach(Stmt* s)
@@ -13390,11 +13524,14 @@ struct LLGen
                 data = place(e->lhs, nullptr);
                 n = itos(bt->count);
             }
-            std::string ok = label(), bad = label();
-            cbr(val("icmp ult i64 " + i + ", " + n), ok, bad);
-            bind(bad);
-            panic(0, i, n, e->pos);
-            bind(ok);
+            if (!unchecked.count(e))
+            {
+                std::string ok = label(), bad = label();
+                cbr(val("icmp ult i64 " + i + ", " + n), ok, bad);
+                bind(bad);
+                panic(0, i, n, e->pos);
+                bind(ok);
+            }
             int esz = list ? itemSize(e->type) : 8 * e->type->slots;
             return itemAt(data, i, esz);
         }
@@ -14666,6 +14803,7 @@ static void usage()
             "                                          the program (see args())\n"
             "options: --version                      who made it, which version, built when\n"
             "         --stats                        show what is in the .exe\n"
+            "         --ll                           a speed build that also keeps the LLVM IR (.ll)\n"
             "         --window                       no console window (for raylib games)\n"
             "         --speed                        build with LLVM for the fastest program\n"
             "                                        (Smolder Speed download; part of the language so far)\n"
@@ -14680,6 +14818,7 @@ int main(int argc, char** argv)
     bool stats = false;
     bool gui = false;
     bool speed = false;  // --speed: LLVM builds the .exe
+    bool keepLl = false; // --ll: also keep the LLVM IR, as game.ll
     bool profile = false;
     std::string src, out;
     std::vector<std::string> progArgs;
@@ -14706,6 +14845,10 @@ int main(int argc, char** argv)
         else if (x == "--speed")
         {
             speed = true;
+        }
+        else if (x == "--ll")
+        {
+            keepLl = speed = true;
         }
         else if (x == "--stats")
         {
@@ -14761,6 +14904,15 @@ int main(int argc, char** argv)
         // The speed build: LLVM makes the .exe.
         LLGen lg(mod);
         std::string ll = lg.run(&checker.initFn, checker.mainFn);
+        if (keepLl)
+        {
+            std::string at = out.substr(0, out.find_last_of('.')) + ".ll";
+            if (FILE* f = fopen(at.c_str(), "wb"))
+            {
+                fwrite(ll.data(), 1, ll.size(), f);
+                fclose(f);
+            }
+        }
         std::string err = speedBuild(ll, out, gui, lg.imports);
         if (!err.empty())
         {
