@@ -1,0 +1,1168 @@
+// Chess you can play against. The computer looks ahead through as many
+// move sequences as it can in the time it has, assumes you always answer
+// with your best move, and plays the move that leads to its best result.
+//
+//     smolder --speed Demo\chess.smd -o chess.exe
+//     chess                 play white against the computer
+//     chess black           play black
+//     chess time 5000       let it think 5 seconds a move (2 by default)
+//     chess perft           check the move maker against known counts
+//     chess bench           search fixed positions to a fixed depth
+//
+// chess.c is the same program in C, line for line, to compare with gcc.
+//
+// How the board is kept: 120 squares, a 10 by 12 grid with the real 8 by
+// 8 board in the middle and a border of OFF squares around it. A knight
+// jump or a slide from the edge lands on OFF, so no move needs a check
+// for running off the board. Row 0 is rank 8 (black's side), so square
+// 21 is a8, 28 is h8, 91 is a1 and 98 is h1. One step up the board
+// (toward rank 8) is -10.
+
+EMPTY :: 0
+OFF :: 7
+PAWN :: 1
+KNIGHT :: 2
+BISHOP :: 3
+ROOK :: 4
+QUEEN :: 5
+KING :: 6
+BLACK :: 8              // a black piece is its kind + 8
+
+WHITE_SIDE :: 0
+BLACK_SIDE :: 1
+
+INF :: 1000000
+MATE :: 100000          // a mate in n half-moves scores MATE - n
+MAX_PLY :: 64
+MAX_MOVES :: 256
+TT_SIZE :: 1048576      // position table entries (a power of two)
+HIST_SIZE :: 1024
+
+// A move is one int: from (7 bits), to (7 bits), the piece a pawn turns
+// into (3 bits) and what kind of move it is (4 bits).
+CAPTURE :: 1
+EN_PASSANT :: 2
+CASTLE :: 4
+DOUBLE :: 8
+
+// ---- the position ----
+
+var board: [120]int
+var side = 0             // 0 white to move, 1 black
+var castle = 0           // 1 white short, 2 white long, 4 black short, 8 black long
+var ep = 0               // the square a pawn could be taken on in passing, or 0
+var half = 0             // half-moves since a capture or pawn move (the 50-move rule)
+var key = 0              // the position's hash (see zobrist below)
+var kings: [2]int        // where each king stands
+
+// What make() needs to undo a move, one entry per half-move played.
+var hist_key: [HIST_SIZE]int
+var hist_move: [HIST_SIZE]int
+var hist_taken: [HIST_SIZE]int
+var hist_castle: [HIST_SIZE]int
+var hist_ep: [HIST_SIZE]int
+var hist_half: [HIST_SIZE]int
+var hply = 0
+
+// Moves found at each depth of the search, with a score for trying the
+// likely best ones first.
+var moves: [MAX_PLY * MAX_MOVES]int
+var order: [MAX_PLY * MAX_MOVES]int
+
+// After a move from or to a square, the castling rights that remain:
+// moving a king or rook, or taking a rook, loses that side's right.
+var castle_keep: [120]int
+
+// ---- hashing ----
+//
+// Each (piece, square) pair, each set of castling rights, each passing
+// square and the side to move gets a fixed random 64-bit number. A
+// position's key is all of its numbers xor'd together, so a move changes
+// the key by xor'ing out the old numbers and xor'ing in the new ones.
+// Two different positions almost never share a key.
+
+var z_piece: [16 * 120]int
+var z_castle: [16]int
+var z_ep: [120]int
+var z_side = 0
+var seed = 0x9E3779B97F4A7C15
+
+// x >> n with zeros coming in at the top (ints shift in copies of the
+// sign bit): keep only the low 64 - n bits.
+shift_down :: fn(x: int, n: int) -> int {
+    let keep = (1 << (64 - n)) - 1
+    (x >> n) & keep
+}
+
+// xorshift64: three shift-and-xor steps give the next random number.
+next_random :: fn() -> int {
+    var x = seed
+    x = x ~ (x << 13)
+    x = x ~ shift_down(x, 7)
+    x = x ~ (x << 17)
+    seed = x
+    x
+}
+
+setup_tables :: fn() {
+    for i in 0..16 * 120 {
+        z_piece[i] = next_random()
+    }
+    for i in 0..16 {
+        z_castle[i] = next_random()
+    }
+    for i in 0..120 {
+        z_ep[i] = next_random()
+    }
+    z_side = next_random()
+    for i in 0..TT_SIZE {
+        tt_key.add(0)
+        tt_data.add(0)
+    }
+    for i in 0..120 {
+        castle_keep[i] = 15
+    }
+    castle_keep[95] = 15 - 3     // e1: white king
+    castle_keep[98] = 15 - 1     // h1
+    castle_keep[91] = 15 - 2     // a1
+    castle_keep[25] = 15 - 12    // e8: black king
+    castle_keep[28] = 15 - 4     // h8
+    castle_keep[21] = 15 - 8     // a8
+}
+
+// The key worked out from scratch.
+full_key :: fn() -> int {
+    var k = 0
+    for sq in 0..120 {
+        let p = board[sq]
+        if p != EMPTY && p != OFF {
+            k = k ~ z_piece[p * 120 + sq]
+        }
+    }
+    k = k ~ z_castle[castle]
+    if ep != 0 {
+        k = k ~ z_ep[ep]
+    }
+    if side == BLACK_SIDE {
+        k = k ~ z_side
+    }
+    k
+}
+
+// ---- reading a position (FEN) ----
+
+piece_of :: fn(c: int) -> int {
+    match c {
+        'P' => PAWN
+        'N' => KNIGHT
+        'B' => BISHOP
+        'R' => ROOK
+        'Q' => QUEEN
+        'K' => KING
+        'p' => PAWN + BLACK
+        'n' => KNIGHT + BLACK
+        'b' => BISHOP + BLACK
+        'r' => ROOK + BLACK
+        'q' => QUEEN + BLACK
+        'k' => KING + BLACK
+        else => EMPTY
+    }
+}
+
+// Square from row (0 = rank 8) and file (0 = a).
+square :: fn(row: int, file: int) -> int { 21 + row * 10 + file }
+
+load_fen :: fn(fen: str) {
+    for i in 0..120 {
+        board[i] = OFF
+    }
+    for row in 0..8 {
+        for file in 0..8 {
+            board[square(row, file)] = EMPTY
+        }
+    }
+    var i = 0
+    var row = 0
+    var file = 0
+    while i < fen.len && fen[i] != ' ' {
+        let c = fen[i]
+        if c == '/' {
+            row += 1
+            file = 0
+        } else if c >= '1' && c <= '8' {
+            file += c - '0'
+        } else {
+            let p = piece_of(c)
+            board[square(row, file)] = p
+            if p == KING {
+                kings[0] = square(row, file)
+            }
+            if p == KING + BLACK {
+                kings[1] = square(row, file)
+            }
+            file += 1
+        }
+        i += 1
+    }
+    i += 1
+    side = if i < fen.len && fen[i] == 'b' { BLACK_SIDE } else { WHITE_SIDE }
+    i += 2
+    castle = 0
+    while i < fen.len && fen[i] != ' ' {
+        let c = fen[i]
+        if c == 'K' { castle |= 1 }
+        if c == 'Q' { castle |= 2 }
+        if c == 'k' { castle |= 4 }
+        if c == 'q' { castle |= 8 }
+        i += 1
+    }
+    i += 1
+    ep = 0
+    if i + 1 < fen.len && fen[i] != '-' {
+        ep = square(8 - (fen[i + 1] - '0'), fen[i] - 'a')
+    }
+    half = 0
+    hply = 0
+    key = full_key()
+}
+
+// ---- which squares are attacked ----
+
+var knight_jumps = [-21, -19, -12, -8, 8, 12, 19, 21]
+var king_steps = [-11, -10, -9, -1, 1, 9, 10, 11]
+var bishop_dirs = [-11, -9, 9, 11]
+var rook_dirs = [-10, -1, 1, 10]
+
+// Can a piece of side `by` move to sq? Look outward from sq: a knight
+// a knight's jump away, a bishop or queen along a diagonal, and so on.
+attacked :: fn(sq: int, by: int) -> bool {
+    let them = by * BLACK
+    // A white pawn takes one row up (toward row 0), so it attacks sq
+    // from one row below: sq + 9 or sq + 11. A black pawn the other way.
+    if by == WHITE_SIDE {
+        if board[sq + 9] == PAWN || board[sq + 11] == PAWN {
+            return true
+        }
+    } else {
+        if board[sq - 9] == PAWN + BLACK || board[sq - 11] == PAWN + BLACK {
+            return true
+        }
+    }
+    for d in knight_jumps {
+        if board[sq + d] == KNIGHT + them {
+            return true
+        }
+    }
+    for d in king_steps {
+        if board[sq + d] == KING + them {
+            return true
+        }
+    }
+    for d in bishop_dirs {
+        var at = sq + d
+        while board[at] == EMPTY {
+            at += d
+        }
+        let p = board[at]
+        if p == BISHOP + them || p == QUEEN + them {
+            return true
+        }
+    }
+    for d in rook_dirs {
+        var at = sq + d
+        while board[at] == EMPTY {
+            at += d
+        }
+        let p = board[at]
+        if p == ROOK + them || p == QUEEN + them {
+            return true
+        }
+    }
+    false
+}
+
+in_check :: fn() -> bool { attacked(kings[side], 1 - side) }
+
+// ---- making moves ----
+
+move_from :: fn(m: int) -> int { m & 127 }
+move_to :: fn(m: int) -> int { (m >> 7) & 127 }
+move_promo :: fn(m: int) -> int { (m >> 14) & 7 }
+move_kind :: fn(m: int) -> int { (m >> 17) & 15 }
+new_move :: fn(from: int, to: int, promo: int, kind: int) -> int {
+    from | (to << 7) | (promo << 14) | (kind << 17)
+}
+
+// Is the piece p (not EMPTY or OFF) on side s?
+side_of :: fn(p: int) -> int { p >> 3 }
+
+// Lift a piece off a square, or put one down, keeping the key right.
+lift :: fn(sq: int) {
+    key = key ~ z_piece[board[sq] * 120 + sq]
+    board[sq] = EMPTY
+}
+put :: fn(sq: int, p: int) {
+    board[sq] = p
+    key = key ~ z_piece[p * 120 + sq]
+}
+
+// Play m. Gives false (and takes it back) if it leaves the mover's own
+// king in check, which is not allowed.
+make :: fn(m: int) -> bool {
+    let from = move_from(m)
+    let to = move_to(m)
+    let kind = move_kind(m)
+    let p = board[from]
+    hist_key[hply] = key
+    hist_move[hply] = m
+    hist_taken[hply] = board[to]
+    hist_castle[hply] = castle
+    hist_ep[hply] = ep
+    hist_half[hply] = half
+    hply += 1
+
+    half += 1
+    if (p & 7) == PAWN || board[to] != EMPTY {
+        half = 0
+    }
+    if board[to] != EMPTY {
+        lift(to)
+    }
+    lift(from)
+    let promo = move_promo(m)
+    if promo != 0 {
+        put(to, promo + side * BLACK)
+    } else {
+        put(to, p)
+    }
+    if (kind & EN_PASSANT) != 0 {
+        // The pawn taken in passing stands beside the mover, one row
+        // back from where the mover lands.
+        let behind = if side == WHITE_SIDE { to + 10 } else { to - 10 }
+        lift(behind)
+    }
+    if (kind & CASTLE) != 0 {
+        // The rook jumps over the king: h-file to f-file, or a to d.
+        if to == 97 {
+            lift(98)
+            put(96, ROOK)
+        } else if to == 93 {
+            lift(91)
+            put(94, ROOK)
+        } else if to == 27 {
+            lift(28)
+            put(26, ROOK + BLACK)
+        } else {
+            lift(21)
+            put(24, ROOK + BLACK)
+        }
+    }
+    if (p & 7) == KING {
+        kings[side] = to
+    }
+
+    key = key ~ z_castle[castle]
+    castle = castle & castle_keep[from] & castle_keep[to]
+    key = key ~ z_castle[castle]
+    if ep != 0 {
+        key = key ~ z_ep[ep]
+    }
+    ep = 0
+    if (kind & DOUBLE) != 0 {
+        ep = (from + to) / 2     // the square the pawn passed over
+        key = key ~ z_ep[ep]
+    }
+    side = 1 - side
+    key = key ~ z_side
+
+    if attacked(kings[1 - side], side) {
+        unmake()
+        return false
+    }
+    true
+}
+
+// Take back the last move.
+unmake :: fn() {
+    hply -= 1
+    let m = hist_move[hply]
+    side = 1 - side
+    let from = move_from(m)
+    let to = move_to(m)
+    let kind = move_kind(m)
+    var p = board[to]
+    if move_promo(m) != 0 {
+        p = PAWN + side * BLACK
+    }
+    board[from] = p
+    board[to] = hist_taken[hply]
+    if (kind & EN_PASSANT) != 0 {
+        if side == WHITE_SIDE {
+            board[to + 10] = PAWN + BLACK
+        } else {
+            board[to - 10] = PAWN
+        }
+    }
+    if (kind & CASTLE) != 0 {
+        if to == 97 {
+            board[96] = EMPTY
+            board[98] = ROOK
+        } else if to == 93 {
+            board[94] = EMPTY
+            board[91] = ROOK
+        } else if to == 27 {
+            board[26] = EMPTY
+            board[28] = ROOK + BLACK
+        } else {
+            board[24] = EMPTY
+            board[21] = ROOK + BLACK
+        }
+    }
+    if (p & 7) == KING {
+        kings[side] = from
+    }
+    key = hist_key[hply]
+    castle = hist_castle[hply]
+    ep = hist_ep[hply]
+    half = hist_half[hply]
+}
+
+// ---- finding moves ----
+//
+// Every move the side to move could make if its king did not matter.
+// make() throws out the ones that leave the king in check. Moves for
+// depth `ply` go in moves[ply * MAX_MOVES ...]; gives how many.
+// With only_captures, only moves that take something (and promotions).
+
+var found = 0
+var base = 0
+
+add_move :: fn(m: int) {
+    moves[base + found] = m
+    found += 1
+}
+
+// A pawn reaching the last row becomes a queen, rook, bishop or knight.
+add_pawn :: fn(from: int, to: int, kind: int, last: bool) {
+    if last {
+        add_move(new_move(from, to, QUEEN, kind))
+        add_move(new_move(from, to, ROOK, kind))
+        add_move(new_move(from, to, BISHOP, kind))
+        add_move(new_move(from, to, KNIGHT, kind))
+    } else {
+        add_move(new_move(from, to, 0, kind))
+    }
+}
+
+// A pawn taking diagonally, a piece or in passing.
+pawn_take :: fn(sq: int, to: int, last: bool) {
+    let q = board[to]
+    if q != EMPTY && q != OFF && side_of(q) != side {
+        add_pawn(sq, to, CAPTURE, last)
+    } else if to == ep && ep != 0 {
+        add_move(new_move(sq, to, 0, CAPTURE | EN_PASSANT))
+    }
+}
+
+gen_moves :: fn(ply: int, only_captures: bool) -> int {
+    found = 0
+    base = ply * MAX_MOVES
+    let up = if side == WHITE_SIDE { -10 } else { 10 }
+    let start_row = if side == WHITE_SIDE { 6 } else { 1 }
+    let last_row = if side == WHITE_SIDE { 0 } else { 7 }
+    for sq in 21..99 {
+        let p = board[sq]
+        if p == EMPTY || p == OFF || side_of(p) != side {
+            continue
+        }
+        let kind = p & 7
+        if kind == PAWN {
+            let one = sq + up
+            let row = (one - 21) / 10
+            let last = row == last_row
+            if board[one] == EMPTY && (!only_captures || last) {
+                add_pawn(sq, one, 0, last)
+                let two = one + up
+                if (sq - 21) / 10 == start_row && board[two] == EMPTY && !only_captures {
+                    add_move(new_move(sq, two, 0, DOUBLE))
+                }
+            }
+            pawn_take(sq, sq + up - 1, last)
+            pawn_take(sq, sq + up + 1, last)
+        } else if kind == KNIGHT || kind == KING {
+            let steps = if kind == KNIGHT { knight_jumps } else { king_steps }
+            for d in steps {
+                let to = sq + d
+                let q = board[to]
+                if q == EMPTY {
+                    if !only_captures {
+                        add_move(new_move(sq, to, 0, 0))
+                    }
+                } else if q != OFF && side_of(q) != side {
+                    add_move(new_move(sq, to, 0, CAPTURE))
+                }
+            }
+        } else {
+            // Bishops, rooks and queens slide until something is in the way.
+            for k in 0..8 {
+                let d = king_steps[k]
+                let diagonal = d == -11 || d == -9 || d == 9 || d == 11
+                if (kind == BISHOP && !diagonal) || (kind == ROOK && diagonal) {
+                    continue
+                }
+                var to = sq + d
+                while board[to] == EMPTY {
+                    if !only_captures {
+                        add_move(new_move(sq, to, 0, 0))
+                    }
+                    to += d
+                }
+                let q = board[to]
+                if q != OFF && side_of(q) != side {
+                    add_move(new_move(sq, to, 0, CAPTURE))
+                }
+            }
+        }
+    }
+    if !only_captures {
+        gen_castles()
+    }
+    found
+}
+
+// Castling: the king and rook have not moved (the rights say so), the
+// squares between them are empty, and the king is not in check, does
+// not pass over an attacked square and does not land on one.
+gen_castles :: fn() {
+    let them = 1 - side
+    if side == WHITE_SIDE {
+        if (castle & 1) != 0 && board[96] == EMPTY && board[97] == EMPTY &&
+           !attacked(95, them) && !attacked(96, them) && !attacked(97, them) {
+            add_move(new_move(95, 97, 0, CASTLE))
+        }
+        if (castle & 2) != 0 && board[94] == EMPTY && board[93] == EMPTY && board[92] == EMPTY &&
+           !attacked(95, them) && !attacked(94, them) && !attacked(93, them) {
+            add_move(new_move(95, 93, 0, CASTLE))
+        }
+    } else {
+        if (castle & 4) != 0 && board[26] == EMPTY && board[27] == EMPTY &&
+           !attacked(25, them) && !attacked(26, them) && !attacked(27, them) {
+            add_move(new_move(25, 27, 0, CASTLE))
+        }
+        if (castle & 8) != 0 && board[24] == EMPTY && board[23] == EMPTY && board[22] == EMPTY &&
+           !attacked(25, them) && !attacked(24, them) && !attacked(23, them) {
+            add_move(new_move(25, 23, 0, CASTLE))
+        }
+    }
+}
+
+// ---- perft: count every position a few moves ahead ----
+//
+// The counts for these positions are known exactly, so a single wrong
+// rule (a missed en passant, castling out of check) shows up as a
+// wrong number.
+
+perft :: fn(depth: int, ply: int) -> int {
+    if depth == 0 {
+        return 1
+    }
+    let n = gen_moves(ply, false)
+    var total = 0
+    for i in 0..n {
+        if make(moves[ply * MAX_MOVES + i]) {
+            total += perft(depth - 1, ply + 1)
+            unmake()
+        }
+    }
+    total
+}
+
+// ---- how good a position looks ----
+//
+// Material in centipawns (a pawn is 100), plus a bonus or penalty for
+// where each piece stands: knights in the middle, pawns pushed forward,
+// the king tucked away. Tables are from white's side, rank 8 first;
+// a black piece reads its table upside down.
+
+var value = [0, 100, 320, 330, 500, 900, 0]
+
+var pawn_t = [
+     0,  0,  0,  0,  0,  0,  0,  0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+     5,  5, 10, 25, 25, 10,  5,  5,
+     0,  0,  0, 20, 20,  0,  0,  0,
+     5, -5,-10,  0,  0,-10, -5,  5,
+     5, 10, 10,-20,-20, 10, 10,  5,
+     0,  0,  0,  0,  0,  0,  0,  0]
+var knight_t = [
+   -50,-40,-30,-30,-30,-30,-40,-50,
+   -40,-20,  0,  0,  0,  0,-20,-40,
+   -30,  0, 10, 15, 15, 10,  0,-30,
+   -30,  5, 15, 20, 20, 15,  5,-30,
+   -30,  0, 15, 20, 20, 15,  0,-30,
+   -30,  5, 10, 15, 15, 10,  5,-30,
+   -40,-20,  0,  5,  5,  0,-20,-40,
+   -50,-40,-30,-30,-30,-30,-40,-50]
+var bishop_t = [
+   -20,-10,-10,-10,-10,-10,-10,-20,
+   -10,  0,  0,  0,  0,  0,  0,-10,
+   -10,  0,  5, 10, 10,  5,  0,-10,
+   -10,  5,  5, 10, 10,  5,  5,-10,
+   -10,  0, 10, 10, 10, 10,  0,-10,
+   -10, 10, 10, 10, 10, 10, 10,-10,
+   -10,  5,  0,  0,  0,  0,  5,-10,
+   -20,-10,-10,-10,-10,-10,-10,-20]
+var rook_t = [
+     0,  0,  0,  0,  0,  0,  0,  0,
+     5, 10, 10, 10, 10, 10, 10,  5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+     0,  0,  0,  5,  5,  0,  0,  0]
+var queen_t = [
+   -20,-10,-10, -5, -5,-10,-10,-20,
+   -10,  0,  0,  0,  0,  0,  0,-10,
+   -10,  0,  5,  5,  5,  5,  0,-10,
+    -5,  0,  5,  5,  5,  5,  0, -5,
+     0,  0,  5,  5,  5,  5,  0, -5,
+   -10,  5,  5,  5,  5,  5,  0,-10,
+   -10,  0,  5,  0,  0,  0,  0,-10,
+   -20,-10,-10, -5, -5,-10,-10,-20]
+var king_t = [
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -20,-30,-30,-40,-40,-30,-30,-20,
+   -10,-20,-20,-20,-20,-20,-20,-10,
+    20, 20,  0,  0,  0,  0, 20, 20,
+    20, 30, 10,  0,  0, 10, 30, 20]
+
+// All six tables in one, 64 squares each: table[(kind - 1) * 64 + at].
+var table: [6 * 64]int
+
+setup_eval :: fn() {
+    for i in 0..64 {
+        table[i] = pawn_t[i]
+        table[64 + i] = knight_t[i]
+        table[128 + i] = bishop_t[i]
+        table[192 + i] = rook_t[i]
+        table[256 + i] = queen_t[i]
+        table[320 + i] = king_t[i]
+    }
+}
+
+// The score for the side to move: above 0 is good for it.
+evaluate :: fn() -> int {
+    var score = 0
+    for row in 0..8 {
+        for file in 0..8 {
+            let p = board[21 + row * 10 + file]
+            if p == EMPTY {
+                continue
+            }
+            let kind = p & 7
+            if p < BLACK {
+                score += value[kind] + table[(kind - 1) * 64 + row * 8 + file]
+            } else {
+                // Read black's square as if the board were turned round.
+                score -= value[kind] + table[(kind - 1) * 64 + (7 - row) * 8 + file]
+            }
+        }
+    }
+    if side == WHITE_SIDE { score } else { -score }
+}
+
+// ---- the search ----
+//
+// Minimax: my best move is the one whose worst outcome (after your best
+// reply, after my best answer to that...) is best for me. Written as
+// "negamax": a score for one side is minus the score for the other, so
+// one function serves both.
+//
+// Alpha-beta: alpha is what I am already sure of getting, beta what you
+// are sure of holding me to. Once a move here is worth beta or more,
+// you would never let the game come this way, so the other moves need
+// not be looked at. Trying the best moves first makes this cut most of
+// the tree away.
+//
+// The position table remembers, for each position seen, its best move
+// and score to some depth, so a position reached again by a different
+// order of moves is not searched again, and its best move goes first.
+
+var tt_key: []int            // TT_SIZE of each, made by setup_tables
+var tt_data: []int    // move | depth << 21 | kind << 28 | (score + INF) << 30
+TT_EXACT :: 1
+TT_LOWER :: 2                 // the score is at least this (it cut off)
+TT_UPPER :: 3                 // the score is at most this (nothing beat alpha)
+
+var killers: [MAX_PLY * 2]int // quiet moves that cut off at this depth before
+var nodes = 0
+var stop = false
+var time_limit = 0
+var time_start = 0
+var root_best = 0
+
+// A mate score is stored as "mate this many moves from here", not from
+// the root, so it means the same wherever the position turns up again.
+score_to_tt :: fn(score: int, ply: int) -> int {
+    if score > MATE - 1000 { return score + ply }
+    if score < -MATE + 1000 { return score - ply }
+    score
+}
+score_from_tt :: fn(score: int, ply: int) -> int {
+    if score > MATE - 1000 { return score - ply }
+    if score < -MATE + 1000 { return score + ply }
+    score
+}
+
+// Has this position been seen before, since the last capture or pawn
+// move? Then it is (heading for) a draw by repetition.
+repeated :: fn() -> bool {
+    var i = hply - 2
+    let first = hply - half
+    while i >= first && i >= 0 {
+        if hist_key[i] == key {
+            return true
+        }
+        i -= 2
+    }
+    false
+}
+
+// Give each move a number: higher is tried sooner. The table's move
+// first, then captures (taking the biggest piece with the smallest),
+// then promotions, then killer moves, then the rest.
+score_moves :: fn(ply: int, n: int, best: int) {
+    let at = ply * MAX_MOVES
+    for i in 0..n {
+        let m = moves[at + i]
+        var s = 0
+        if m == best {
+            s = 1000000
+        } else if (move_kind(m) & CAPTURE) != 0 {
+            let victim = if (move_kind(m) & EN_PASSANT) != 0 { PAWN } else { board[move_to(m)] & 7 }
+            let attacker = board[move_from(m)] & 7
+            s = 100000 + victim * 10 - attacker
+        } else if move_promo(m) != 0 {
+            s = 90000 + move_promo(m)
+        } else if m == killers[ply * 2] {
+            s = 80000
+        } else if m == killers[ply * 2 + 1] {
+            s = 70000
+        }
+        order[at + i] = s
+    }
+}
+
+// Swap the best-numbered move still untried into place i.
+pick :: fn(ply: int, i: int, n: int) -> int {
+    let at = ply * MAX_MOVES
+    var top = i
+    for j in i + 1..n {
+        if order[at + j] > order[at + top] {
+            top = j
+        }
+    }
+    let m = moves[at + top]
+    moves[at + top] = moves[at + i]
+    moves[at + i] = m
+    let s = order[at + top]
+    order[at + top] = order[at + i]
+    order[at + i] = s
+    m
+}
+
+check_time :: fn() {
+    if time_limit > 0 && (nodes & 2047) == 0 && time_ms() - time_start >= time_limit {
+        stop = true
+    }
+}
+
+// Only captures, until the position is quiet: stopping the search in
+// the middle of an exchange would misjudge it badly. Standing pat (not
+// taking anything) is always allowed, so the eval is a floor.
+quiesce :: fn(alpha_in: int, beta: int, ply: int) -> int {
+    nodes += 1
+    check_time()
+    var alpha = alpha_in
+    let stand = evaluate()
+    if stand >= beta {
+        return stand
+    }
+    if stand > alpha {
+        alpha = stand
+    }
+    if ply >= MAX_PLY - 1 {
+        return stand
+    }
+    let n = gen_moves(ply, true)
+    score_moves(ply, n, 0)
+    for i in 0..n {
+        let m = pick(ply, i, n)
+        if !make(m) {
+            continue
+        }
+        let score = -quiesce(-beta, -alpha, ply + 1)
+        unmake()
+        if stop {
+            return 0
+        }
+        if score >= beta {
+            return score
+        }
+        if score > alpha {
+            alpha = score
+        }
+    }
+    alpha
+}
+
+search :: fn(depth_in: int, alpha_in: int, beta: int, ply: int) -> int {
+    var alpha = alpha_in
+    var depth = depth_in
+    if ply > 0 && (half >= 100 || repeated()) {
+        return 0
+    }
+    let check = in_check()
+    if check {
+        depth += 1               // look one move further when in check
+    }
+    if depth <= 0 || ply >= MAX_PLY - 1 {
+        return quiesce(alpha, beta, ply)
+    }
+    nodes += 1
+    check_time()
+
+    // What the table knows about this position.
+    let slot = key & (TT_SIZE - 1)
+    var best_move = 0
+    if tt_key[slot] == key {
+        let data = tt_data[slot]
+        best_move = data & 2097151
+        let tt_depth = (data >> 21) & 127
+        let kind = (data >> 28) & 3
+        let score = score_from_tt((data >> 30) - INF, ply)
+        if ply > 0 && tt_depth >= depth {
+            if kind == TT_EXACT { return score }
+            if kind == TT_LOWER && score >= beta { return score }
+            if kind == TT_UPPER && score <= alpha { return score }
+        }
+    }
+
+    let n = gen_moves(ply, false)
+    score_moves(ply, n, best_move)
+    var legal = 0
+    var best = -INF
+    best_move = 0
+    for i in 0..n {
+        let m = pick(ply, i, n)
+        if !make(m) {
+            continue
+        }
+        legal += 1
+        let score = -search(depth - 1, -beta, -alpha, ply + 1)
+        unmake()
+        if stop {
+            return 0
+        }
+        if score > best {
+            best = score
+            best_move = m
+            if ply == 0 {
+                root_best = m
+            }
+        }
+        if score > alpha {
+            alpha = score
+        }
+        if alpha >= beta {
+            if (move_kind(m) & CAPTURE) == 0 && m != killers[ply * 2] {
+                killers[ply * 2 + 1] = killers[ply * 2]
+                killers[ply * 2] = m
+            }
+            break
+        }
+    }
+    if legal == 0 {
+        // No move at all: mate if in check (the sooner the worse), else stalemate.
+        return if check { -MATE + ply } else { 0 }
+    }
+
+    var kind = TT_EXACT
+    if best <= alpha_in {
+        kind = TT_UPPER
+    } else if best >= beta {
+        kind = TT_LOWER
+    }
+    tt_key[slot] = key
+    tt_data[slot] = best_move | (depth << 21) | (kind << 28) | ((score_to_tt(best, ply) + INF) << 30)
+    best
+}
+
+clear_search :: fn() {
+    for i in 0..TT_SIZE {
+        tt_key[i] = 0
+        tt_data[i] = 0
+    }
+    for i in 0..MAX_PLY * 2 {
+        killers[i] = 0
+    }
+}
+
+// Search 1 move deep, then 2, then 3... until the depth or the time
+// runs out. Each pass fills the table that puts the next pass's best
+// moves first, so this costs little more than the last pass alone.
+// Gives the best move.
+think :: fn(max_depth: int, ms: int, show: bool) -> int {
+    nodes = 0
+    stop = false
+    time_limit = ms
+    time_start = time_ms()
+    var best = 0
+    for depth in 1..=max_depth {
+        root_best = 0
+        let score = search(depth, -INF, INF, 0)
+        if stop {
+            break
+        }
+        best = root_best
+        if show {
+            let took = time_ms() - time_start
+            print("  depth {depth}  score {score}  nodes {nodes}  {took} ms  best {move_text(best)}")
+        }
+        if score > MATE - 1000 || score < -MATE + 1000 {
+            break                // a forced mate is found: no need to look further
+        }
+    }
+    best
+}
+
+// ---- moves as text: e2e4, e7e8q ----
+
+square_text :: fn(sq: int) -> str {
+    let file = (sq - 21) % 10
+    let rank = 8 - (sq - 21) / 10
+    "{char('a' + file)}{rank}"
+}
+
+move_text :: fn(m: int) -> str {
+    var t = square_text(move_from(m)) + square_text(move_to(m))
+    let promo = move_promo(m)
+    if promo == QUEEN { t = t + "q" }
+    if promo == ROOK { t = t + "r" }
+    if promo == BISHOP { t = t + "b" }
+    if promo == KNIGHT { t = t + "n" }
+    t
+}
+
+// The legal move written as text, or 0. "e7e8" means a queen.
+find_move :: fn(text: str) -> int {
+    let n = gen_moves(0, false)
+    for i in 0..n {
+        let m = moves[i]
+        let t = move_text(m)
+        if t == text || (move_promo(m) == QUEEN && t == text + "q") {
+            if make(m) {
+                unmake()
+                return m
+            }
+        }
+    }
+    0
+}
+
+legal_count :: fn() -> int {
+    let n = gen_moves(0, false)
+    var count = 0
+    for i in 0..n {
+        if make(moves[i]) {
+            count += 1
+            unmake()
+        }
+    }
+    count
+}
+
+// Neither side can mate: kings alone, or a king and one knight or bishop.
+too_little :: fn() -> bool {
+    var minors = 0
+    for sq in 21..99 {
+        let kind = board[sq] & 7
+        if board[sq] == OFF || kind == EMPTY || kind == KING {
+            continue
+        }
+        if kind == KNIGHT || kind == BISHOP {
+            minors += 1
+        } else {
+            return false
+        }
+    }
+    minors <= 1
+}
+
+// How many times this position has stood on the board.
+times_seen :: fn() -> int {
+    var count = 1
+    var i = hply - 2
+    while i >= 0 {
+        if hist_key[i] == key {
+            count += 1
+        }
+        i -= 2
+    }
+    count
+}
+
+show_board :: fn() {
+    let letters = ".PNBRQK..pnbrqk"
+    print("")
+    for row in 0..8 {
+        var line = "  {8 - row}  "
+        for file in 0..8 {
+            let p = board[square(row, file)]
+            line = line + letters.slice(p, p + 1) + " "
+        }
+        print(line)
+    }
+    print("")
+    print("     a b c d e f g h")
+    print("")
+}
+
+// The game's result, or "" while it goes on.
+game_over :: fn() -> str {
+    if legal_count() == 0 {
+        if in_check() {
+            return if side == WHITE_SIDE { "checkmate: black wins" } else { "checkmate: white wins" }
+        }
+        return "stalemate: a draw"
+    }
+    if half >= 100 {
+        return "fifty moves with no capture or pawn move: a draw"
+    }
+    if times_seen() >= 3 {
+        return "the same position three times: a draw"
+    }
+    if too_little() {
+        return "neither side can mate: a draw"
+    }
+    ""
+}
+
+START :: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+play :: fn(you: int, ms: int) {
+    load_fen(START)
+    print("You play {if you == WHITE_SIDE { "white" } else { "black" }}. Type moves like e2e4 (e7e8n to make a knight), or quit.")
+    while true {
+        show_board()
+        let result = game_over()
+        if result != "" {
+            print(result)
+            return
+        }
+        if side == you {
+            write("your move: ")
+            let text = read_line().trim()
+            if text == "quit" || input_ended() {
+                return
+            }
+            let m = find_move(text)
+            if m == 0 {
+                print("that is not a legal move here")
+                continue
+            }
+            make(m)
+        } else {
+            print("thinking...")
+            clear_search()
+            let m = think(MAX_PLY - 4, ms, true)
+            print("I play {move_text(m)}")
+            make(m)
+        }
+    }
+}
+
+// ---- checking and timing ----
+
+var perft_fens = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"]
+var perft_depths = [5, 4, 5, 4, 4, 4]
+var perft_counts = [4865609, 4085603, 674624, 422333, 2103487, 3894594]
+
+perft_all :: fn() {
+    var all_right = true
+    let t0 = time_ms()
+    var total = 0
+    for i in 0..perft_fens.len {
+        load_fen(perft_fens[i])
+        let n = perft(perft_depths[i], 0)
+        total += n
+        let right = n == perft_counts[i]
+        if !right {
+            all_right = false
+        }
+        print("position {i + 1}, depth {perft_depths[i]}: {n} {if right { "right" } else { "WRONG, should be {perft_counts[i]}" }}")
+    }
+    let took = time_ms() - t0
+    print("{if all_right { "all right" } else { "SOME WRONG" }}: {total} positions in {took} ms")
+}
+
+var bench_fens = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"]
+BENCH_DEPTH :: 7
+
+bench :: fn() {
+    var total = 0
+    let t0 = time_ms()
+    for fen in bench_fens {
+        load_fen(fen)
+        clear_search()
+        let m = think(BENCH_DEPTH, 0, false)
+        total += nodes
+        print("best {move_text(m)}  nodes {nodes}")
+    }
+    let took = max(1, time_ms() - t0)
+    print("depth {BENCH_DEPTH}: {total} nodes in {took} ms, {total / took} thousand nodes a second")
+}
+
+main :: fn() {
+    setup_tables()
+    setup_eval()
+    let words = args()
+    var you = WHITE_SIDE
+    var ms = 2000
+    var i = 0
+    while i < words.len {
+        let w = words[i]
+        if w == "perft" {
+            perft_all()
+            return
+        }
+        if w == "bench" {
+            bench()
+            return
+        }
+        if w == "black" {
+            you = BLACK_SIDE
+        }
+        if w == "time" && i + 1 < words.len {
+            ms = words[i + 1].to_int()
+            i += 1
+        }
+        i += 1
+    }
+    play(you, ms)
+}
