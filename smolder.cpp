@@ -14297,13 +14297,17 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
         return "the speed build needs LLVM: use the Smolder Speed download, which has an llvm folder next to smolder.exe";
     char tmp[MAX_PATH];
     GetTempPathA(MAX_PATH, tmp);
-    std::string dir = std::string(tmp) + "smolder_speed\\";
+    // A folder of its own, so two builds at once (VS Code and a
+    // terminal, say) don't write over each other's files.
+    std::string dir = std::string(tmp) + "smolder_speed_" + std::to_string(GetCurrentProcessId()) + "\\";
     CreateDirectoryA(dir.c_str(), nullptr);
-    auto write = [](const std::string& path, const std::string& text) {
+    std::vector<std::string> made;
+    auto write = [&](const std::string& path, const std::string& text) {
         FILE* f = fopen(path.c_str(), "wb");
         if (!f) return false;
         fwrite(text.data(), 1, text.size(), f);
         fclose(f);
+        made.push_back(path);
         return true;
     };
     // An import library for each DLL the program uses (kernel32, user32,
@@ -14326,6 +14330,7 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
         if (runTool({bin + "llvm-dlltool.exe", "-m", "i386:x86-64", "-d", dir + base + ".def", "-l", lib}) != 0)
             return "llvm-dlltool could not make " + base + ".lib";
         args.push_back(lib);
+        made.push_back(lib);
     }
     if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", speedRt)) return "cannot write to " + dir;
     args.push_back(std::string("-Wl,/entry:smd_start,/stack:8388608,/subsystem:") + (gui ? "windows" : "console"));
@@ -14333,6 +14338,8 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
     args.push_back(out);
     int code = runTool(args);
     if (code != 0) return "clang could not build it (exit code " + std::to_string(code) + "); the IR is in " + dir + "program.ll";
+    for (const std::string& f : made) DeleteFileA(f.c_str());
+    RemoveDirectoryA(dir.c_str());
     return "";
 }
 
