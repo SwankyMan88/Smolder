@@ -2291,7 +2291,85 @@ struct ItemPtrs
     std::map<Var*, Grew> grew;         // list variable -> when it last moved
     int now = 0;
 
+    // quiet: looking inside a called function; a stale use is noted in
+    // found instead of being an error.
+    bool quiet = false, found = false;
+    Pos foundAt, grewAt;
+
     ItemPtrs(Grows& g) : grows(g) {}
+
+    // Does g use its k-th parameter (a pointer into list) after list may
+    // have grown? list is g's own list parameter, or a global list.
+    bool usesStale(Fn* g, int k, Var* list, Pos* use, Pos* grow)
+    {
+        static std::map<std::tuple<Fn*, int, Var*>, int> memo;  // 1 working, 2 no, 3 yes
+        static std::map<std::tuple<Fn*, int, Var*>, std::pair<Pos, Pos>> where;
+        auto key = std::make_tuple(g, k, list);
+        auto it = memo.find(key);
+        if (it != memo.end())
+        {
+            if (it->second == 3) *use = where[key].first, *grow = where[key].second;
+            return it->second == 3;  // 1: a loop of calls, so no
+        }
+        memo[key] = 1;
+        ItemPtrs in(grows);
+        in.quiet = true;
+        Var* p = g->params[k];
+        in.ptrs[std::to_string((uintptr_t)p)] = Made{list, p->pos, 0};
+        in.block(g->body);
+        memo[key] = in.found ? 3 : 2;
+        if (in.found) where[key] = {in.foundAt, in.grewAt}, *use = in.foundAt, *grow = in.grewAt;
+        return in.found;
+    }
+
+    // The list a pointer argument points into, if it is still good.
+    Var* pointsInto(Expr* x)
+    {
+        if (Var* l = itemOf(x)) return l;
+        auto it = ptrs.find(place(x));
+        if (it == ptrs.end() || place(x).empty()) return nullptr;
+        auto g = grew.find(it->second.list);
+        if (g != grew.end() && g->second.when > it->second.when) return nullptr;  // reported at its use
+        return it->second.list;
+    }
+
+    // A call handed a pointer into a list: if the function can grow that
+    // list (handed to it too, or a global one) and then uses the pointer,
+    // that is the same mistake as inside one function.
+    void callUses(Expr* e)
+    {
+        Fn* g = e->fn;
+        std::vector<Expr*> args(g->params.size(), nullptr);
+        Grows::eachArg(e, [&](Expr* x, int k) {
+            if (k < (int)args.size()) args[k] = x;
+        });
+        for (size_t k = 0; k < args.size(); k++)
+        {
+            if (!args[k] || args[k]->type->kind != K_PTR) continue;
+            Var* l = pointsInto(args[k]);
+            if (!l) continue;
+            std::vector<Var*> targets;
+            for (size_t j = 0; j < args.size(); j++)
+                if (j != k && args[j] && args[j]->type->kind == K_LIST && Grows::root(args[j]) == l)
+                    targets.push_back(g->params[j]);
+            if (l->global) targets.push_back(l);
+            for (Var* t : targets)
+            {
+                Pos use, grow;
+                if (!usesStale(g, (int)k, t, &use, &grow)) continue;
+                if (quiet)
+                {
+                    found = true;
+                    foundAt = use, grewAt = grow;  // where it happens, deeper down
+                    return;
+                }
+                fail(e->pos, "'" + g->name + "' is handed a pointer to an item of '" + l->name +
+                                 "', but it can grow that list (line " + lineOf(grow) +
+                                 ") and then uses the pointer (line " + lineOf(use) +
+                                 "); the list's items move when it grows, so hand it the index instead");
+            }
+        }
+    }
 
     // Where a value is kept, as text: a variable, or a field of one
     // (h.p, h.a.b). "" for anything else.
@@ -2353,6 +2431,12 @@ struct ItemPtrs
         if (it == ptrs.end()) return;
         Made& m = it->second;
         auto g = grew.find(m.list);
+        if (g != grew.end() && g->second.when > m.when && quiet)
+        {
+            found = true;
+            foundAt = e->pos, grewAt = g->second.at;
+            return;
+        }
         if (g != grew.end() && g->second.when > m.when)
             fail(e->pos, "'" + nameOf(e) + "' points at an item of '" + m.list->name +
                          "' (line " + lineOf(m.at) + "), but the list can grow on line " +
@@ -2377,6 +2461,7 @@ struct ItemPtrs
         }
         if (e->fn && !e->fn->ext)
         {
+            callUses(e);
             Grows::eachArg(e, [&](Expr* x, int k) {
                 Var* r = Grows::root(x);
                 if (r && grows.growsParam(e->fn, k)) moved(r, e->pos);

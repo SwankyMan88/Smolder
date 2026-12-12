@@ -1,0 +1,11 @@
+// A pointer into a list is handed to a function that grows the list,
+// then uses the pointer.
+bump :: fn(p: ^int, xs: []int) {
+    xs.add(4)
+    p^ += 1
+}
+main :: fn() {
+    var xs = [1, 2, 3]
+    bump(&xs[0], xs)
+    print(xs)
+}

@@ -1,0 +1,1 @@
+tests\fail\itemptr_into.smd:9:5: error: 'bump' is handed a pointer to an item of 'xs', but it can grow that list (line 4) and then uses the pointer (line 5); the list's items move when it grows, so hand it the index instead

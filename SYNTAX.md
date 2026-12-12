@@ -774,7 +774,9 @@ Choices made (open to change):
   or shrunk). The compiler catches a pointer to a list item, kept in a
   variable or a field, used after that list may have grown, also by a
   function the list was handed to (or a function that grows a global
-  list). A pointer handed to another function is not followed into it.
+  list). A pointer handed to another function is followed into it: if
+  that function can grow the list and then uses the pointer, the call
+  is an error too.
   `&` cannot point at a map's value.
 - `extern` functions take pointers too: C gets the address, as for a
   `void*` or `uint8_t*` parameter.

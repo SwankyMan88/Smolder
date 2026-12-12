@@ -1,0 +1,15 @@
+// Pointers into a list handed to functions that are safe: the pointer
+// is used before the list grows, or the list is not grown.
+first :: fn(p: ^int, xs: []int) {
+    p^ += 10
+    xs.add(p^)
+}
+look :: fn(p: ^int, xs: []int) -> int {
+    p^ + xs.len
+}
+main :: fn() {
+    var xs = [1, 2, 3]
+    first(&xs[0], xs)
+    print(xs)
+    print(look(&xs[1], xs))
+}

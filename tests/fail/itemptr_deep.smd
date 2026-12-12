@@ -1,0 +1,17 @@
+// The same, two calls deep, with a global list.
+var all = [1, 2, 3]
+grow :: fn() {
+    all.add(9)
+}
+set :: fn(p: ^int) {
+    grow()
+    p^ = 0
+}
+pass :: fn(p: ^int) {
+    set(p)
+}
+main :: fn() {
+    let p = &all[1]
+    pass(p)
+    print(all)
+}

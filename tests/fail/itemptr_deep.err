@@ -1,0 +1,1 @@
+tests\fail\itemptr_deep.smd:15:5: error: 'pass' is handed a pointer to an item of 'all', but it can grow that list (line 7) and then uses the pointer (line 8); the list's items move when it grows, so hand it the index instead
