@@ -1,0 +1,10 @@
+// Text to whole numbers, right at the edges of what an int can hold.
+// One past the edge is not an int: is_int says no, and to_int gives 0.
+main :: fn() {
+    let texts = ["9223372036854775807", "-9223372036854775808",
+                 "9223372036854775808", "-9223372036854775809",
+                 "99999999999999999999", " +42 ", "-0", "", "-", "1x"]
+    for s in texts {
+        print("[{s}] {s.is_int()} {s.to_int()}")
+    }
+}

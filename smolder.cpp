@@ -5929,44 +5929,51 @@ str.lines :: fn(self: str) -> []str {
 
 _smolder_digit :: fn(c: int) -> bool { c >= '0' && c <= '9' }
 
-// Is it a whole number, like "42" or "-7" (spaces around are fine)?
-str.is_int :: fn(self: str) -> bool {
+// The whole number in the text, and whether there is one that fits in
+// an int. It counts down from 0, because the smallest int has no
+// positive twin.
+_smolder_parse_int :: fn(self: str) -> (int, bool) {
     var s = self.trim()
     var i = 0
     if s.len > 0 && (s[0] == '-' || s[0] == '+') {
         i = 1
     }
     if i >= s.len {
-        return false
+        return 0, false
     }
-    while i < s.len {
-        if !_smolder_digit(s[i]) {
-            return false
-        }
-        i += 1
-    }
-    true
-}
-
-// The whole number in the text, or 0 if it is not one.
-str.to_int :: fn(self: str) -> int {
-    if !self.is_int() {
-        return 0
-    }
-    var s = self.trim()
-    var i = 0
-    var neg = s[0] == '-'
-    if s[0] == '-' || s[0] == '+' {
-        i = 1
-    }
+    let least = -9223372036854775807 - 1
     var n = 0
     while i < s.len {
-        n = n * 10 + (s[i] - '0')
+        if !_smolder_digit(s[i]) {
+            return 0, false
+        }
+        let d = s[i] - '0'
+        if n < (least + d) / 10 {
+            return 0, false  // too big for an int
+        }
+        n = n * 10 - d
         i += 1
     }
-    if neg {
-        return -n
+    if s[0] == '-' {
+        return n, true
     }
+    if n == least {
+        return 0, false
+    }
+    return -n, true
+}
+
+// Is it a whole number that fits in an int, like "42" or "-7"? Spaces
+// around are fine.
+str.is_int :: fn(self: str) -> bool {
+    let n, ok = _smolder_parse_int(self)
+    ok
+}
+
+// The whole number in the text, or 0 if it is not one (or is too big:
+// is_int tells you which).
+str.to_int :: fn(self: str) -> int {
+    let n, ok = _smolder_parse_int(self)
     n
 }
 

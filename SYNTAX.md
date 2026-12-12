@@ -441,7 +441,7 @@ var upper = char(c - 'a' + 'A')
 | `s.split(",")` | `"a,b".split(",")` is `["a", "b"]` |
 | `s.lines()` | the lines, without `\n` or `\r\n` |
 | `s.trim()` | without spaces and new lines at both ends |
-| `s.is_int()`, `s.to_int()` | `"42".to_int()` is 42; 0 if not a number |
+| `s.is_int()`, `s.to_int()` | `"42".to_int()` is 42; 0 if not a number, or too big for an int (`is_int` is false then) |
 | `s.is_f64()`, `s.to_f64()` | `"2.5".to_f64()` is 2.5 |
 
 `match` works on strings (it needs an `else` arm):
