@@ -1,0 +1,36 @@
+// Two names for one list: a loop that writes one and reads the other
+// must see its own writes (the speed build checks the lists differ).
+shift :: fn(to: []int, from: []int, n: int) {
+    for i in 0..n {
+        to[i + 1] = from[i] + 1
+    }
+}
+
+mix :: fn(a: []f64, b: []f64, c: []f64, n: int) {
+    for i in 0..n {
+        a[i] += b[i] * c[i]
+    }
+}
+
+main :: fn() {
+    var xs: []int
+    for i in 0..10 {
+        xs.add(0)
+    }
+    shift(xs, xs, 9)
+    print(xs)
+    var ys: []int
+    for i in 0..10 {
+        ys.add(0)
+    }
+    shift(ys, xs, 9)
+    print(ys)
+    var a: []f64 = [1.0, 2.0, 3.0, 4.0]
+    var b: []f64 = [0.5, 0.5, 0.5, 0.5]
+    mix(a, a, a, 4)
+    print(a)
+    mix(a, b, b, 4)
+    print(a)
+    mix(b, a, b, 4)
+    print(b)
+}

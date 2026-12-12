@@ -956,6 +956,25 @@ Rules:
 - Waiting for a thread inside a `print(...)` (or a `"{...}"` string) can
   hang the program: finish the work first, then print.
 
+## Fast loops (speed build)
+
+`smolder --speed` (and `--native`) make plain loops over lists about as
+fast as C, with nothing special to write:
+
+- In an innermost `for i in a..b` loop, `list[i]` and `list[base + i]`
+  are checked against the list's length once, before the loop, not on
+  every pass. If an end is outside, the loop runs as usual and stops at
+  the bad index.
+- If such a loop writes to one of its lists, the program checks once
+  that its lists are all different lists. Different lists never share
+  items, so the loop then runs as vector code (several items at once).
+  Two names for the same list still work: that loop just runs one item
+  at a time.
+- `[]f32` lists do twice as many items at once as `[]f64` ones.
+- `--native` uses every instruction this processor has (AVX2 on most);
+  such a program may not run on an older processor. The answers are the
+  same as without it.
+
 ## Profiling: where does the time go?
 
 Press the Profile button (the pulse icon next to Run, or Ctrl+F5) in

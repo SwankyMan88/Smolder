@@ -12675,6 +12675,12 @@ struct LLGen
     bool term = false;     // the current block has ended
     bool threaded = false; // the program starts threads
     std::set<Expr*> unchecked;  // list indexes already checked before their loop (see hoist)
+    // In such a loop, when its lists were found to be different lists:
+    // which list each index reads or writes, so LLVM knows a write to one
+    // never changes another (", !alias.scope !n, !noalias !m").
+    std::map<Expr*, std::string> scopes;
+    std::string meta;  // the metadata for those, put at the end
+    int nmeta = 1000;
     std::map<Var*, std::string> slots;
     std::set<Var*> packedRefs;
     std::map<std::string, std::string> strs;
@@ -13062,6 +13068,7 @@ struct LLGen
         }
         out += "!100 = !{!\"smolder\"}\n!101 = !{!\"list header\", !100, i64 0}\n!102 = !{!101, !101, i64 0}\n"
                "!103 = !{!\"list item\", !100, i64 0}\n!104 = !{!103, !103, i64 0}\n";
+        out += meta;
         return head + out;
     }
 
@@ -13316,7 +13323,9 @@ struct LLGen
             bool pk = false;
             std::string a = place(t, &pk);
             bool item = (t->kind == E_INDEX && t->lhs->type->kind == K_LIST) || t->kind == E_FIELD;
-            store(t->type, a, v, pk, item ? ITEM : "");
+            std::string md = item ? ITEM : "";
+            if (scopes.count(t)) md += scopes[t];
+            store(t->type, a, v, pk, md);
             break;
         }
         case S_IF:
@@ -13455,12 +13464,61 @@ struct LLGen
                 std::string z = val("icmp ult i64 " + val("add i64 " + b + ", " + last) + ", " + n);
                 ok = val("and i1 " + ok + ", " + val("and i1 " + a + ", " + z));
             }
+            // Different lists never share items. If the loop writes to one
+            // of its lists, check they are all different lists, and tell
+            // LLVM so; then it can keep items in registers and use vectors.
+            std::vector<Var*> lists;
+            bool writes = false;
+            for (Expr* x : fast)
+            {
+                if (x->lhs->type->kind != K_LIST) continue;
+                if (std::find(lists.begin(), lists.end(), x->lhs->var) == lists.end()) lists.push_back(x->lhs->var);
+            }
+            std::function<void(std::vector<Stmt*>&)> look = [&](std::vector<Stmt*>& body) {
+                for (Stmt* t : body)
+                {
+                    if (t->kind == S_ASSIGN && t->e2->kind == E_INDEX && t->e2->lhs->type->kind == K_LIST) writes = true;
+                    look(t->body);
+                    look(t->els);
+                }
+            };
+            look(s->body);
+            if (writes && lists.size() >= 2 && lists.size() <= 8)
+            {
+                std::vector<std::string> heads;
+                for (Var* l : lists) heads.push_back(load(ptrTy(), varAddr(l)));
+                for (size_t a = 0; a < heads.size(); a++)
+                    for (size_t b = a + 1; b < heads.size(); b++)
+                        ok = val("and i1 " + ok + ", " + val("icmp ne ptr " + heads[a] + ", " + heads[b]));
+                int domain = nmeta++;
+                meta += "!" + itos(domain) + " = distinct !{!" + itos(domain) + "}\n";
+                std::vector<int> scope;
+                for (size_t k = 0; k < lists.size(); k++)
+                {
+                    scope.push_back(nmeta++);
+                    meta += "!" + itos(scope[k]) + " = distinct !{!" + itos(scope[k]) + ", !" + itos(domain) + "}\n";
+                }
+                std::vector<std::string> tag;
+                for (size_t k = 0; k < lists.size(); k++)
+                {
+                    int mine = nmeta++, rest = nmeta++;
+                    std::string others;
+                    for (size_t j = 0; j < lists.size(); j++)
+                        if (j != k) others += std::string(others.empty() ? "" : ", ") + "!" + itos(scope[j]);
+                    meta += "!" + itos(mine) + " = !{!" + itos(scope[k]) + "}\n";
+                    meta += "!" + itos(rest) + " = !{" + others + "}\n";
+                    tag.push_back(", !alias.scope !" + itos(mine) + ", !noalias !" + itos(rest));
+                }
+                for (Expr* x : fast)
+                    if (x->lhs->type->kind == K_LIST)
+                        scopes[x] = tag[std::find(lists.begin(), lists.end(), x->lhs->var) - lists.begin()];
+            }
             std::string quick = label(), slow = label(), done = label();
             cbr(ok, quick, slow);
             bind(quick);
             unchecked.insert(fast.begin(), fast.end());
             rangeLoop(s, i, hi);
-            for (Expr* x : fast) unchecked.erase(x);
+            for (Expr* x : fast) unchecked.erase(x), scopes.erase(x);
             br(done);
             bind(slow);
             rangeLoop(s, i, hi);
@@ -13773,7 +13831,9 @@ struct LLGen
             }
             bool pk;
             std::string a = place(e, &pk);
-            return load(e->type, a, pk, e->lhs->type->kind == K_LIST ? ITEM : "");
+            std::string md = e->lhs->type->kind == K_LIST ? ITEM : "";
+            if (scopes.count(e)) md += scopes[e];
+            return load(e->type, a, pk, md);
         }
         case E_DEREF:
         {
