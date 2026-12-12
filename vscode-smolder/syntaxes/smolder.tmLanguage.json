@@ -240,7 +240,7 @@
             "patterns": [
                 {
                     "name": "support.function.builtin.smolder",
-                    "match": "\\b(print|write|draw|color|background|key_down|key_pressed|exit|free|new|char|read_line|input_ended|read_file|write_file|append_file|file_exists|delete_file|sqrt|floor|ceil|abs|min|max|clamp|round|sin|cos|random_f64|delta_time|frame|frame_ms|frame_count|time_ms|sleep|random|clear|cursor|hide_cursor|show_cursor)(?=\\s*\\()"
+                    "match": "\\b(print|write|draw|color|background|key_down|key_pressed|exit|free|new|char|read_line|input_ended|read_file|try_read_file|write_file|append_file|file_exists|delete_file|sqrt|floor|ceil|abs|min|max|clamp|round|sin|cos|random_f64|delta_time|frame|frame_ms|frame_count|time_ms|sleep|random|clear|cursor|hide_cursor|show_cursor)(?=\\s*\\()"
                 },
                 {
                     "name": "entity.name.function.call.smolder",

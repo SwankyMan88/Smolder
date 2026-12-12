@@ -1,0 +1,5 @@
+tryread_empty.txt: [] true
+tryread_full.txt: [hello] true
+tryread_nope.txt: [] false
+tryread_dir: [] false
+exit 0

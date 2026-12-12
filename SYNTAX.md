@@ -471,6 +471,7 @@ if input_ended() { }               // no more input (Ctrl+Z, or the end of a fil
 write_file("save.txt", "level 3\n")    // true if it worked
 append_file("save.txt", "score 40\n")
 var text = read_file("save.txt")       // "" if it cannot be read
+let text, ok = try_read_file("save.txt")  // ok is false if it is missing
 for line in text.lines() { }
 file_exists("save.txt")                // true for a file or a folder
 is_file("save.txt")                    // true only for a file

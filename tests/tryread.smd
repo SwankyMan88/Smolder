@@ -1,0 +1,13 @@
+// try_read_file tells a missing file from an empty one.
+main :: fn() {
+    write_file("tryread_empty.txt", "")
+    write_file("tryread_full.txt", "hello")
+    make_dir("tryread_dir")
+    for name in ["tryread_empty.txt", "tryread_full.txt", "tryread_nope.txt", "tryread_dir"] {
+        let text, ok = try_read_file(name)
+        print("{name}: [{text}] {ok}")
+    }
+    delete_file("tryread_empty.txt")
+    delete_file("tryread_full.txt")
+    remove_dir("tryread_dir")
+}

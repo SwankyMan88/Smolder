@@ -6397,6 +6397,7 @@ _smolder_find_close :: extern "KERNEL32.dll" "FindClose" fn(h: i64) -> i32
 _smolder_make_dir :: extern "KERNEL32.dll" "CreateDirectoryW" fn(path: i64, security: i64) -> i32
 _smolder_remove_dir :: extern "KERNEL32.dll" "RemoveDirectoryW" fn(path: i64) -> i32
 _smolder_attrs :: extern "KERNEL32.dll" "GetFileAttributesW" fn(path: i64) -> u32
+_smolder_open :: extern "KERNEL32.dll" "CreateFileW" fn(path: i64, access: u32, share: u32, security: i64, how: u32, flags: u32, model: i64) -> i64
 _smolder_to_wide :: extern "KERNEL32.dll" "MultiByteToWideChar" fn(cp: i32, flags: i32, text: str, n: i32, out: i64, room: i32) -> i32
 _smolder_from_wide :: extern "KERNEL32.dll" "WideCharToMultiByte" fn(cp: i32, flags: i32, text: i64, n: i32, out: i64, room: i32, a: i64, b: i64) -> i32
 
@@ -6472,6 +6473,20 @@ is_dir :: fn(path: str) -> bool {
 is_file :: fn(path: str) -> bool {
     var a = _smolder_attrs_of(path)
     a != 0xFFFFFFFF && a & 16 == 0
+}
+
+// read_file, and whether the file could be read at all: ("", false)
+// for a file that is missing (or locked, or a folder), and ("", true)
+// for one that is just empty.
+try_read_file :: fn(path: str) -> (str, bool) {
+    var w = _smolder_wide(path)
+    var h = _smolder_open(w, 0x80000000, 7, 0, 3, 0, 0)  // read, open existing
+    _smolder_free(w)
+    if h == -1 {
+        return "", false  // a folder can't be opened this way either
+    }
+    _smolder_close(h)
+    return read_file(path), true
 }
 
 // Make a folder, and any folders above it that are missing. True if
