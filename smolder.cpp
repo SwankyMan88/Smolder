@@ -10218,7 +10218,9 @@ List* smd_list_new(void) { return (List*)smd_alloc(sizeof(List)); }
 void* smd_list_add(List* l, i64 size) {
     if (l->len == l->cap) {
         i64 cap = l->cap ? l->cap * 2 : 8;
-        char* d = l->data ? (char*)HeapReAlloc(heap, 8, l->data, (u64)(cap * size)) : (char*)smd_alloc(cap * size);
+        // No zeroing: every added item is written straight away.
+        char* d = l->data ? (char*)HeapReAlloc(heap, 0, l->data, (u64)(cap * size))
+                          : (char*)HeapAlloc(heap, 0, (u64)(cap * size));
         if (!d) smd_panic(3, 0, 0, "", 0);
         l->data = d;
         l->cap = cap;
@@ -10347,26 +10349,31 @@ struct LLGen {
         snprintf(b, sizeof b, "0x%016llX", (unsigned long long)bits);
         return b;
     }
-    std::string load(Type t, const std::string& a, bool pk = false) {
+    // md: ", !tbaa !102" for a list's header, ", !tbaa !104" for a list's items,
+    // so LLVM knows that writing an item never changes the list's length.
+    std::string load(Type t, const std::string& a, bool pk = false, const std::string& md = "") {
         if (is_block(t)) return a;
         if (pk && packed(t)) {
-            std::string b = val("load i8, ptr " + a);
+            std::string b = val("load i8, ptr " + a + md);
             return val(std::string(t->kind == K_INT && !t->unsig ? "sext" : "zext") + " i8 " + b + " to i64");
         }
-        return val("load " + ty(t) + ", ptr " + a);
+        return val("load " + ty(t) + ", ptr " + a + md);
     }
+    std::string hload(Type t, const std::string& a) { return load(t, a, false, HEAD); }
+    static constexpr const char* HEAD = ", !tbaa !102";
+    static constexpr const char* ITEM = ", !tbaa !104";
     void copy(const std::string& d, const std::string& s, Type t) {
         ins("call void @llvm.memcpy.p0.p0.i64(ptr " + d + ", ptr " + s + ", i64 " +
             std::to_string(8 * t->slots) + ", i1 false)");
     }
-    void store(Type t, const std::string& a, const std::string& v, bool pk = false) {
+    void store(Type t, const std::string& a, const std::string& v, bool pk = false, const std::string& md = "") {
         if (is_block(t)) {
             copy(a, v, t);
         } else if (pk && packed(t)) {
             std::string b = val("trunc i64 " + v + " to i8");
-            ins("store i8 " + b + ", ptr " + a);
+            ins("store i8 " + b + ", ptr " + a + md);
         } else {
-            ins("store " + ty(t) + " " + v + ", ptr " + a);
+            ins("store " + ty(t) + " " + v + ", ptr " + a + md);
         }
     }
     std::string cut(Type t, const std::string& v) {
@@ -10575,6 +10582,8 @@ struct LLGen {
             writer_todo.pop_back();
             writer(t);
         }
+        out += "!100 = !{!\"smolder\"}\n!101 = !{!\"list header\", !100, i64 0}\n!102 = !{!101, !101, i64 0}\n"
+               "!103 = !{!\"list item\", !100, i64 0}\n!104 = !{!103, !103, i64 0}\n";
         return head + out;
     }
 
@@ -10715,7 +10724,8 @@ struct LLGen {
             }
             bool pk = false;
             std::string a = place(t, &pk);
-            store(t->type, a, v, pk);
+            bool item = t->kind == E_INDEX && t->lhs->type->kind == K_LIST;
+            store(t->type, a, v, pk, item ? ITEM : "");
             break;
         }
         case S_IF: {
@@ -10806,10 +10816,10 @@ struct LLGen {
         std::string test = label(), top = label(), next = label(), end = label();
         bind(test);
         std::string i = load(TY_INT, idx);
-        std::string n = list ? load(TY_INT, gep(coll, 8)) : itos(ct->count);
+        std::string n = list ? hload(TY_INT, gep(coll, 8)) : itos(ct->count);
         cbr(val("icmp slt i64 " + i + ", " + n), top, end);
         bind(top);
-        std::string data = list ? load(ptr_ty(), coll) : coll;
+        std::string data = list ? hload(ptr_ty(), coll) : coll;
         ins("store ptr " + gepv(data, val("mul i64 " + i + ", " + itos(esz))) + ", ptr " + at);
         loops.push_back({next, end, s->label, defers.size()});
         block(s->body);
@@ -10885,8 +10895,8 @@ struct LLGen {
             std::string data, n;
             if (list) {
                 std::string h = expr(e->lhs);
-                data = load(ptr_ty(), h);
-                n = load(TY_INT, gep(h, 8));
+                data = hload(ptr_ty(), h);
+                n = hload(TY_INT, gep(h, 8));
             } else {
                 data = place(e->lhs, nullptr);
                 n = itos(bt->count);
@@ -10952,7 +10962,7 @@ struct LLGen {
             }
             bool pk;
             std::string a = place(e, &pk);
-            return load(e->type, a, pk);
+            return load(e->type, a, pk, e->lhs->type->kind == K_LIST ? ITEM : "");
         }
         case E_DEREF: {
             std::string p = expr(e->lhs);
@@ -10969,7 +10979,7 @@ struct LLGen {
             Type bt = e->lhs->type;
             if (bt->kind == K_ARRAY) return itos(bt->count);
             std::string v = expr(e->lhs);
-            if (bt->kind == K_LIST) return load(TY_INT, gep(v, 8));
+            if (bt->kind == K_LIST) return hload(TY_INT, gep(v, 8));
             return slen(v);
         }
         case E_UNARY: {
@@ -11321,7 +11331,7 @@ struct LLGen {
         case LOP_ADD: {
             std::string v = expr(e->args.back());
             std::string l = expr(e->self);
-            store(el, val("call ptr @smd_list_add(ptr " + l + ", i64 " + esz + ")"), v, true);
+            store(el, add_slot(l, item_size(el)), v, true, ITEM);
             return "";
         }
         case LOP_INSERT: {
@@ -11348,6 +11358,23 @@ struct LLGen {
         default:
             no(e->pos, "this list method");
         }
+    }
+
+    // The place for a new item at the end of list l: right there when it
+    // has room (most of the time), else the run time makes it bigger.
+    std::string add_slot(const std::string& l, int esz) {
+        std::string n = hload(TY_INT, gep(l, 8)), cap = hload(TY_INT, gep(l, 16));
+        std::string fast = label(), slow = label(), done = label();
+        cbr(val("icmp slt i64 " + n + ", " + cap), fast, slow);
+        bind(fast);
+        std::string p1 = gepv(hload(ptr_ty(), l), val("mul i64 " + n + ", " + itos(esz)));
+        ins("store i64 " + val("add i64 " + n + ", 1") + ", ptr " + gep(l, 8) + HEAD);
+        br(done);
+        bind(slow);
+        std::string p2 = val("call ptr @smd_list_add(ptr " + l + ", i64 " + itos(esz) + ")");
+        br(done);
+        bind(done);
+        return val("phi ptr [" + p1 + ", %" + fast + "], [" + p2 + ", %" + slow + "]");
     }
 
     // m[k]: the address of the value; a missing key reads as a zero
@@ -11740,6 +11767,9 @@ static std::string speed_build(const std::string& ll, const std::string& out, bo
                                      "-nostdlib", "-mno-stack-arg-probe", "-fno-builtin", "-Wno-override-module",
                                      "-march=x86-64-v2",  // SSE4.1 rounding, as the lite build uses
                                      "-ffunction-sections", "-fdata-sections",  // unused run time left out
+                                     // Branches, not conditional moves, in loops: a branch that
+                                     // usually goes the same way costs less than a cmov chain.
+                                     "-mllvm", "-x86-cmov-converter-force-all",
                                      dir + "program.ll", dir + "speed_rt.c"};
     for (auto& [dll, fns] : imports) {
         std::string base = dll.substr(0, dll.find_last_of('.'));
