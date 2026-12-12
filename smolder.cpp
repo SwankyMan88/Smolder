@@ -4329,7 +4329,14 @@ struct Checker
                     Expr* x = e->lhs;
                     Expr* y = e->rhs;
                     e->kind = E_INTERP;
-                    e->args = {x, y};
+                    // One string made of all the parts: a + "{b}" + c is
+                    // "{a}{b}{c}", not strings inside strings.
+                    e->args.clear();
+                    for (Expr* side : {x, y})
+                    {
+                        if (side->kind == E_INTERP) e->args.insert(e->args.end(), side->args.begin(), side->args.end());
+                        else e->args.push_back(side);
+                    }
                     e->lhs = e->rhs = nullptr;
                     t = TY_STR;
                     break;
@@ -7225,7 +7232,7 @@ struct Gen
     int rtOverflow = -1;  // the first look at a crash
     u32 imageSpan = 0;    // rtOverflow's offset in the image, then the image's size
     u32 guard = 0;       // its stack guarantee, in bytes
-    int rtPanic = -1, rtBuildAdd = -1, rtBuildEnd = -1, rtArena = -1;
+    int rtPanic = -1, rtBuildAdd = -1, rtBuildEnd = -1, rtArena = -1, rtBuildStart = -1;
     int rtStrEq = -1, rtReadChunk = -1;
     int rtWide = -1;  // a file name as Windows' wide text
     int rtCstr = -1, rtReadFile = -1, rtWriteFile = -1, rtAppendFile = -1;
@@ -7238,6 +7245,10 @@ struct Gen
     u32 savedCp = 0, conMode = 0, heap = 0;
     u32 sink = 0, buildPtr = 0, buildLen = 0, buildCap = 0;
     u32 arenaPtr = 0, arenaEnd = 0;
+    // The "{...}" string made last and its room (lastP, lastN, lastCap),
+    // and the one the string being made goes on from (baseP...): see
+    // rtBuildStart.
+    u32 lastP = 0, lastN = 0, lastCap = 0, baseP = 0, baseN = 0, baseCap = 0;
 
     // Profiling (--profile): each timed function or DLL function has
     // four counters in the globals: calls, self ticks, total ticks,
@@ -7392,7 +7403,7 @@ struct Gen
                        &rtAlloc, &rtRealloc, &rtFree, &rtListNew, &rtListMake,
                        &rtListAdd, &rtListInsert, &rtListRemove, &rtListPop,
                        &rtListFree, &rtPanic, &rtBuildAdd, &rtBuildEnd,
-                       &rtArena, &rtStrEq, &rtReadChunk, &rtCstr, &rtReadFile,
+                       &rtArena, &rtBuildStart, &rtStrEq, &rtReadChunk, &rtCstr, &rtReadFile,
                        &rtWriteFile, &rtAppendFile, &rtFileExists, &rtDeleteFile,
                        &rtCmdline, &rtSpawn, &rtThreadStart, &rtGlock, &rtGunlock,
                        &initLabel})
@@ -8207,9 +8218,34 @@ struct Gen
         a.leave();
         a.ret();
 
+        // build_start(rcx, rdx = the string it starts with): if that is
+        // the string made last, the new one takes it over and goes on in
+        // the room after it, so a loop of s = s + "x" is not a copy of
+        // the whole string each time. Only one string can take it.
+        int plain = a.label();
+        a.bind(rtBuildStart);
+        a.test(RCX);
+        a.jcc(CC_E, plain);
+        a.opMem(OM_CMP, RCX, GLOBAL, (int)lastP);
+        a.jcc(CC_NE, plain);
+        a.opMem(OM_CMP, RDX, GLOBAL, (int)lastN);
+        a.jcc(CC_NE, plain);
+        a.store(GLOBAL, (int)baseP, RCX);
+        a.store(GLOBAL, (int)baseN, RDX);
+        a.load(RAX, GLOBAL, (int)lastCap);
+        a.store(GLOBAL, (int)baseCap, RAX);
+        a.storeImm(GLOBAL, (int)lastP, 0);
+        a.ret();
+        a.bind(plain);
+        a.jmp(rtBuildAdd);
+
+        int onBase = a.label(), grow = a.label(), made = a.label();
         a.bind(rtBuildEnd);
         a.storeImm(GLOBAL, (int)sink, 0);
-        frameStart(0);
+        frameStart(16);
+        a.load(RAX, GLOBAL, (int)baseP);
+        a.test(RAX);
+        a.jcc(CC_NE, onBase);
         a.load(RCX, GLOBAL, (int)buildLen);
         a.call(rtArena);
         a.mov(RDI, RAX);
@@ -8217,6 +8253,45 @@ struct Gen
         a.load(RCX, GLOBAL, (int)buildLen);
         a.repMovsb();
         a.load(RDX, GLOBAL, (int)buildLen);
+        a.store(GLOBAL, (int)lastP, RAX);       // no room after it
+        a.store(GLOBAL, (int)lastN, RDX);
+        a.store(GLOBAL, (int)lastCap, RDX);
+        a.leave();
+        a.ret();
+
+        a.bind(onBase);                          // going on from baseP
+        a.load(RCX, GLOBAL, (int)baseN);
+        a.opMem(OM_ADD, RCX, GLOBAL, (int)buildLen);
+        a.store(RBP, -8, RCX);                  // the new length
+        a.opMem(OM_CMP, RCX, GLOBAL, (int)baseCap);
+        a.jcc(CC_A, grow);
+        a.load(RDI, GLOBAL, (int)baseP);        // it fits in the room
+        a.opMem(OM_ADD, RDI, GLOBAL, (int)baseN);
+        a.load(RSI, GLOBAL, (int)buildPtr);
+        a.load(RCX, GLOBAL, (int)buildLen);
+        a.repMovsb();
+        a.load(RAX, GLOBAL, (int)baseCap);
+        a.store(GLOBAL, (int)lastCap, RAX);
+        a.load(RAX, GLOBAL, (int)baseP);
+        a.jmp(made);
+        a.bind(grow);                            // twice the room, somewhere new
+        a.op(OP_ADD, RCX, RCX);
+        a.store(RBP, -16, RCX);
+        a.call(rtArena);
+        a.load(RCX, RBP, -16);
+        a.store(GLOBAL, (int)lastCap, RCX);
+        a.mov(RDI, RAX);
+        a.load(RSI, GLOBAL, (int)baseP);
+        a.load(RCX, GLOBAL, (int)baseN);
+        a.repMovsb();
+        a.load(RSI, GLOBAL, (int)buildPtr);
+        a.load(RCX, GLOBAL, (int)buildLen);
+        a.repMovsb();
+        a.bind(made);
+        a.store(GLOBAL, (int)lastP, RAX);
+        a.load(RDX, RBP, -8);
+        a.store(GLOBAL, (int)lastN, RDX);
+        a.storeImm(GLOBAL, (int)baseP, 0);
         a.leave();
         a.ret();
 
@@ -11499,12 +11574,21 @@ struct Gen
         {
             a.storeImm(GLOBAL, (int)sink, 1);
             a.storeImm(GLOBAL, (int)buildLenSlot(), 0);
+            a.storeImm(GLOBAL, (int)baseP, 0);
         }
         for (size_t k = 0; k < x->args.size(); k++)
         {
             Expr* part = x->args[k];
             bool last = k + 1 == x->args.size();
-            if (part->kind == E_STR)
+            if (build && k == 0 && part->kind != E_STR && part->type == TY_STR)
+            {
+                // It may go on where this string ends (see rtBuildStart).
+                loadAt(RBP, at[k], part->type);
+                a.mov(RCX, RAX);
+                a.call(rtBuildStart);
+                if (last) writeText(end);
+            }
+            else if (part->kind == E_STR)
             {
                 writeText(part->text + (last ? end : ""));
             }
@@ -11529,6 +11613,12 @@ struct Gen
             buildCap = p.addBss(8);
             arenaPtr = p.addBss(8);
             arenaEnd = p.addBss(8);
+            lastP = p.addBss(8);
+            lastN = p.addBss(8);
+            lastCap = p.addBss(8);
+            baseP = p.addBss(8);
+            baseN = p.addBss(8);
+            baseCap = p.addBss(8);
         }
         return buildLen;
     }
@@ -12102,6 +12192,28 @@ void* smd_alloc(i64 n);
 __declspec(dllimport) void __stdcall AcquireSRWLockExclusive(void*);
 __declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(void*);
 static void* out_lock;
+void smd_b_str(Buf* b, const char* p, i64 n);
+// The "{...}" string made last, and the room after it. A string made
+// starting with that one (s = s + "x") takes it over and goes on in the
+// room, so a loop of joins is not a copy of the whole string each time.
+// Only one string can take it: last_p is cleared when it is taken.
+static char* last_p;
+static i64 last_n, last_cap;
+void smd_b_start(Buf* b, char* p, i64 n) {
+    if (p && p == last_p && n == last_n) {
+        b->p = p;
+        b->n = n;
+        b->cap = last_cap;
+        last_p = 0;
+        return;
+    }
+    smd_b_str(b, p, n);
+}
+void smd_b_keep(Buf* b) {
+    last_p = b->p;
+    last_n = b->n;
+    last_cap = b->cap;
+}
 void smd_b_str(Buf* b, const char* p, i64 n) {
     if (b->n + n > b->cap) {
         i64 cap = b->cap ? b->cap * 2 : 64;
@@ -12394,6 +12506,7 @@ struct LLGen
     std::string allocas;   // its stack slots, put in its first block
     int tmp = 0, lab = 0, nstr = 0;
     bool term = false;     // the current block has ended
+    bool threaded = false; // the program starts threads
     std::map<Var*, std::string> slots;
     std::set<Var*> packedRefs;
     std::map<std::string, std::string> strs;
@@ -12682,6 +12795,7 @@ struct LLGen
                 "declare ptr @smd_list_insert(ptr, i64, i64, ptr, i64)\n"
                 "declare void @smd_list_remove(ptr, i64, i64, ptr, i64)\ndeclare void @smd_list_free(ptr)\n"
                 "declare void @smd_b_str(ptr, ptr, i64)\ndeclare void @smd_b_int(ptr, i64)\n"
+                "declare void @smd_b_start(ptr, ptr, i64)\ndeclare void @smd_b_keep(ptr)\n"
                 "declare void @smd_b_bool(ptr, i64)\ndeclare void @smd_b_byte(ptr, i64)\n"
                 "declare void @smd_b_f64(ptr, double)\ndeclare void @smd_b_line(ptr, i64)\n"
                 "declare ptr @smd_cstr(ptr, i64)\ndeclare void @smd_cstr_text(ptr, ptr)\n"
@@ -12714,6 +12828,8 @@ struct LLGen
             reach.push_back(f);
             for (Fn* g : f->calls) todo.push_back(g);
         }
+        for (Fn* f : reach)
+            if (f->prelude && f->name == "thread") threaded = true;
         for (Fn* f : reach)
             if (!f->ext) fn(f);
 
@@ -13435,8 +13551,20 @@ struct LLGen
         }
         case E_INTERP:
         {
+            // A string that starts with another one may go on where that
+            // one ends (see smd_b_start). Not with threads: two could
+            // take the same room.
             std::string b = newBuf();
-            write(b, e);
+            size_t from = 0;
+            Expr* first = e->args.empty() ? nullptr : e->args[0];
+            if (!threaded && first && first->kind != E_STR && first->type == TY_STR)
+            {
+                std::string v = expr(first);
+                ins("call void @smd_b_start(ptr " + b + ", ptr " + sptr(v) + ", i64 " + slen(v) + ")");
+                from = 1;
+            }
+            for (size_t k = from; k < e->args.size(); k++) write(b, e->args[k]);
+            if (!threaded) ins("call void @smd_b_keep(ptr " + b + ")");
             return bufStr(b);
         }
         case E_FNREF:

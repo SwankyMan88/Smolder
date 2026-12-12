@@ -1,0 +1,41 @@
+// Joining onto a string can go on in place (s = s + "x" in a loop is
+// quick). Strings that share a start must still keep their own text.
+tail :: fn(s: str) -> str {
+    return s + "!"
+}
+main :: fn() {
+    var s = ""
+    for i in 0..100000 {
+        s = s + "x"
+    }
+    print(s.len)
+    var a = "ab" + "{s.len}"
+    let b = a
+    a = a + "c"
+    let c = b + "d"
+    a += "e"
+    print("{a} {b} {c}")
+    let x = a + "1"
+    let y = a + "2"
+    print("{x} {y} {a}")
+    var parts: []str
+    var t = "t"
+    for i in 0..5 {
+        t = t + "{i}"
+        parts.add(t)
+    }
+    print(parts)
+    var u = "go"
+    u = u + "!" + u + tail(u)
+    print(u)
+    var w = "w"
+    w = w + w
+    w = w + w
+    print(w)
+    let words = "a b c".split(" ")
+    var joined = ""
+    for word in words {
+        joined = joined + word + ","
+    }
+    print(joined)
+}
