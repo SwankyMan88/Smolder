@@ -1,0 +1,162 @@
+// A small neural network trained on made-up data: 8192 points in 16
+// dimensions, in 10 groups. One hidden layer of 128 (tanh), then
+// softmax. Plain gradient descent on the whole set at once.
+var seed = 12345
+
+// The same random numbers as the C and Python versions.
+rnd :: fn() -> f64 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return f64(seed) / 2147483648.0
+}
+
+zeros :: fn(n: int) -> []f64 {
+    var out: []f64
+    for i in 0..n {
+        out.add(0.0)
+    }
+    out
+}
+
+main :: fn() {
+    let N = 8192
+    let D = 16
+    let H = 128
+    let K = 10
+    var centers = zeros(K * D)
+    for i in 0..K * D {
+        centers[i] = rnd() * 4.0 - 2.0
+    }
+    var x = zeros(N * D)
+    var y: []int
+    for n in 0..N {
+        let c = n % K
+        y.add(c)
+        for d in 0..D {
+            x[n * D + d] = centers[c * D + d] + (rnd() - 0.5) * 3.0
+        }
+    }
+    var w1 = zeros(D * H)
+    var b1 = zeros(H)
+    var w2 = zeros(H * K)
+    var b2 = zeros(K)
+    for i in 0..D * H {
+        w1[i] = (rnd() - 0.5) * 0.5
+    }
+    for i in 0..H * K {
+        w2[i] = (rnd() - 0.5) * 0.5
+    }
+    var h = zeros(N * H)
+    var z = zeros(N * K)
+    var dw1 = zeros(D * H)
+    var db1 = zeros(H)
+    var dw2 = zeros(H * K)
+    var db2 = zeros(K)
+    var dh = zeros(N * H)
+    let lr = 0.5
+    let start = time_ms()
+    for epoch in 0..60 {
+        // Forward: h = tanh(x w1 + b1), z = h w2 + b2, then softmax.
+        for n in 0..N {
+            for j in 0..H {
+                h[n * H + j] = b1[j]
+            }
+            for d in 0..D {
+                let v = x[n * D + d]
+                for j in 0..H {
+                    h[n * H + j] += v * w1[d * H + j]
+                }
+            }
+            for j in 0..H {
+                h[n * H + j] = tanh(h[n * H + j])
+            }
+            for k in 0..K {
+                z[n * K + k] = b2[k]
+            }
+            for j in 0..H {
+                let v = h[n * H + j]
+                for k in 0..K {
+                    z[n * K + k] += v * w2[j * K + k]
+                }
+            }
+        }
+        var loss = 0.0
+        var right = 0
+        for n in 0..N {
+            var top = z[n * K]
+            var best = 0
+            for k in 1..K {
+                if z[n * K + k] > top {
+                    top = z[n * K + k]
+                    best = k
+                }
+            }
+            if best == y[n] {
+                right += 1
+            }
+            var sum = 0.0
+            for k in 0..K {
+                z[n * K + k] = exp(z[n * K + k] - top)
+                sum += z[n * K + k]
+            }
+            loss -= log(z[n * K + y[n]] / sum)
+            // z becomes dLoss/dz: softmax minus the one-hot answer, over N.
+            for k in 0..K {
+                z[n * K + k] = z[n * K + k] / sum / f64(N)
+            }
+            z[n * K + y[n]] -= 1.0 / f64(N)
+        }
+        if epoch % 10 == 0 || epoch == 59 {
+            print("epoch {epoch}: loss {loss / f64(N)}, accuracy {f64(right) * 100.0 / f64(N)}%")
+        }
+        // Backward.
+        for i in 0..H * K {
+            dw2[i] = 0.0
+        }
+        for k in 0..K {
+            db2[k] = 0.0
+        }
+        for i in 0..D * H {
+            dw1[i] = 0.0
+        }
+        for j in 0..H {
+            db1[j] = 0.0
+        }
+        for n in 0..N {
+            for j in 0..H {
+                let v = h[n * H + j]
+                var g = 0.0
+                for k in 0..K {
+                    dw2[j * K + k] += v * z[n * K + k]
+                    g += z[n * K + k] * w2[j * K + k]
+                }
+                dh[n * H + j] = g * (1.0 - v * v)
+            }
+            for k in 0..K {
+                db2[k] += z[n * K + k]
+            }
+            for j in 0..H {
+                db1[j] += dh[n * H + j]
+            }
+            for d in 0..D {
+                let v = x[n * D + d]
+                for j in 0..H {
+                    dw1[d * H + j] += v * dh[n * H + j]
+                }
+            }
+        }
+        for i in 0..D * H {
+            w1[i] -= lr * dw1[i]
+        }
+        for j in 0..H {
+            b1[j] -= lr * db1[j]
+        }
+        for i in 0..H * K {
+            w2[i] -= lr * dw2[i]
+        }
+        for k in 0..K {
+            b2[k] -= lr * db2[k]
+        }
+    }
+    let trained = time_ms() - start
+    print("trained in {trained} ms")
+}

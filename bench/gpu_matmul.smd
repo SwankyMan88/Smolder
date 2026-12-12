@@ -1,0 +1,84 @@
+// Matrix multiply on the GPU through nvcuda.dll, in f64.
+// lstrcatA(p, "") gives back p, so it turns a pointer into an int.
+addr :: extern "kernel32.dll" "lstrcatA" fn(p: ^int, tail: str) -> u64
+cu_init :: extern "nvcuda.dll" "cuInit" fn(flags: u32) -> i32
+cu_device_get :: extern "nvcuda.dll" "cuDeviceGet" fn(dev: ^int, n: i32) -> i32
+cu_ctx_create :: extern "nvcuda.dll" "cuCtxCreate_v2" fn(ctx: ^int, flags: u32, dev: i32) -> i32
+cu_load :: extern "nvcuda.dll" "cuModuleLoadData" fn(m: ^int, image: str) -> i32
+cu_get_fn :: extern "nvcuda.dll" "cuModuleGetFunction" fn(f: ^int, m: u64, name: str) -> i32
+cu_alloc :: extern "nvcuda.dll" "cuMemAlloc_v2" fn(p: ^int, bytes: u64) -> i32
+cu_to_gpu :: extern "nvcuda.dll" "cuMemcpyHtoD_v2" fn(dst: u64, src: ^f64, bytes: u64) -> i32
+cu_from_gpu :: extern "nvcuda.dll" "cuMemcpyDtoH_v2" fn(dst: ^f64, src: u64, bytes: u64) -> i32
+cu_launch :: extern "nvcuda.dll" "cuLaunchKernel" fn(f: u64, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, shared: u32, stream: u64, args: ^int, extra: u64) -> i32
+cu_sync :: extern "nvcuda.dll" "cuCtxSynchronize" fn() -> i32
+
+ptx :: fn() -> str {
+    var s = ".version 6.0\n.target sm_50\n.address_size 64\n"
+    s += ".visible .entry mm(.param .u64 pa, .param .u64 pb, .param .u64 pc, .param .u32 pn) {{\n"
+    s += ".reg .u32 r<10>;\n.reg .u64 d<10>;\n.reg .f64 f<4>;\n.reg .pred p<3>;\n"
+    s += "ld.param.u64 d1, [pa];\nld.param.u64 d2, [pb];\nld.param.u64 d3, [pc];\nld.param.u32 r1, [pn];\n"
+    s += "cvta.to.global.u64 d1, d1;\ncvta.to.global.u64 d2, d2;\ncvta.to.global.u64 d3, d3;\n"
+    s += "mov.u32 r2, %ctaid.x;\nmov.u32 r3, %ntid.x;\nmov.u32 r4, %tid.x;\nmad.lo.u32 r5, r2, r3, r4;\n"
+    s += "mov.u32 r2, %ctaid.y;\nmov.u32 r3, %ntid.y;\nmov.u32 r4, %tid.y;\nmad.lo.u32 r6, r2, r3, r4;\n"
+    s += "setp.ge.u32 p1, r5, r1;\nsetp.ge.u32 p2, r6, r1;\nor.pred p1, p1, p2;\n@p1 bra DONE;\n"
+    s += "mov.f64 f1, 0d0000000000000000;\nmov.u32 r7, 0;\n"
+    s += "mul.wide.u32 d4, r6, r1;\nshl.b64 d4, d4, 3;\nadd.u64 d4, d1, d4;\n"
+    s += "mul.wide.u32 d5, r5, 8;\nadd.u64 d5, d2, d5;\nmul.wide.u32 d6, r1, 8;\n"
+    s += "LOOP:\nsetp.ge.u32 p1, r7, r1;\n@p1 bra END;\n"
+    s += "ld.global.f64 f2, [d4];\nld.global.f64 f3, [d5];\nfma.rn.f64 f1, f2, f3, f1;\n"
+    s += "add.u64 d4, d4, 8;\nadd.u64 d5, d5, d6;\nadd.u32 r7, r7, 1;\nbra LOOP;\n"
+    s += "END:\nmul.wide.u32 d7, r6, r1;\ncvt.u64.u32 d8, r5;\nadd.u64 d7, d7, d8;\nshl.b64 d7, d7, 3;\n"
+    s += "add.u64 d7, d3, d7;\nst.global.f64 [d7], f1;\nDONE:\nret;\n}}\n"
+    return s
+}
+
+check :: fn(what: str, r: int) {
+    if r != 0 {
+        print("{what} failed: {r}")
+        exit(1)
+    }
+}
+
+main :: fn() {
+    check("cuInit", cu_init(0))
+    var dev = 0
+    check("cuDeviceGet", cu_device_get(&dev, 0))
+    var ctx = 0
+    check("cuCtxCreate", cu_ctx_create(&ctx, 0, dev))
+    var m = 0
+    check("cuModuleLoadData", cu_load(&m, ptx()))
+    var f = 0
+    check("cuModuleGetFunction", cu_get_fn(&f, m, "mm"))
+    for n in [512, 1024, 2048] {
+        var a: []f64
+        var b: []f64
+        var c: []f64
+        for i in 0..n * n {
+            a.add(f64(i % 7) * 0.5)
+            b.add(f64(i % 5) * 0.25)
+            c.add(0.0)
+        }
+        let bytes = n * n * 8
+        var da = 0
+        var db = 0
+        var dc = 0
+        check("cuMemAlloc", cu_alloc(&da, bytes))
+        check("cuMemAlloc", cu_alloc(&db, bytes))
+        check("cuMemAlloc", cu_alloc(&dc, bytes))
+        let t = time_ms()
+        check("copy in", cu_to_gpu(da, &a[0], bytes))
+        check("copy in", cu_to_gpu(db, &b[0], bytes))
+        var size = n
+        var args = [addr(&da, ""), addr(&db, ""), addr(&dc, ""), addr(&size, "")]
+        let g = (n + 15) / 16
+        check("cuLaunchKernel", cu_launch(f, g, g, 1, 16, 16, 1, 0, 0, &args[0], 0))
+        check("sync", cu_sync())
+        check("copy out", cu_from_gpu(&c[0], dc, bytes))
+        let ms = time_ms() - t
+        var sum = 0.0
+        for x in c {
+            sum += x
+        }
+        print("n {n}: {ms} ms, sum {sum}")
+    }
+}
