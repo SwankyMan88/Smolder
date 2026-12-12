@@ -1,0 +1,15 @@
+// Typed input: a very long line, both line endings, an empty line, and
+// a last line with no line ending (it still counts).
+
+main :: fn() {
+    var n = 0
+    while true {
+        var line = read_line()
+        if input_ended() {
+            break
+        }
+        n += 1
+        print("{n}: len {line.len} ends with r: {line.ends_with("\r")} first [{line.slice(0, min(line.len, 5))}]")
+    }
+    print("lines {n}")
+}

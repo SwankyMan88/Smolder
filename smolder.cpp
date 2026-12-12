@@ -6049,9 +6049,11 @@ str.to_f64 :: fn(self: str) -> f64 {
 
 var _smolder_input: str
 var _smolder_input_done = false
+var _smolder_input_eof = false   // the input has run out (it may still hold a line)
 
-// Read one line the user types (without its line ending). At the end
-// of input it gives "", and input_ended() becomes true.
+// Read one line the user types (without its line ending). A last line
+// with no line ending still counts. After the last line it gives "",
+// and input_ended() becomes true.
 read_line :: fn() -> str {
     var line = ""
     while true {
@@ -6062,9 +6064,15 @@ read_line :: fn() -> str {
             break
         }
         line = line + _smolder_input
-        _smolder_input = _smolder_read_chunk()
+        _smolder_input = ""
+        if !_smolder_input_eof {
+            _smolder_input = _smolder_read_chunk()
+        }
         if _smolder_input.len == 0 {
-            _smolder_input_done = true
+            _smolder_input_eof = true
+            if line.len == 0 {
+                _smolder_input_done = true
+            }
             break
         }
     }

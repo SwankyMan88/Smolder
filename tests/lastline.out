@@ -1,0 +1,7 @@
+1: len 5 ends with r: false first [short]
+2: len 10000 ends with r: false first [xxxxx]
+3: len 4 ends with r: false first [unix]
+4: len 0 ends with r: false first []
+5: len 15 ends with r: false first [last ]
+lines 5
+exit 0
