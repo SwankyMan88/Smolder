@@ -4,6 +4,7 @@
 <p align="center">
   <a href="https://github.com/SwankyMan88/Smolder/releases/latest"><b>Download SmolderSetup.exe</b></a>
   &nbsp;·&nbsp; <a href="SYNTAX.md">Learn the language</a>
+  &nbsp;·&nbsp; <a href="CHEATSHEET.md">Cheat sheet</a>
   &nbsp;·&nbsp; <a href="examples">Examples</a>
   &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
