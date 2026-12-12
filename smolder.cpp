@@ -9991,7 +9991,17 @@ void* memmove(void* d, const void* s, u64 n) {
     if (a < b) while (n--) *a++ = *b++; else { a += n; b += n; while (n--) *--a = *--b; }
     return d;
 }
-void* memset(void* d, int c, u64 n) { char* a = d; while (n--) *a++ = (char)c; return d; }
+// Big fills (a list filled in one pass) use rep stosb, the CPU's own fill.
+void* memset(void* d, int c, u64 n) {
+    void* r = d;
+    if (n < 256) {
+        char* a = d;
+        while (n--) *a++ = (char)c;
+        return r;
+    }
+    __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(c) : "memory");
+    return r;
+}
 
 static void* heap;
 static char out[32768];
@@ -10226,6 +10236,18 @@ void* smd_list_add(List* l, i64 size) {
         l->cap = cap;
     }
     return l->data + size * l->len++;
+}
+// Room for n more items, so the next n adds need no new memory.
+void smd_list_reserve(List* l, i64 n, i64 size) {
+    i64 need = l->len + n;
+    if (need <= l->cap) return;
+    i64 cap = l->cap ? l->cap : 8;
+    while (cap < need) cap *= 2;
+    char* d = l->data ? (char*)HeapReAlloc(heap, 0, l->data, (u64)(cap * size))
+                      : (char*)HeapAlloc(heap, 0, (u64)(cap * size));
+    if (!d) smd_panic(3, 0, 0, "", 0);
+    l->data = d;
+    l->cap = cap;
 }
 void* smd_list_pop(List* l, i64 size, const char* where, i64 wn) {
     if (l->len == 0) smd_panic(1, 0, 0, where, wn);
@@ -10503,7 +10525,7 @@ struct LLGen {
                 "declare void @smd_flush()\ndeclare i64 @smd_str_eq(ptr, i64, ptr, i64)\n"
                 "declare void @smd_panic(i64, i64, i64, ptr, i64)\ndeclare ptr @smd_alloc(i64)\n"
                 "declare void @smd_free(ptr)\ndeclare ptr @smd_list_new()\n"
-                "declare ptr @smd_list_add(ptr, i64)\ndeclare ptr @smd_list_pop(ptr, i64, ptr, i64)\n"
+                "declare ptr @smd_list_add(ptr, i64)\ndeclare void @smd_list_reserve(ptr, i64, i64)\ndeclare ptr @smd_list_pop(ptr, i64, ptr, i64)\n"
                 "declare ptr @smd_list_insert(ptr, i64, i64, ptr, i64)\n"
                 "declare void @smd_list_remove(ptr, i64, i64, ptr, i64)\ndeclare void @smd_list_free(ptr)\n"
                 "declare void @smd_b_str(ptr, ptr, i64)\ndeclare void @smd_b_int(ptr, i64)\n"
@@ -10628,8 +10650,18 @@ struct LLGen {
             else ins("ret " + ty(f->ret) + " " + zero(f->ret));
             term = true;
         }
-        out += "define internal " + ret_of(f) + " " + fname(f) + "(" + params_of(f, env) + ") {\nentry:\n" +
-               allocas + body + "}\n\n";
+        std::string head = "define internal " + ret_of(f) + " ", tail = "(" + params_of(f, env) + ") {\nentry:\n";
+        // A small function that calls itself: a second copy, with each
+        // copy calling the other. LLVM then puts one inside the other, as
+        // gcc does, which halves the calls and lets it share repeated ones.
+        std::string me = fname(f) + "(", twin = fname(f).substr(0, fname(f).size() - 1) + ".r\"(";
+        if (!env && body.size() < 4000 && body.find(me) != std::string::npos) {
+            std::string b2 = body;
+            for (size_t at = 0; (at = b2.find(me, at)) != std::string::npos; at += twin.size()) b2.replace(at, me.size(), twin);
+            out += head + twin.substr(0, twin.size() - 1) + tail + allocas + body + "}\n\n";
+            body = b2;
+        }
+        out += head + fname(f) + tail + allocas + body + "}\n\n";
     }
 
     void run_defers(size_t depth) {
@@ -10651,6 +10683,7 @@ struct LLGen {
         }
         term = true;
     }
+
 
     // ---- statements ----
 
@@ -10724,7 +10757,7 @@ struct LLGen {
             }
             bool pk = false;
             std::string a = place(t, &pk);
-            bool item = t->kind == E_INDEX && t->lhs->type->kind == K_LIST;
+            bool item = (t->kind == E_INDEX && t->lhs->type->kind == K_LIST) || t->kind == E_FIELD;
             store(t->type, a, v, pk, item ? ITEM : "");
             break;
         }
@@ -10782,12 +10815,55 @@ struct LLGen {
         }
     }
 
+    // for i in a..b { list.add(x) } with x a number or a plain variable:
+    // the list is made big enough once, so the loop only writes items
+    // (and LLVM can turn it into a fill of the whole block).
+    Expr* fill_add(Stmt* s) {
+        if (s->body.size() != 1 || s->body[0]->kind != S_EXPR) return nullptr;
+        Expr* c = s->body[0]->e;
+        if (c->kind != E_CALL || c->list_op != LOP_ADD || c->args.size() != 1) return nullptr;
+        Expr* l = c->self;
+        if (!l || l->kind != E_NAME || !l->var || l->var->ref || l->type->kind != K_LIST) return nullptr;
+        if (is_block(l->type->elem)) return nullptr;
+        Expr* x = c->args[0];
+        bool simple = x->kind == E_INT || x->kind == E_BOOL || x->kind == E_FLOAT ||
+                      (x->kind == E_NAME && x->var && x->var != l->var && x->type->kind != K_LIST);
+        return simple ? c : nullptr;
+    }
+
     void for_range(Stmt* s) {
         Var* v = s->var;
         std::string i = slots[v] = slot("i64");
         ins("store i64 " + expr(s->e) + ", ptr " + i);
         std::string hi = expr(s->e2);
         if (s->incl) hi = val("add i64 " + hi + ", 1");
+        if (Expr* c = fill_add(s)) {
+            Type el = c->self->type->elem;
+            int esz = item_size(el);
+            std::string lo = load(TY_INT, i);
+            std::string d = val("sub i64 " + hi + ", " + lo);
+            std::string n = val("select i1 " + val("icmp sgt i64 " + d + ", 0") + ", i64 " + d + ", i64 0");
+            std::string l = expr(c->self);
+            ins("call void @smd_list_reserve(ptr " + l + ", i64 " + n + ", i64 " + itos(esz) + ")");
+            std::string len = hload(TY_INT, gep(l, 8));
+            std::string base = gepv(hload(ptr_ty(), l), val("mul i64 " + len + ", " + itos(esz)));
+            std::string k = slot("i64");
+            ins("store i64 0, ptr " + k);
+            std::string test = label(), top = label(), end = label();
+            br(test);
+            bind(test);
+            std::string kv = load(TY_INT, k);
+            cbr(val("icmp slt i64 " + kv + ", " + n), top, end);
+            bind(top);
+            ins("store i64 " + val("add i64 " + lo + ", " + kv) + ", ptr " + i);
+            std::string x = expr(c->args[0]);
+            store(el, gepv(base, val("mul i64 " + kv + ", " + itos(esz))), x, true, ITEM);
+            ins("store i64 " + val("add i64 " + kv + ", 1") + ", ptr " + k);
+            br(test);
+            bind(end);
+            ins("store i64 " + val("add i64 " + len + ", " + n) + ", ptr " + gep(l, 8) + HEAD);
+            return;
+        }
         std::string test = label(), top = label(), next = label(), end = label();
         bind(test);
         std::string x = load(TY_INT, i);
@@ -10947,7 +11023,9 @@ struct LLGen {
             return load(e->type, var_addr(e->var), e->var->ref && packed_refs.count(e->var));
         case E_FIELD:
             if (e->field && e->field->ck) return load_c(e->field->ck, place(e, nullptr));
-            return load(e->type, place(e, nullptr));
+            // A field is never part of a list's header: tagging it lets a
+            // loop keep the list's length in a register while it writes fields.
+            return load(e->type, place(e, nullptr), false, ITEM);
         case E_INDEX: {
             if (e->lhs->type == TY_STR) {
                 std::string s = expr(e->lhs);
