@@ -290,7 +290,7 @@ Loop variables (`for i in ...`) cannot be assigned to.
 ```
 add :: fn(a: int, b: int) { a + b }
 
-clamp :: fn(x: int, lo: int, hi: int) -> int {
+keep_in :: fn(x: int, lo: int, hi: int) -> int {   // like the built-in clamp
     if x < lo { return lo }
     if x > hi { return hi }
     x
