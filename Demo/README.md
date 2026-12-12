@@ -1,8 +1,10 @@
 # Chess demo
 
 A chess program written in Smolder that you can play against. It also
-comes as a C version (`chess.c`), written line for line the same way,
-so the two can be compared fairly.
+comes as a C version (`chess.c`), written line for line the same way:
+the same window, the same pieces and the same engine math, so the two
+search exactly the same positions, pick the same moves, and can be
+compared fairly.
 
 ## Play
 
@@ -11,15 +13,15 @@ From the `Programming Language` folder, with the compiler that is there
 
 ```bash
 .\smolder.exe --speed --window Demo\chess.smd -o Demo\chess.exe
-gcc -O2 Demo\chess.c -o Demo\chess_c.exe
+gcc -O2 -mwindows Demo\chess.c Demo\raylib.dll -o Demo\chess_c.exe
 Demo\chess.exe              # you play white, in a window
 Demo\chess.exe black        # you play black
 Demo\chess.exe time 5000    # let it think 5 seconds a move (2 by default)
-Demo\chess_c.exe            # the C version, typing moves in the console
+Demo\chess_c.exe            # the C version: the same window, the same engine
 ```
 
-`raylib.dll` is copied next to `chess.exe` when it is built; keep the
-two together.
+Build `chess.exe` first: it copies `raylib.dll` into Demo, which the C
+build links to. Keep the three together.
 
 The pieces are the chess symbols (♔ to ♟) of the Segoe UI Symbol font
 that comes with Windows. Click one of your pieces: the squares it can go to get a dot. Then
@@ -97,9 +99,9 @@ runs:
 .\smolder.exe Demo\chess.smd -o Demo\chess_lite.exe
 .\smolder.exe --speed Demo\chess.smd -o Demo\chess_speed.exe
 .\smolder.exe --native Demo\chess.smd -o Demo\chess_native.exe
-gcc -O2 Demo\chess.c -o Demo\chess_c.exe
+gcc -O2 Demo\chess.c Demo\raylib.dll -o Demo\chess_c_console.exe
 Demo\chess_speed.exe bench
-Demo\chess_c.exe bench
+Demo\chess_c_console.exe bench
 ```
 
 The speed build is within about 10% of gcc. The plain build needs no

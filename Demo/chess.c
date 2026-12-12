@@ -1,7 +1,9 @@
 // chess.smd in C, line for line, to compare the two fairly.
 //
-//     gcc -O2 Demo\chess.c -o chess_c.exe
-//     chess_c bench      chess_c perft      chess_c [black] [time ms]
+//     gcc -O2 -mwindows Demo\chess.c Demo\raylib.dll -o Demo\chess_c.exe
+//     chess_c [black] [time ms]       play in a window
+// Built without -mwindows it has a console too, for these:
+//     chess_c text       chess_c bench      chess_c perft
 //
 // See chess.smd for how everything works; the comments here are short.
 
@@ -9,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <windows.h>
+#include <stdbool.h>
 
 #define EMPTY 0
 #define OFF 7
@@ -76,12 +78,16 @@ static u64 next_random(void)
     return x;
 }
 
+// From kernel32 (windows.h would clash with raylib's names).
+__declspec(dllimport) int __stdcall QueryPerformanceFrequency(i64* f);
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(i64* t);
+
 static i64 time_ms(void)
 {
-    LARGE_INTEGER f, t;
+    i64 f, t;
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t);
-    return (i64)(t.QuadPart * 1000 / f.QuadPart);
+    return t * 1000 / f;
 }
 
 static void setup_tables(void)
@@ -960,6 +966,252 @@ static void play(int you, i64 ms)
     }
 }
 
+// ---- playing in a window ----
+//
+// raylib, from raylib.dll. Only what is used here, declared as raylib.h
+// does (that header is not needed).
+
+typedef struct { unsigned char r, g, b, a; } Color;
+typedef struct { float x, y; } Vector2;
+typedef struct { unsigned int id; int width, height, mipmaps, format; } Texture;
+typedef struct { int base_size, glyph_count, glyph_padding; Texture texture; void* recs; void* glyphs; } Font;
+
+void InitWindow(int width, int height, const char* title);
+void CloseWindow(void);
+bool WindowShouldClose(void);
+void SetTargetFPS(int fps);
+void BeginDrawing(void);
+void EndDrawing(void);
+void ClearBackground(Color color);
+void DrawRectangle(int x, int y, int width, int height, Color color);
+void DrawCircle(int x, int y, float radius, Color color);
+void DrawCircleLines(int x, int y, float radius, Color color);
+void DrawText(const char* text, int x, int y, int size, Color color);
+int MeasureText(const char* text, int size);
+bool IsKeyPressed(int key);
+bool IsMouseButtonPressed(int button);
+int GetMouseX(void);
+int GetMouseY(void);
+int* LoadCodepoints(const char* text, int* count);
+Font LoadFontEx(const char* file, int size, int* codepoints, int count);
+void DrawTextCodepoint(Font font, int codepoint, Vector2 pos, float size, Color color);
+void SetTextureFilter(Texture texture, int filter);
+
+#define CELL 80
+#define BAR 48
+
+static Color rgb(int r, int g, int b) { return (Color){(unsigned char)r, (unsigned char)g, (unsigned char)b, 255}; }
+static Color rgba(int r, int g, int b, int a) { return (Color){(unsigned char)r, (unsigned char)g, (unsigned char)b, (unsigned char)a}; }
+
+static Color light, dark, tint, pick_tint, check_tint, dot;
+
+static int cell_x(int sq, int you)
+{
+    int file = (sq - 21) % 10;
+    return you == WHITE_SIDE ? file * CELL : (7 - file) * CELL;
+}
+
+static int cell_y(int sq, int you)
+{
+    int row = (sq - 21) / 10;
+    return you == WHITE_SIDE ? row * CELL : (7 - row) * CELL;
+}
+
+static int square_at(int x, int y, int you)
+{
+    if (x < 0 || y < 0 || x >= 8 * CELL || y >= 8 * CELL) return 0;
+    int file = x / CELL;
+    int row = y / CELL;
+    if (you == BLACK_SIDE)
+    {
+        file = 7 - file;
+        row = 7 - row;
+    }
+    return square(row, file);
+}
+
+#define GLYPH_SIZE 84
+static Font font;
+
+static void load_pieces(void)
+{
+    int count = 0;
+    int* points = LoadCodepoints("♔♕♖♗♘♙♚♛♜♝♞♟", &count);
+    font = LoadFontEx("C:/Windows/Fonts/seguisym.ttf", GLYPH_SIZE, points, count);
+    SetTextureFilter(font.texture, 1);
+}
+
+static void draw_piece(int p, int x, int y)
+{
+    int kind = p & 7;
+    int solid = 0x265A + (6 - kind);
+    int outline = 0x2654 + (6 - kind);
+    Vector2 at = {(float)(x + 4), (float)(y - 4)};
+    Vector2 shadow = {(float)(x + 6), (float)(y - 1)};
+    DrawTextCodepoint(font, solid, shadow, GLYPH_SIZE, rgba(0, 0, 0, 60));
+    if (p < BLACK)
+    {
+        DrawTextCodepoint(font, solid, at, GLYPH_SIZE, rgb(250, 250, 245));
+        DrawTextCodepoint(font, outline, at, GLYPH_SIZE, rgb(30, 30, 30));
+    }
+    else
+    {
+        DrawTextCodepoint(font, solid, at, GLYPH_SIZE, rgb(30, 30, 30));
+    }
+}
+
+// Every legal move from one square, into out; gives how many.
+static int moves_from(int from, int* out)
+{
+    int n = gen_moves(0, 0);
+    int list[MAX_MOVES];
+    for (int i = 0; i < n; i++) list[i] = moves[i];
+    int count = 0;
+    for (int i = 0; i < n; i++)
+    {
+        int m = list[i];
+        if (move_from(m) == from && (move_promo(m) == 0 || move_promo(m) == QUEEN) && make(m))
+        {
+            unmake();
+            out[count++] = m;
+        }
+    }
+    return count;
+}
+
+static void draw_all(int you, int picked, const int* targets, int n_targets, int last, const char* status)
+{
+    BeginDrawing();
+    ClearBackground(rgb(30, 30, 34));
+    for (int row = 0; row < 8; row++)
+    {
+        for (int file = 0; file < 8; file++)
+        {
+            int sq = square(row, file);
+            int x = cell_x(sq, you);
+            int y = cell_y(sq, you);
+            int is_light = (row + file) % 2 == 0;
+            DrawRectangle(x, y, CELL, CELL, is_light ? light : dark);
+            if (last != 0 && (sq == move_from(last) || sq == move_to(last))) DrawRectangle(x, y, CELL, CELL, tint);
+            if (sq == picked) DrawRectangle(x, y, CELL, CELL, pick_tint);
+            int p = board[sq];
+            if ((p & 7) == KING && side_of(p) == side && in_check()) DrawRectangle(x, y, CELL, CELL, check_tint);
+            Color label = is_light ? dark : light;
+            if (y == 7 * CELL)
+            {
+                char t[2] = {(char)('a' + file), 0};
+                DrawText(t, x + CELL - 14, y + CELL - 20, 16, label);
+            }
+            if (x == 0)
+            {
+                char t[2] = {(char)('0' + 8 - row), 0};
+                DrawText(t, x + 4, y + 4, 16, label);
+            }
+            if (p != EMPTY) draw_piece(p, x, y);
+        }
+    }
+    for (int i = 0; i < n_targets; i++)
+    {
+        int to = move_to(targets[i]);
+        int cx = cell_x(to, you) + CELL / 2;
+        int cy = cell_y(to, you) + CELL / 2;
+        if (board[to] == EMPTY)
+        {
+            DrawCircle(cx, cy, 12.0f, dot);
+        }
+        else
+        {
+            DrawCircleLines(cx, cy, 36.0f, dot);
+            DrawCircleLines(cx, cy, 37.0f, dot);
+        }
+    }
+    DrawText(status, 14, 8 * CELL + 14, 22, rgb(245, 245, 245));
+    const char* keys = "N new game   F swap sides";
+    DrawText(keys, 8 * CELL - MeasureText(keys, 16) - 14, 8 * CELL + 18, 16, rgb(130, 130, 130));
+    EndDrawing();
+}
+
+static void play_window(int you, i64 ms)
+{
+    light = rgb(240, 217, 181);
+    dark = rgb(181, 136, 99);
+    tint = rgba(255, 230, 70, 110);
+    pick_tint = rgba(80, 160, 255, 120);
+    check_tint = rgba(230, 40, 40, 150);
+    dot = rgba(30, 30, 30, 90);
+    InitWindow(8 * CELL, 8 * CELL + BAR, "C chess");
+    SetTargetFPS(60);
+    load_pieces();
+    load_fen(START);
+    int picked = 0;
+    int targets[MAX_MOVES];
+    int n_targets = 0;
+    int last = 0;
+    const char* result = "";
+    int thinking = 0;
+    while (!WindowShouldClose())
+    {
+        if (IsKeyPressed('N'))
+        {
+            load_fen(START);
+            picked = 0;
+            n_targets = 0;
+            last = 0;
+            result = "";
+        }
+        if (IsKeyPressed('F'))
+        {
+            you = 1 - you;
+            picked = 0;
+            n_targets = 0;
+        }
+        if (!result[0]) result = game_over();
+
+        if (!result[0] && side != you)
+        {
+            if (thinking)
+            {
+                clear_search();
+                int m = think(MAX_PLY - 4, ms, 0);
+                make(m);
+                last = m;
+                thinking = 0;
+                continue;
+            }
+            thinking = 1;
+        }
+        else if (!result[0] && IsMouseButtonPressed(0))
+        {
+            int sq = square_at(GetMouseX(), GetMouseY(), you);
+            int moved = 0;
+            for (int i = 0; i < n_targets; i++)
+            {
+                if (move_to(targets[i]) == sq)
+                {
+                    make(targets[i]);
+                    last = targets[i];
+                    moved = 1;
+                }
+            }
+            picked = 0;
+            n_targets = 0;
+            if (!moved && sq != 0 && board[sq] != EMPTY && side_of(board[sq]) == you)
+            {
+                picked = sq;
+                n_targets = moves_from(sq, targets);
+            }
+        }
+
+        char status[128];
+        if (result[0]) snprintf(status, sizeof status, "%s   (N for a new game)", result);
+        else if (side != you) snprintf(status, sizeof status, "Thinking...");
+        else if (in_check()) snprintf(status, sizeof status, "Check! Your move");
+        else snprintf(status, sizeof status, "Your move (%s)", you == WHITE_SIDE ? "white" : "black");
+        draw_all(you, picked, targets, n_targets, last, status);
+    }
+    CloseWindow();
+}
+
 // ---- checking and timing ----
 
 static const char* perft_fens[6] = {
@@ -1020,6 +1272,7 @@ int main(int argc, char** argv)
     setup_tables();
     setup_eval();
     int you = WHITE_SIDE;
+    int text = 0;
     i64 ms = 2000;
     for (int i = 1; i < argc; i++)
     {
@@ -1033,9 +1286,11 @@ int main(int argc, char** argv)
             bench();
             return 0;
         }
+        if (strcmp(argv[i], "text") == 0) text = 1;
         if (strcmp(argv[i], "black") == 0) you = BLACK_SIDE;
         if (strcmp(argv[i], "time") == 0 && i + 1 < argc) ms = atoll(argv[++i]);
     }
-    play(you, ms);
+    if (text) play(you, ms);
+    else play_window(you, ms);
     return 0;
 }
