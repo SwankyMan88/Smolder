@@ -723,6 +723,7 @@ struct Var
     int listAt = 0, listIdx = 0, itemBytes = 0;
     bool sure = false; // a pointer that is never nil (a method's self)
     int reg = -1;      // the CPU register it lives in, or -1 for memory
+    int xreg = -1;     // a decimal kept in xmm8..xmm15 instead, or -1
     int ck = CK_NONE;  // extern function parameters: the C type
     int addr = 0;      // offset from rbp (or in the globals), set by the code generator
 
@@ -5991,16 +5992,62 @@ struct Asm
     void fromXmm(int r, int x) { c.b(0x66); rex(1, x, r); c.bytes({0x0F, 0x7E}); modrm(x, r); }
 
     // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E, sqrtsd 0x51
-    void sd(u8 op, int d, int s) { c.bytes({0xF2, 0x0F, op}); modrm(d, s); }
+    void sd(u8 op, int d, int s)
+    {
+        c.b(0xF2);
+        xrex(d, s);
+        c.bytes({0x0F, op});
+        modrm(d, s);
+    }
 
-    void ucomisd(int x, int y) { c.bytes({0x66, 0x0F, 0x2E}); modrm(x, y); }
+    void ucomisd(int x, int y)
+    {
+        c.b(0x66);
+        xrex(x, y);
+        c.bytes({0x0F, 0x2E});
+        modrm(x, y);
+    }
+
+    // xmm d = xmm s, all of it (movapd), so d does not wait for its old value.
+    void movx(int d, int s)
+    {
+        if (d == s) return;
+        c.b(0x66);
+        xrex(d, s);
+        c.bytes({0x0F, 0x28});
+        modrm(d, s);
+    }
+
+    // A REX prefix for xmm8..xmm15 (or r8..r15 as b), when one is needed.
+    void xrex(int r, int b)
+    {
+        int bits = (((r >> 3) & 1) << 2) | (b != GLOBAL ? (b >> 3) & 1 : 0);
+        if (bits) c.b((u8)(0x40 | bits));
+    }
+
+    // All 128 bits of xmm x to or from [base + disp] (movdqu), to keep
+    // the registers Windows expects a function to leave as they were.
+    void saveXmm(int x, int base, int disp)
+    {
+        c.b(0xF3);
+        xrex(x, base);
+        c.bytes({0x0F, 0x7F});
+        mem(x, base, disp);
+    }
+    void loadXmm(int x, int base, int disp)
+    {
+        c.b(0xF3);
+        xrex(x, base);
+        c.bytes({0x0F, 0x6F});
+        mem(x, base, disp);
+    }
 
     // F2 0F op with a memory operand: movsd load 0x10 / store 0x11,
     // addsd 0x58, mulsd 0x59, subsd 0x5C, divsd 0x5E.
     void sseMem(u8 op, int x, int base, int disp)
     {
         c.b(0xF2);
-        if (base >= 8 && base != GLOBAL) c.b(0x41);
+        xrex(x, base);
         c.bytes({0x0F, op});
         mem(x, base, disp);
     }
@@ -6008,7 +6055,9 @@ struct Asm
     // The same with a constant in the data section.
     void sseData(u8 op, int x, size_t off)
     {
-        c.bytes({0xF2, 0x0F, op});
+        c.b(0xF2);
+        xrex(x, 0);
+        c.bytes({0x0F, op});
         ripData(x, off);
     }
 
@@ -9055,13 +9104,48 @@ struct Gen
         std::stable_sort(order.begin(), order.end(),
                          [](auto& x, auto& y) { return x.first > y.first; });
         std::vector<int> used;
+        xused.clear();
         for (auto& [n, v] : order)
         {
-            if (used.size() == 5 || n < 2) break;
+            if (n < 2) break;
+            if (isFloat(v->type))
+            {
+                // Decimals go in xmm8..xmm15, which Windows keeps across
+                // calls (and which nothing else here uses).
+                if (xused.size() < 8)
+                {
+                    v->xreg = 8 + (int)xused.size();
+                    xused.push_back(v->xreg);
+                }
+                continue;
+            }
+            if (used.size() == 5) continue;
             v->reg = VAR_REGS[used.size()];
             used.push_back(v->reg);
         }
         return used;
+    }
+    std::vector<int> xused;  // the xmm registers the current function uses
+
+    // If e is a decimal variable in an xmm register, say which.
+    static bool xregOf(Expr* e, int* x)
+    {
+        if (e->kind != E_NAME || !e->var || e->var->xreg < 0) return false;
+        *x = e->var->xreg;
+        return true;
+    }
+
+    // Set xmm register x (a decimal variable) to e.
+    void assignX(int x, Expr* e)
+    {
+        if (noFexpr)
+        {
+            expr(e);
+            a.toXmm(x, RAX);
+            return;
+        }
+        fexpr(e, 2);
+        a.movx(x, 2);
     }
 
     void fn(Fn* f)
@@ -9085,14 +9169,23 @@ struct Gen
         // Save the registers this function uses, then load parameters
         // that live in registers.
         std::vector<int> regs = chooseRegs(f);
-        std::vector<int> saved;
+        std::vector<int> xregs = xused;
+        std::vector<int> saved, xsaved;
         for (int r : regs)
         {
             saved.push_back(alloc(8));
             a.store(RBP, saved.back(), r);
         }
+        for (int x : xregs)
+        {
+            xsaved.push_back(alloc(16));
+            a.saveXmm(x, RBP, xsaved.back());
+        }
         for (Var* p : f->params)
+        {
             if (p->reg >= 0) a.load(p->reg, RBP, p->addr);
+            if (p->xreg >= 0) a.sseMem(0x10, p->xreg, RBP, p->addr);
+        }
 
         // A fn written inline: copy the variables it uses out of its
         // record, which the caller pushed above the arguments.
@@ -9102,7 +9195,7 @@ struct Gen
         {
             Var* in = c.second;
             Type t = in->type;
-            if (in->reg < 0) in->addr = alloc(8 * slots(t));
+            if (in->reg < 0 && in->xreg < 0) in->addr = alloc(8 * slots(t));
         }
         int coff = 8;
         for (auto& c : f->captures)
@@ -9112,6 +9205,7 @@ struct Gen
             a.load(RCX, RBP, recOff);
             loadAt(RCX, coff, t);
             if (in->reg >= 0) a.mov(in->reg, RAX);
+            else if (in->xreg >= 0) a.toXmm(in->xreg, RAX);
             else storeAt(RBP, in->addr, t);
             coff += 8 * slots(t);
         }
@@ -9181,6 +9275,7 @@ struct Gen
             a.pop(RAX);
         }
         for (size_t k = 0; k < regs.size(); k++) a.load(regs[k], RBP, saved[k]);
+        for (size_t k = 0; k < xregs.size(); k++) a.loadXmm(xregs[k], RBP, xsaved[k]);
         a.leave();
         a.ret();
         a.setFrame(frameAt, frame);
@@ -9521,7 +9616,7 @@ struct Gen
             *l = Loc{e->lhs->var->reg, e->field->off};
             return true;
         }
-        if (e->kind == E_NAME && e->var && !e->var->ref && e->var->reg < 0)
+        if (e->kind == E_NAME && e->var && !e->var->ref && e->var->reg < 0 && e->var->xreg < 0)
         {
             *l = Loc{e->var->global ? GLOBAL : RBP, e->var->addr};
             return true;
@@ -9911,6 +10006,10 @@ struct Gen
         {
             a.toXmm(x, r);
         }
+        else if (xregOf(e, &r))
+        {
+            a.movx(x, r);
+        }
         else if (isMem(e, &l))
         {
             a.sseMem(0x10, x, l.base, l.d);
@@ -9926,6 +10025,7 @@ struct Gen
             Expr* y = e->rhs;
             u8 op = sseOp(e->op);
             if (y->kind == E_FLOAT) a.sseData(op, x, fconst(y->num));
+            else if (xregOf(y, &r)) a.sd(op, x, r);
             else if (isMem(y, &l)) a.sseMem(op, x, l.base, l.d);
             else if (f64Item(y))
             {
@@ -10285,6 +10385,16 @@ struct Gen
         case S_VAR:
         {
             Var* v = s->var;
+            if (v->xreg >= 0)
+            {
+                if (s->e) assignX(v->xreg, s->e);
+                else
+                {
+                    a.zero(RAX);
+                    a.toXmm(v->xreg, RAX);
+                }
+                break;
+            }
             if (v->reg >= 0)
             {
                 if (s->e)
@@ -10384,6 +10494,11 @@ struct Gen
             assignReg(r, target->type, value);
             return;
         }
+        if (xregOf(target, &r))
+        {
+            assignX(r, value);
+            return;
+        }
         if (cField(target))
         {
             int ck = target->field->ck;
@@ -10412,14 +10527,14 @@ struct Gen
         // list[i] += v (and -= *= /=) of a []f64: find the item once.
         if (f64Item(target) && farith(value) && value->lhs == target && !hasCall(value->rhs))
         {
+            // r10 keeps the item's place: only the run time's number
+            // printing uses it, and v has no calls.
             indexAddr(target);
-            Loc at = local(8);
-            a.store(RBP, at.d, RAX);
+            a.mov(R10, RAX);
             fexpr(value->rhs, 2);
-            a.load(RCX, RBP, at.d);
-            a.sseMem(0x10, 3, RCX, 0);
+            a.sseMem(0x10, 3, R10, 0);
             a.sd(sseOp(value->op), 3, 2);
-            a.sseMem(0x11, 3, RCX, 0);  // movsd [rcx], xmm3
+            a.sseMem(0x11, 3, R10, 0);  // movsd [r10], xmm3
             return;
         }
         // Work out the value, keep it, then find where it goes.
@@ -10639,6 +10754,10 @@ struct Gen
             else if (e->var->reg >= 0)
             {
                 a.mov(RAX, e->var->reg);
+            }
+            else if (e->var->xreg >= 0)
+            {
+                a.fromXmm(RAX, e->var->xreg);
             }
             else if (e->var->ref)
             {
