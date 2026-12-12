@@ -2686,6 +2686,7 @@ struct Checker
             {"_smolder_cstr", 1, TY_STR},
             {"_smolder_spawn", 1, TY_INT},
             {"_smolder_f64_bits", 1, TY_F64},
+            {"_smolder_bits_of", 1, TY_INT},  // takes an f64
         };
         for (const Intrinsic& x : list)
             if (n == x.name) return &x;
@@ -5273,6 +5274,11 @@ struct Checker
         }
         const Intrinsic* in = intrinsic(n);
         argCount(e, (size_t)in->params);
+        if (n == "_smolder_bits_of")
+        {
+            if (expr(e->args[0], TY_F64) != TY_F64) fail(e->args[0]->pos, "_smolder_bits_of takes an f64");
+            return in->ret;
+        }
         for (Expr* x : e->args) intArg(x, "the argument of '" + n + "'");
         return in->ret;
     }
@@ -6297,24 +6303,17 @@ log :: fn(x: f64) -> f64 {
     if x > 1.7976931348623157e308 {
         return x
     }
-    var m = x
+    // x = m * 2^e with m in [1, 2), read from x's bits. A number too
+    // small for that (subnormal) is scaled up first.
+    var y = x
     var e = 0
-    while m >= 18446744073709551616.0 {
-        m *= 1.0 / 18446744073709551616.0
-        e += 64
+    if y < 2.2250738585072014e-308 {
+        y *= 18446744073709551616.0
+        e = -64
     }
-    while m < 1.0 / 18446744073709551616.0 {
-        m *= 18446744073709551616.0
-        e -= 64
-    }
-    while m >= 2.0 {
-        m *= 0.5
-        e += 1
-    }
-    while m < 1.0 {
-        m *= 2.0
-        e -= 1
-    }
+    let bits = _smolder_bits_of(y)
+    e += ((bits >> 52) & 2047) - 1023
+    var m = _smolder_f64_bits((bits & 4503599627370495) | (1023 << 52))
     if m > 1.4142135623730951 {
         m *= 0.5
         e += 1
@@ -11639,7 +11638,7 @@ struct Gen
             usedCmdline = true;
             a.call(rtCmdline);
         }
-        else if (n == "_smolder_f64_bits")
+        else if (n == "_smolder_f64_bits" || n == "_smolder_bits_of")
         {
             expr(e->args[0]);  // an f64 is kept in rax as its bits already
         }
@@ -14530,6 +14529,7 @@ struct LLGen
         if (n == "_smolder_alloc") return val("ptrtoint ptr " + val("call ptr @smd_alloc(i64 " + arg(0) + ")") + " to i64");
         if (n == "_smolder_free") { ins("call void @smd_free(ptr " + val("inttoptr i64 " + arg(0) + " to ptr") + ")"); return ""; }
         if (n == "_smolder_f64_bits") return val("bitcast i64 " + arg(0) + " to double");
+        if (n == "_smolder_bits_of") return val("bitcast double " + arg(0) + " to i64");
         if (n == "_smolder_spawn") return val("call i64 @smd_spawn(ptr " + arg(0) + ")");
         if (n == "_smolder_read_chunk" || n == "_smolder_cmdline" || n == "_smolder_cstr")
         {
