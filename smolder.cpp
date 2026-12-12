@@ -2158,6 +2158,118 @@ struct Parser
 // Type checker
 // ---------------------------------------------------------------
 
+// A pointer made with & to a list item points into the list's memory,
+// and that memory moves when the list grows (or is cleared, or set to a
+// new list). This walks a function in order and stops with an error
+// when such a pointer is used after its list may have moved. A loop is
+// walked twice, so a grow at its end counts against a use at its start.
+// It only follows variables: a pointer handed to another function, or
+// kept in a struct, is not followed.
+struct ItemPtrs
+{
+    struct Made { Var* list; Pos at; int when; };
+    struct Grew { Pos at; int when; };
+    std::map<Var*, Made> ptrs;  // pointer variable -> the list it points into
+    std::map<Var*, Grew> grew;  // list variable -> when it last moved
+    int now = 0;
+
+    static Var* root(Expr* e)
+    {
+        while (e && (e->kind == E_FIELD || e->kind == E_INDEX)) e = e->lhs;
+        return e && e->kind == E_NAME ? e->var : nullptr;
+    }
+
+    // The list variable that &x points into, if x is a list item.
+    static Var* itemOf(Expr* e)
+    {
+        if (!e || e->kind != E_ADDR) return nullptr;
+        Expr* x = e->lhs;
+        while (x->kind == E_FIELD) x = x->lhs;
+        if (x->kind != E_INDEX || x->lhs->type->kind != K_LIST) return nullptr;
+        return root(x->lhs);
+    }
+
+    void moved(Var* list, Pos at)
+    {
+        if (list) grew[list] = Grew{at, ++now};
+    }
+
+    void expr(Expr* e)
+    {
+        if (!e) return;
+        now++;
+        if (e->kind == E_NAME && e->var && ptrs.count(e->var))
+        {
+            Made& m = ptrs[e->var];
+            auto g = grew.find(m.list);
+            if (g != grew.end() && g->second.when > m.when)
+                fail(e->pos, "'" + e->var->name + "' points at an item of '" + m.list->name +
+                             "' (line " + lineOf(m.at) + "), but the list can grow on line " +
+                             lineOf(g->second.at) + ", which moves its items; take the & again "
+                             "after that, or keep the index instead");
+        }
+        expr(e->self);
+        expr(e->lhs);
+        expr(e->rhs);
+        for (Expr* x : e->args) expr(x);
+        if (e->kind == E_CALL && e->listOp != LOP_NONE && e->listOp != LOP_SLICE)
+            moved(root(e->self), e->pos);
+    }
+
+    void block(std::vector<Stmt*>& list)
+    {
+        for (Stmt* s : list) stmt(s);
+    }
+
+    void stmt(Stmt* s)
+    {
+        switch (s->kind)
+        {
+        case S_VAR:
+            expr(s->e);
+            if (Var* l = itemOf(s->e)) ptrs[s->var] = Made{l, s->e->pos, ++now};
+            else ptrs.erase(s->var);
+            break;
+        case S_ASSIGN:
+        {
+            expr(s->e);
+            Var* to = s->e2 && s->e2->kind == E_NAME ? s->e2->var : nullptr;
+            if (!to) expr(s->e2);
+            if (to)
+            {
+                if (Var* l = itemOf(s->e)) ptrs[to] = Made{l, s->e->pos, ++now};
+                else ptrs.erase(to);
+                if (to->type->kind == K_LIST) moved(to, s->pos);
+            }
+            break;
+        }
+        case S_WHILE:
+        case S_FOR:
+            for (int k = 0; k < 2; k++)
+            {
+                expr(s->e);
+                expr(s->e2);
+                block(s->body);
+            }
+            break;
+        case S_IF:
+            expr(s->e);
+            block(s->body);
+            block(s->els);
+            break;
+        case S_MATCH:
+            expr(s->e);
+            for (Arm& arm : s->arms) block(arm.body);
+            break;
+        case S_DEFER:
+            break;
+        default:
+            expr(s->e);
+            break;
+        }
+    }
+};
+
 struct Checker
 {
     Module& m;
@@ -3378,6 +3490,11 @@ struct Checker
         // An if/else at the end gives a value from each branch.
         bool tailOk = f->name != "main" || f->retWritten != TY_NONE;
         block(f->body, tailOk);
+        if (!f->prelude)
+        {
+            ItemPtrs look;
+            look.block(f->body);
+        }
 
         Type t = f->retWritten;
         if (t == TY_NONE) t = rets.empty() ? TY_VOID : rets[0].second;

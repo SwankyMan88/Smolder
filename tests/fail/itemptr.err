@@ -1,0 +1,1 @@
+tests\fail\itemptr.smd:7:11: error: 'p' points at an item of 'xs' (line 5), but the list can grow on line 6, which moves its items; take the & again after that, or keep the index instead

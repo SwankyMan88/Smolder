@@ -1,0 +1,28 @@
+// Pointers to list items that stay right: used before the list grows,
+// or taken again after it does.
+P :: struct {
+    n = 0
+}
+main :: fn() {
+    var xs = [1, 2, 3]
+    var p = &xs[0]
+    p^ = 10
+    xs.add(4)
+    p = &xs[3]
+    p^ += 1
+    print(xs)
+    var ps = [P{ n = 1 }, P{ n = 2 }]
+    for i in 0..2 {
+        let q = &ps[i]
+        q.n *= 5
+        ps.add(P{ n = i })
+    }
+    for x in ps {
+        write("{x.n} ")
+    }
+    print("")
+    var other = [7]
+    let r = &xs[1]
+    other.add(8)  // a different list: r is fine
+    print(r^)
+}

@@ -1,0 +1,8 @@
+// A pointer to a list item, used after the list grew: the items may
+// have moved, so the compiler stops it.
+main :: fn() {
+    var xs = [1, 2, 3]
+    let p = &xs[0]
+    xs.add(4)
+    print(p^)
+}

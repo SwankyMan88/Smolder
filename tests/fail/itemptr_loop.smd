@@ -1,0 +1,10 @@
+// The list grows at the end of the loop, and the pointer is used at
+// the start of the next time round.
+main :: fn() {
+    var xs = [1, 2, 3]
+    let p = &xs[1]
+    for i in 0..3 {
+        print(p^)
+        xs.add(i)
+    }
+}
