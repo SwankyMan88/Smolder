@@ -6688,6 +6688,9 @@ struct Gen
     int rtAlloc = -1, rtRealloc = -1, rtFree = -1;
     int rtListNew = -1, rtListMake = -1, rtListAdd = -1, rtListInsert = -1;
     int rtListRemove = -1, rtListPop = -1, rtListFree = -1;
+    int rtCrash = -1;   // set when the program has a crash handler
+    int rtOverflow = -1;  // the first look at a crash: stack overflows only
+    u32 guard = 0;       // its stack guarantee, in bytes
     int rtPanic = -1, rtBuildAdd = -1, rtBuildEnd = -1, rtArena = -1;
     int rtStrEq = -1, rtReadChunk = -1;
     int rtCstr = -1, rtReadFile = -1, rtWriteFile = -1, rtAppendFile = -1;
@@ -6894,6 +6897,14 @@ struct Gen
         if (usedBuild) buildFns();
         if (usedLists || usedBuild || usedHeap) heapFns();
         if (usedStrEq) strEqFn();
+        // Any program that calls functions can run out of stack: catch
+        // that (and other crashes) and say so in plain words.
+        bool crash = usedPanic || !mainFn->calls.empty();
+        if (crash)
+        {
+            usedPanic = true;
+            crashFn();
+        }
         if (usedPanic) panicFn();
         writeFn();
         directFn();
@@ -6942,6 +6953,19 @@ struct Gen
             a.load(RDX, GLOBAL, (int)conMode);
             a.imm(IM_OR, RDX, 5);  // processed output + virtual terminal
             a.callImport("KERNEL32.dll", "SetConsoleMode");
+        }
+        if (rtCrash >= 0)
+        {
+            // Keep 64 KB of stack back, so the handler can still run
+            // when the stack has run out.
+            a.storeImm(GLOBAL, (int)guard, 65536);
+            a.lea(RCX, GLOBAL, (int)guard);
+            a.callImport("KERNEL32.dll", "SetThreadStackGuarantee");
+            a.leaLabel(RCX, rtCrash);
+            a.callImport("KERNEL32.dll", "SetUnhandledExceptionFilter");
+            a.movImm(RCX, 1);
+            a.leaLabel(RDX, rtOverflow);
+            a.callImport("KERNEL32.dll", "AddVectoredExceptionHandler");
         }
         Fn* mf = mainFn;
         if (profiling)
@@ -7242,6 +7266,69 @@ struct Gen
             a.jmp(done);
             a.bind(next);
         }
+        a.bind(done);
+        writeText("\n");
+        a.movImm(RCX, 1);
+        a.jmp(rtExit);
+    }
+
+    // Windows calls this with rcx = the crash's details when the
+    // program crashes. Say what happened, then stop with exit code 1.
+    void crashFn()
+    {
+        rtCrash = a.label();
+        rtOverflow = a.label();
+        guard = p.addBss(8);
+
+        // Windows asks this one first, before it looks for anyone else.
+        // It takes stack overflows and nothing more: other crashes may be
+        // caught on purpose inside a DLL (a graphics driver, say).
+        int mine = a.label();
+        a.bind(rtOverflow);
+        a.load(RAX, RCX, 0);
+        a.load(RAX, RAX, 0);
+        a.movImm(RDX, 0xFFFFFFFF);
+        a.op(OP_AND, RAX, RDX);
+        a.movImm(RDX, 0xC00000FD);
+        a.op(OP_CMP, RAX, RDX);
+        a.jcc(CC_E, mine);
+        a.zero(RAX);                          // not ours: keep looking
+        a.ret();
+        a.bind(mine);
+
+        a.bind(rtCrash);
+        a.load(RAX, RCX, 0);                  // the exception record
+        a.load(RAX, RAX, 0);                  // its code, in the low half
+        a.movImm(RDX, 0xFFFFFFFF);
+        a.op(OP_AND, RAX, RDX);
+        a.imm(IM_AND, RSP, -16);
+        a.imm(IM_SUB, RSP, 48);
+        a.store(RSP, 32, RAX);
+        a.call(rtFlush);
+        a.storeImm(GLOBAL, (int)toErr, 1);
+        a.storeImm(GLOBAL, (int)sink, 0);
+        writeText("error: ");
+
+        struct Msg { int64_t code; const char* text; };
+        static const Msg msgs[] = {
+            {0xC00000FD, "stack overflow: too many calls inside each other (a function that never stops calling itself?)"},
+            {0xC0000005, "the program used memory it does not own"},
+            {0xC0000094, "division by zero"},
+            {0xC0000095, "a number got too big"},
+        };
+        int done = a.label();
+        for (const Msg& msg : msgs)
+        {
+            int next = a.label();
+            a.load(RAX, RSP, 32);
+            a.movImm(RDX, msg.code);
+            a.op(OP_CMP, RAX, RDX);
+            a.jcc(CC_NE, next);
+            writeText(msg.text);
+            a.jmp(done);
+            a.bind(next);
+        }
+        writeText("the program crashed");
         a.bind(done);
         writeText("\n");
         a.movImm(RCX, 1);
@@ -9046,9 +9133,23 @@ struct Gen
                 panic(PANIC_DIV, pos);
                 a.bind(ok);
             }
+            // x / -1 is -x and x % -1 is 0, worked out by hand: idiv would
+            // stop the program for the smallest int, whose -x does not fit.
+            int done = a.label();
+            if (o.kind != IN_IMM || o.v == -1)
+            {
+                int div = a.label();
+                a.imm(IM_CMP, RCX, -1);
+                a.jcc(CC_NE, div);
+                if (op == T_SLASH) a.f7(3, RAX);  // neg rax
+                else a.zero(RAX);
+                a.jmp(done);
+                a.bind(div);
+            }
             a.cqo();
             a.f7(7, RCX);  // idiv rcx
             if (op == T_PERCENT) a.mov(RAX, RDX);
+            a.bind(done);
             break;
         }
         case T_AMP: case T_PIPE: case T_TILDE:
@@ -10700,6 +10801,18 @@ struct Gen
         {
             Expr* part = x->args[k];
             if (part->kind == E_STR) continue;
+            // A list, map or struct is shared, so a later part could change
+            // it: turn it into text now, while it still holds what it held.
+            Type pt = part->type;
+            if (x->args.size() > 1 && (pt->kind == K_LIST || isMap(pt) || isBlock(pt)))
+            {
+                Expr* now = new Expr();
+                now->kind = E_INTERP;
+                now->pos = part->pos;
+                now->args = {part};
+                now->type = TY_STR;
+                part = x->args[k] = now;
+            }
             expr(part);
             at[k] = alloc(8 * slots(part->type));
             storeAt(RBP, at[k], part->type);
@@ -11154,7 +11267,7 @@ static std::vector<u8> writePe(Program& p, u32 entry, bool gui)
     f.dw(0);         // checksum
     f.w(gui ? 2 : 3);  // windows or console subsystem
     f.w(0x8100);     // NX compatible, terminal server aware
-    f.qw(0x100000);  // stack reserve
+    f.qw(0x800000);  // stack reserve: 8 MB, room for deep recursion
     f.qw(0x1000);    // stack commit
     f.qw(0x100000);  // heap reserve
     f.qw(0x1000);    // heap commit
@@ -11228,6 +11341,9 @@ typedef struct { char* data; i64 len; i64 cap; } List;
 __declspec(dllimport) void* __stdcall GetStdHandle(unsigned);
 __declspec(dllimport) int __stdcall WriteFile(void*, const void*, unsigned, unsigned*, void*);
 __declspec(dllimport) void __stdcall ExitProcess(unsigned);
+__declspec(dllimport) int __stdcall SetThreadStackGuarantee(unsigned long*);
+__declspec(dllimport) void* __stdcall SetUnhandledExceptionFilter(void*);
+static u64 strlen_rt(const char* s) { u64 n = 0; while (s[n]) n++; return n; }
 __declspec(dllimport) void* __stdcall GetProcessHeap(void);
 __declspec(dllimport) void* __stdcall HeapAlloc(void*, unsigned, u64);
 __declspec(dllimport) void* __stdcall HeapReAlloc(void*, unsigned, void*, u64);
@@ -11515,9 +11631,28 @@ void smd_list_free(List* l) {
     l->cap = 0;
 }
 
+// Windows calls this when the program crashes: say what happened.
+static long __stdcall smd_crash(void** info) {
+    unsigned code = **(unsigned**)info;
+    const char* m = code == 0xC00000FD ? "stack overflow: too many calls inside each other (a function that never stops calling itself?)"
+                  : code == 0xC0000005 ? "the program used memory it does not own"
+                  : code == 0xC0000094 ? "division by zero"
+                  : code == 0xC0000095 ? "a number got too big"
+                  : "the program crashed";
+    smd_flush();
+    raw(1, "error: ", 7);
+    raw(1, m, (i64)strlen_rt(m));
+    raw(1, "\n", 1);
+    ExitProcess(1);
+    return 0;
+}
+
 extern i64 smd_main(void);
 void smd_start(void) {
     heap = GetProcessHeap();
+    unsigned long room = 65536;
+    SetThreadStackGuarantee(&room);
+    SetUnhandledExceptionFilter(smd_crash);
     i64 code = smd_main();
     smd_flush();
     ExitProcess((unsigned)code);
@@ -11528,6 +11663,7 @@ void smd_start(void) {
 // declarations, and make the list for each build).
 static const char* speedKernel32[] = {
     "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapAlloc", "HeapReAlloc",
+    "SetThreadStackGuarantee", "SetUnhandledExceptionFilter",
     "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileA", "ReadFile",
     "CloseHandle", "GetFileAttributesA", "DeleteFileA", "QueryPerformanceCounter",
     "QueryPerformanceFrequency", "Sleep", "GetCommandLineA", "CreateThread", "SetFilePointer",
@@ -12329,7 +12465,7 @@ struct LLGen
                 std::string ok = label(), bad = label();
                 cbr(val("icmp ne ptr " + base + ", null"), ok, bad);
                 bind(bad);
-                panic(4, "0", "0", e->pos);
+                panic(4, "0", "0", e->lhs->pos);
                 bind(ok);
             }
             return gep(base, e->field->off);
@@ -12428,7 +12564,7 @@ struct LLGen
             std::string ok = label(), bad = label();
             cbr(val("icmp ne ptr " + p + ", null"), ok, bad);
             bind(bad);
-            panic(4, "0", "0", e->pos);
+            panic(4, "0", "0", e->lhs->pos);
             bind(ok);
             return load(e->type, p, true);
         }
@@ -12592,8 +12728,26 @@ struct LLGen
         case T_PLUS: v = val("add i64 " + l + ", " + r); break;
         case T_MINUS: v = val("sub i64 " + l + ", " + r); break;
         case T_STAR: v = val("mul i64 " + l + ", " + r); break;
-        case T_SLASH: v = val("sdiv i64 " + l + ", " + r); break;
-        case T_PERCENT: v = val("srem i64 " + l + ", " + r); break;
+        case T_SLASH:
+        case T_PERCENT:
+        {
+            // Dividing by -1 is done apart, as the lite build does: the
+            // smallest int / -1 would not fit, and LLVM leaves it undefined.
+            std::string minus = val("icmp eq i64 " + r + ", -1");
+            std::string d = val("select i1 " + minus + ", i64 1, i64 " + r);
+            if (op == T_SLASH)
+            {
+                std::string q = val("sdiv i64 " + l + ", " + d);
+                std::string neg = val("sub i64 0, " + l);
+                v = val("select i1 " + minus + ", i64 " + neg + ", i64 " + q);
+            }
+            else
+            {
+                std::string m = val("srem i64 " + l + ", " + d);
+                v = val("select i1 " + minus + ", i64 0, i64 " + m);
+            }
+            break;
+        }
         case T_AMP: return val("and i64 " + l + ", " + r);
         case T_PIPE: return val("or i64 " + l + ", " + r);
         case T_TILDE: return val("xor i64 " + l + ", " + r);
@@ -12979,7 +13133,18 @@ struct LLGen
         {
             std::string v = arg(0);
             Type from = e->args[0]->type;
-            if (isInt(to) && isFloat(from)) return cut(to, val("fptosi double " + v + " to i64"));
+            if (isInt(to) && isFloat(from))
+            {
+                // Out of range (or nan) gives the smallest int, as the CPU's
+                // own conversion does in the lite build; LLVM leaves it undefined.
+                std::string low = val("fcmp oge double " + v + ", -9.2233720368547758e18");
+                std::string high = val("fcmp olt double " + v + ", 9.2233720368547758e18");
+                std::string fits = val("and i1 " + low + ", " + high);
+                std::string safe = val("select i1 " + fits + ", double " + v + ", double 0.0");
+                std::string n = val("fptosi double " + safe + " to i64");
+                std::string r = val("select i1 " + fits + ", i64 " + n + ", i64 -9223372036854775808");
+                return cut(to, r);
+            }
             if (isFloat(to) && isInt(from)) v = val("sitofp i64 " + v + " to double");
             if (to == TY_F32) return val("fpext float " + val("fptrunc double " + v + " to float") + " to double");
             if (isSmall(to) && from != to) return cut(to, v);
@@ -13377,7 +13542,7 @@ static std::string speedBuild(const std::string& ll, const std::string& out, boo
         args.push_back(lib);
     }
     if (!write(dir + "program.ll", ll) || !write(dir + "speed_rt.c", speedRt)) return "cannot write to " + dir;
-    args.push_back(std::string("-Wl,/entry:smd_start,/subsystem:") + (gui ? "windows" : "console"));
+    args.push_back(std::string("-Wl,/entry:smd_start,/stack:8388608,/subsystem:") + (gui ? "windows" : "console"));
     args.push_back("-o");
     args.push_back(out);
     int code = runTool(args);

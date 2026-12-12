@@ -1,0 +1,30 @@
+// Edge cases both builds must agree on.
+
+deep :: fn(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    deep(n - 1) + 1
+}
+
+main :: fn() {
+    // The smallest int divided by -1 wraps back to itself.
+    var low = -9223372036854775807 - 1
+    var minus = -1
+    print("{low / minus} {low % minus} {7 / minus} {-7 % 2}")
+
+    // A float too big (or nan) for an int gives the smallest int.
+    var z = 0.0
+    for v in [1e30, -1e30, z / z, 3.7, -3.7] {
+        print(int(v))
+    }
+
+    // Each {part} is written as it was when it was reached.
+    var a = [4, 6]
+    print("{a} {a.pop()} {a}")
+
+
+
+    // Deep recursion fits in the 8 MB stack.
+    print(deep(100000))
+}

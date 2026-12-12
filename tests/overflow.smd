@@ -1,0 +1,12 @@
+// A function that never stops calling itself runs out of stack: the
+// program says so and stops with exit code 1.
+
+forever :: fn(n: int) -> int {
+    var keep = [n]
+    forever(n + 1) + keep[0]
+}
+
+main :: fn() {
+    print("before")
+    print(forever(0))
+}
