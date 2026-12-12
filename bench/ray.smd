@@ -1,0 +1,111 @@
+// A small ray tracer: six spheres, one light, shadows and two
+// reflections, 1600 x 1200 pixels. Prints a checksum of the picture.
+Vec :: struct {
+    x = 0.0
+    y = 0.0
+    z = 0.0
+}
+
+Sphere :: struct {
+    c = Vec{}
+    r = 1.0
+    col = Vec{}
+    shine = 0.0
+}
+
+plus :: fn(a: Vec, b: Vec) -> Vec { Vec{ x = a.x + b.x, y = a.y + b.y, z = a.z + b.z } }
+minus :: fn(a: Vec, b: Vec) -> Vec { Vec{ x = a.x - b.x, y = a.y - b.y, z = a.z - b.z } }
+times :: fn(a: Vec, k: f64) -> Vec { Vec{ x = a.x * k, y = a.y * k, z = a.z * k } }
+dot :: fn(a: Vec, b: Vec) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+unit :: fn(a: Vec) -> Vec { times(a, 1.0 / sqrt(dot(a, a))) }
+
+// How far along the ray (from o, going d) it first hits sphere s, or -1.
+hit :: fn(s: Sphere, o: Vec, d: Vec) -> f64 {
+    let oc = minus(o, s.c)
+    let b = dot(oc, d)
+    let c = dot(oc, oc) - s.r * s.r
+    let disc = b * b - c
+    if disc < 0.0 {
+        return -1.0
+    }
+    let q = sqrt(disc)
+    let t = -b - q
+    if t > 0.0001 {
+        return t
+    }
+    let t2 = -b + q
+    if t2 > 0.0001 {
+        return t2
+    }
+    -1.0
+}
+
+main :: fn() {
+    var scene: []Sphere
+    scene.add(Sphere{ c = Vec{ y = -1000.0, z = -5.0 }, r = 999.0, col = Vec{ x = 0.6, y = 0.6, z = 0.6 }, shine = 0.2 })
+    scene.add(Sphere{ c = Vec{ x = 0.0, z = -5.0 }, r = 1.0, col = Vec{ x = 0.9, y = 0.2, z = 0.2 }, shine = 0.5 })
+    scene.add(Sphere{ c = Vec{ x = 2.2, y = -0.3, z = -4.5 }, r = 0.7, col = Vec{ x = 0.2, y = 0.9, z = 0.2 }, shine = 0.3 })
+    scene.add(Sphere{ c = Vec{ x = -2.2, y = -0.2, z = -4.0 }, r = 0.8, col = Vec{ x = 0.2, y = 0.3, z = 0.9 }, shine = 0.4 })
+    scene.add(Sphere{ c = Vec{ x = 0.8, y = 1.6, z = -6.5 }, r = 0.9, col = Vec{ x = 0.9, y = 0.9, z = 0.2 }, shine = 0.6 })
+    scene.add(Sphere{ c = Vec{ x = -1.0, y = -0.6, z = -3.0 }, r = 0.4, col = Vec{ x = 0.9, y = 0.5, z = 0.9 }, shine = 0.1 })
+    let light = unit(Vec{ x = -1.0, y = 2.0, z = 1.5 })
+    let w = 1600
+    let h = 1200
+    var pixels: []int
+    let start = time_ms()
+    for py in 0..h {
+        for px in 0..w {
+            let u = (f64(px) - f64(w) / 2.0) / f64(h)
+            let v = (f64(h) / 2.0 - f64(py)) / f64(h)
+            var o = Vec{}
+            var d = unit(Vec{ x = u, y = v, z = -1.0 })
+            var col = Vec{}
+            var weight = 1.0
+            for bounce in 0..3 {
+                var best = 1.0e30
+                var which = -1
+                for i in 0..scene.len {
+                    let t = hit(scene[i], o, d)
+                    if t > 0.0 && t < best {
+                        best = t
+                        which = i
+                    }
+                }
+                if which < 0 {
+                    // The sky: lighter towards the top.
+                    let sky = 0.5 + 0.5 * d.y
+                    col = plus(col, times(Vec{ x = 0.5 * sky, y = 0.7 * sky, z = 1.0 }, weight))
+                    break
+                }
+                let s = scene[which]
+                let p = plus(o, times(d, best))
+                let n = unit(minus(p, s.c))
+                var lit = dot(n, light)
+                if lit < 0.0 {
+                    lit = 0.0
+                }
+                // In shadow if any sphere is between p and the light.
+                for i in 0..scene.len {
+                    if lit > 0.0 && hit(scene[i], p, light) > 0.0 {
+                        lit = 0.0
+                    }
+                }
+                let shade = 0.15 + 0.85 * lit
+                col = plus(col, times(s.col, shade * weight * (1.0 - s.shine)))
+                weight *= s.shine
+                o = p
+                d = minus(d, times(n, 2.0 * dot(d, n)))
+            }
+            let r = int(min(col.x, 1.0) * 255.0)
+            let g = int(min(col.y, 1.0) * 255.0)
+            let b = int(min(col.z, 1.0) * 255.0)
+            pixels.add(r << 16 | g << 8 | b)
+        }
+    }
+    let ms = time_ms() - start
+    var sum = 0
+    for i in 0..pixels.len {
+        sum = (sum * 31 + pixels[i]) % 1000000007
+    }
+    print("rendered in {ms} ms, checksum {sum}")
+}
