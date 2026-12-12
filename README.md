@@ -65,10 +65,11 @@ Linus has 80 HP
 <p align="center"><img src="docs/images/run-speed.svg" alt="Run time: Smolder Lite and Speed against g++ -O0 and -O2 on four programs" width="760"></p>
 
 Smolder Lite beats unoptimized C++ on all four programs except calls,
-where it is even. Smolder Speed beats gcc -O2 on the loop (165 ms
-against 288), matches it on the physics, and is within 1.3× on fib and
-the sieve. The programs are in [bench/](bench), and `bench\run.ps1`
-measures them.
+where it is even. Smolder Speed beats gcc -O2 on three of the four: the
+loop (165 ms against 288), fib (5 against 24: LLVM puts the function
+inside a copy of itself and shares the repeated call) and the physics
+(25 against 28). On the sieve it is within 6% (96 against 91). The
+programs are in [bench/](bench), and `bench\run.ps1` measures them.
 
 ### The same program, side by side
 
@@ -149,7 +150,7 @@ build.
 | Makes the .exe with | Smolder's own code generator | LLVM (clang -O2 and lld), with `smolder --speed` |
 | Build time | about 0.02 s (swarm.smd too) | about 0.3 s (swarm.smd 0.5 s) |
 | Hello world | 1 KB | 7 KB |
-| Program speed | around gcc -O0 | close to gcc -O2 |
+| Program speed | around gcc -O0 | around gcc -O2, often faster |
 | swarm.smd, 20,000 birds | 197 fps | 344 fps |
 
 Both use the same language and the same compiler; Speed adds an
