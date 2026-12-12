@@ -1,0 +1,19 @@
+// Fns written inside fns that use variables from further out.
+
+main :: fn() {
+    var a = 1
+    var b = 10
+    var f = fn() -> int {
+        var g = fn() -> int {
+            var h = fn() -> int { a + b }
+            h() + a
+        }
+        g() + b
+    }
+    print(f())
+    var list = [0, 0, 0, 0]
+    parallel_for(2, fn(i: int) {
+        parallel_for(2, fn(j: int) { list[i * 2 + j] = i * 2 + j + a })
+    })
+    print(list)
+}

@@ -914,6 +914,7 @@ struct Fn
     bool lambda = false;
     std::vector<Var*> outer;
     std::vector<std::pair<Var*, Var*>> captures;
+    Fn* parent = nullptr;  // the function it is written in
     // Generic functions (fn<T>(list: []T)): the type names, in
     // order, and a copy made for each set of types it is called with.
     std::vector<std::string> tparams;
@@ -2446,6 +2447,27 @@ struct Checker
         v->state = 2;
     }
 
+    // The copy of n inside fn p (written inline), made if p does not
+    // have one yet; it may come from further out. nullptr if no fn
+    // around has an n.
+    Var* captureUp(Fn* p, const std::string& n, Pos at)
+    {
+        if (!p || !p->lambda) return nullptr;
+        for (auto& c : p->captures)
+            if (c.second->name == n) return c.second;
+        Var* from = nullptr;
+        for (auto it = p->outer.rbegin(); it != p->outer.rend() && !from; ++it)
+            if ((*it)->name == n) from = *it;
+        if (!from) from = captureUp(p->parent, n, at);
+        if (!from) return nullptr;
+        Var* in = new Var;
+        in->name = n;
+        in->pos = at;
+        in->type = from->type;
+        p->captures.push_back({from, in});
+        return in;
+    }
+
     // Find a variable: a local, then a global. at: where it is used.
     Var* lookup(const std::string& n, Pos at, bool qualified = false)
     {
@@ -2464,6 +2486,17 @@ struct Checker
                 in->pos = at;
                 in->type = (*it)->type;
                 cur->captures.push_back({*it, in});
+                vis.push_back(in);
+                return in;
+            }
+            // A fn inside a fn: the one around it takes a copy first.
+            if (Var* up = captureUp(cur->parent, n, at))
+            {
+                Var* in = new Var;
+                in->name = n;
+                in->pos = at;
+                in->type = up->type;
+                cur->captures.push_back({up, in});
                 vis.push_back(in);
                 return in;
             }
@@ -4080,6 +4113,7 @@ struct Checker
         if (g->lambda && g->state == 0)
         {
             g->outer = vis;  // it may use these
+            g->parent = cur;
             checkFn(g);
         }
         Type ret = g->retWritten;
