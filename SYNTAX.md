@@ -416,7 +416,7 @@ Write `{{` and `}}` for literal braces.
 print("HP: {hp}/{MAX_HP}")
 var title = "Level {level}"        // kept: usable any time later
 var full = first + " " + last      // + joins strings
-if name == "Colin" { }             // == and != compare the text
+if name == "Robin" { }             // == and != compare the text
 if a < b { }                       // < <= > >= put them in order
 print(title.len)                   // length in bytes
 ```
@@ -670,7 +670,7 @@ Player :: struct {
     pos: Vec2
 }
 
-var p = Player{ name = "Colin" }   // hp = 100, speed = 2.5
+var p = Player{ name = "Robin" }   // hp = 100, speed = 2.5
 p.hp -= 10
 var q: Player                      // all defaults
 ```
@@ -701,7 +701,7 @@ Player.new :: fn(name: str) {
     Player{ name = name }
 }
 
-var p = Player.new("Colin")
+var p = Player.new("Robin")
 p.heal(5)
 ```
 
@@ -747,7 +747,7 @@ Rules:
   a circle).
 - A method's `self: ^T` works on pointers too: `p.heal(5)`.
 
-Choices made (2026-12-10, while Colin was away, to confirm):
+Choices made (open to change):
 - `p^` for the value, as in Odin, matching the `^T` type.
 - `&x` gives a pointer to a variable, a field or a list item, so a
   function can change it: `bump(&count)`, `move(&player, 5)`,
@@ -881,7 +881,7 @@ Key names: a letter or digit (`"a"`, `"7"`), `left`, `right`, `up`,
 `ctrl`, `alt`, `f1` to `f12`. Key and color names must be written in
 quotes in the call, so a typo is caught by the compiler.
 
-Choices made (2026-12-10, while Colin was away; easy to change):
+Choices made (easy to change):
 - `frame` returns false when Escape is pressed, so the simplest game
   loop can always be closed.
 - Keys are read with Windows' `GetAsyncKeyState`, which sees keys
@@ -1100,7 +1100,7 @@ No garbage collector.
 - `new(T)` makes a single value on the heap; `free(p)` gives it back
   (see "Pointers").
 
-Choice made (2026-12-10, while Colin was away): the plan was a `temp`
+Choice made: the plan was a `temp`
 allocator cleared every frame for `"{...}"` strings. That would make a
 string kept across frames (a title made before the game loop, a
 message shown for a while) quietly turn into garbage. Strings are

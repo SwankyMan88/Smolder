@@ -1,7 +1,7 @@
 // A tour of what Smolder can do so far.
 
 MAX_HP :: 100
-NAME :: "Colin"
+NAME :: "Robin"
 HALF :: MAX_HP / 2
 
 add :: fn(a: int, b: int) { a + b }

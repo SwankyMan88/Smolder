@@ -1,7 +1,7 @@
 setting up start (runs before main)
 0 3 player Vec2{x = 1, y = 2} Menu 5000000000 Vec2{x = 10, y = 20} 6
 score 30, lives 4
-Colin Play Vec2{x = 40, y = 6} Vec2{x = -1, y = 2}
+Robin Play Vec2{x = 40, y = 6} Vec2{x = -1, y = 2}
 r = 6, score = 1005
 count 1000, score 5
 random stays in 1..6: true, random(4, 4) = 4

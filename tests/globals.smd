@@ -48,7 +48,7 @@ main :: fn() {
     add_score(70)
     print("score {score}, lives {lives}")
 
-    name = "Colin"
+    name = "Robin"
     mode = .Play
     pos.move(3, 4)
     pos.x *= 10

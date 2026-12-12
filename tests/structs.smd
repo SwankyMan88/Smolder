@@ -91,7 +91,7 @@ size :: fn(n: int) {
 }
 
 main :: fn() {
-    var p = Player.new("Colin")
+    var p = Player.new("Robin")
     print(p)
     p.describe()
 
