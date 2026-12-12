@@ -1,0 +1,5 @@
+// A for loop from C.
+main :: fn() {
+    for (var i = 0; i < 3; i++) {
+    }
+}

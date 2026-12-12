@@ -1,0 +1,5 @@
+// A list method from JavaScript.
+main :: fn() {
+    var xs = [1, 2]
+    xs.push(3)
+}

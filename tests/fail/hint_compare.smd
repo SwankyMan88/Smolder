@@ -1,0 +1,6 @@
+// = where == was meant.
+main :: fn() {
+    var x = 1
+    if x = 2 {
+    }
+}

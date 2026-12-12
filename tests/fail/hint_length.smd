@@ -1,0 +1,5 @@
+// .length from JavaScript.
+main :: fn() {
+    var s = "hi"
+    print(s.length)
+}

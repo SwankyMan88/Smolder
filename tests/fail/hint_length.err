@@ -1,0 +1,1 @@
+tests\fail\hint_length.smd:4:13: error: str has no field 'length'; the length is '.len'

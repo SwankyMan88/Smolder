@@ -1,0 +1,8 @@
+// A mistyped field.
+Player :: struct {
+    health = 10
+}
+main :: fn() {
+    var p = Player{}
+    print(p.heath)
+}

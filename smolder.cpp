@@ -473,7 +473,16 @@ struct Lexer
             add(x.k, p);
             return;
         }
-        if (peek() == ';') fail(p, "Smolder does not use ';' - end the line instead");
+        if (peek() == ';')
+        {
+            // for (i = 0; i < n; i++) from C or JavaScript
+            size_t k = out.size();
+            while (k > 0 && out[k - 1].pos.line == p.line) k--;
+            bool isFor = k < out.size() && (out[k].kind == T_FOR || out[k].text == "for");
+            if (isFor && k + 1 < out.size() && out[k + 1].kind == T_LPAREN)
+                fail(p, "a for loop is written 'for i in 0..10 { }' or 'for x in list { }'");
+            fail(p, "Smolder does not use ';' - end the line instead");
+        }
         fail(p, std::string("unexpected character '") + peek() + "'");
     }
 };
@@ -1013,8 +1022,26 @@ struct Parser
 
     Token& expect(Tok k, const std::string& what)
     {
-        if (!at(k)) fail(cur().pos, "expected " + what + ", found " + show(cur()));
+        if (!at(k)) fail(cur().pos, "expected " + what + ", found " + show(cur()) + tokHint(i, k));
         return take();
+    }
+
+    // A hint for a token that was not expected (at index at), for the
+    // habits of other languages. want: the token that was expected, if
+    // one was.
+    std::string tokHint(size_t at, Tok want = T_EOF)
+    {
+        const Token& k = t[at];
+        Tok before = at > 0 ? t[at - 1].kind : T_EOF;
+        if (k.kind == T_ASSIGN && before == T_EQ) return "; Smolder has no '===': '==' already compares exactly";
+        if (k.kind == T_ASSIGN && before == T_NE) return "; Smolder has no '!==': '!=' already compares exactly";
+        if (k.kind == T_ASSIGN && want == T_LBRACE) return "; to compare, write '=='";
+        if (k.kind == T_PLUS && before == T_PLUS) return "; Smolder has no '++': write 'x += 1'";
+        if (k.kind == T_MINUS && before == T_MINUS) return "; Smolder has no '--': write 'x -= 1'";
+        if (k.kind == T_IDENT && k.text == "elif") return "; write 'else if'";
+        if (k.kind == T_IDENT && before == T_IDENT && t[at - 1].text == "function")
+            return "; a function is written 'name :: fn(a: int) -> int { ... }'";
+        return "";
     }
 
     void skipLines()
@@ -1669,6 +1696,8 @@ struct Parser
     // for i in 0..10, for x in list, for x, i in list
     void parseFor(Stmt* s)
     {
+        if (at(T_LPAREN))
+            fail(cur().pos, "a for loop is written 'for i in 0..10 { }' or 'for x in list { }', with no ( )");
         Token& n = expect(T_IDENT, "a loop variable name");
         s->kind = S_FOR;
         s->var = new Var;
@@ -2017,7 +2046,7 @@ struct Parser
             return e;
         }
         default:
-            fail(k.pos, "expected a value, found " + show(k));
+            fail(k.pos, "expected a value, found " + show(k) + tokHint(&k - &t[0]));
         }
     }
 
@@ -2547,6 +2576,14 @@ struct Checker
             return T();
         }
         bool count(const std::string& n) const { return get(n) != T(); }
+        // The names in view: this file's and the built-in library's.
+        std::vector<std::string> names() const
+        {
+            std::vector<std::string> out;
+            for (auto& [k, v] : m)
+                if (k.first == *file || k.first == 0) out.push_back(k.second);
+            return out;
+        }
         T operator[](const std::string& n) const { return get(n); }
         void set(int f, const std::string& n, T v) { m[{f, n}] = v; }
     };
@@ -2605,6 +2642,74 @@ struct Checker
     static bool isPrivate(const std::string& n) { return n.rfind("_smolder", 0) == 0; }
     bool inPrelude() { return cur && cur->prelude; }
     bool hidden(const std::string& n) { return isPrivate(n) && !inPrelude(); }
+
+    // ---- hints for mistyped names ----
+
+    // How many letters to add, drop, change or swap to turn a into b
+    // (a difference only in capitals counts as half a change).
+    static int distance(const std::string& a, const std::string& b)
+    {
+        size_t n = a.size(), m = b.size();
+        std::vector<std::vector<int>> d(n + 1, std::vector<int>(m + 1));
+        for (size_t i = 0; i <= n; i++) d[i][0] = (int)i * 2;
+        for (size_t j = 0; j <= m; j++) d[0][j] = (int)j * 2;
+        for (size_t i = 1; i <= n; i++)
+            for (size_t j = 1; j <= m; j++)
+            {
+                int c = a[i - 1] == b[j - 1] ? 0 : tolower((unsigned char)a[i - 1]) == tolower((unsigned char)b[j - 1]) ? 1 : 2;
+                d[i][j] = std::min({d[i - 1][j] + 2, d[i][j - 1] + 2, d[i - 1][j - 1] + c});
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1])
+                    d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 2);
+            }
+        return d[n][m];
+    }
+
+    // "; did you mean 'score'?" when one of names is close to n, else "".
+    std::string hint(const std::string& n, const std::vector<std::string>& names)
+    {
+        int limit = n.size() <= 3 ? 2 : n.size() <= 6 ? 4 : 6;  // 1, 2 or 3 changes
+        std::string best;
+        int bestD = limit + 1;
+        for (const std::string& c : names)
+        {
+            if (c == n || c.empty() || (isPrivate(c) && !inPrelude()) || c[0] == '(' || c.find('.') != std::string::npos)
+                continue;
+            int d = distance(n, c);
+            if (d < bestD) bestD = d, best = c;
+        }
+        return best.empty() ? "" : "; did you mean '" + best + "'?";
+    }
+
+    // Every name a value could have here: variables, functions,
+    // constants, globals and the built-in functions.
+    std::vector<std::string> valueNames()
+    {
+        std::vector<std::string> out;
+        for (Var* v : vis) out.push_back(v->name);
+        for (const std::string& n : fns.names()) out.push_back(n);
+        for (const std::string& n : consts.names()) out.push_back(n);
+        for (const std::string& n : globals.names()) out.push_back(n);
+        for (const char* b : {"print", "write", "len", "sqrt", "floor", "ceil", "abs", "min", "max", "clamp",
+                              "read_file", "write_file", "append_file", "file_exists", "delete_file", "exit"})
+            out.push_back(b);
+        return out;
+    }
+
+    static std::vector<std::string> fieldNames(Type t)
+    {
+        std::vector<std::string> out;
+        if (t && t->kind == K_STRUCT)
+            for (Field* f : t->st->fields) out.push_back(f->name);
+        return out;
+    }
+
+    static std::vector<std::string> methodNames(Type t)
+    {
+        std::vector<std::string> out;
+        if (t)
+            for (auto& [n, g] : t->methods) out.push_back(n);
+        return out;
+    }
 
     void run()
     {
@@ -3137,7 +3242,21 @@ struct Checker
             }
             InFile in(file, f);
             t = types.get(n);
-            if (!t) fail(te->pos, "unknown type '" + (te->qual.empty() ? n : te->qual + "." + n) + "'");
+            if (!t)
+            {
+                std::vector<std::string> all = types.names();
+                for (const char* b : {"int", "f64", "f32", "str", "bool", "u8", "i8", "u16", "i16", "u32", "i32"}) all.push_back(b);
+                // Names from other languages get the Smolder one.
+                static const std::map<std::string, std::string> other = {
+                    {"float", "f64"}, {"double", "f64"}, {"number", "f64"}, {"string", "str"}, {"String", "str"},
+                    {"boolean", "bool"}, {"integer", "int"}, {"long", "int"}, {"char", "u8"}, {"byte", "u8"}};
+                for (auto& [k, v] : other) all.push_back(k);
+                std::string h = hint(n, all);
+                for (auto& [k, v] : other)
+                    if (h == "; did you mean '" + k + "'?") h = "; did you mean '" + v + "'?";
+                if (other.count(n)) h = "; Smolder calls it '" + other.at(n) + "'";
+                fail(te->pos, "unknown type '" + (te->qual.empty() ? n : te->qual + "." + n) + "'" + h);
+            }
         }
         (void)allowPtr;
         if (!te->ptr) return t;
@@ -3957,7 +4076,7 @@ struct Checker
                 {
                     if (consts.count(n)) fail(target->pos, "'" + n + "' is a constant and cannot be changed");
                     if (fns.count(n)) fail(target->pos, "'" + n + "' is a function and cannot be changed");
-                    fail(target->pos, "unknown name '" + n + "'");
+                    fail(target->pos, "unknown name '" + n + "'" + hint(n, valueNames()));
                 }
                 if (v->isConst) fail(target->pos, "'" + n + "' is a const and cannot be changed");
                 if (!v->mut) fail(target->pos, "loop variable '" + n + "' cannot be changed");
@@ -4503,7 +4622,8 @@ struct Checker
         if (types.count(n)) fail(e->pos, "'" + n + "' is a type, not a value");
         if (builtin(n)) fail(e->pos, "'" + n + "' is built in; call it with ()");
         if (Fn* g = fns.get(n); g && !hidden(n)) return fnValue(e, g);
-        fail(e->pos, "unknown name '" + n + "'");
+        if (n == "console") fail(e->pos, "unknown name 'console'; to show something, use print(...)");
+        fail(e->pos, "unknown name '" + n + "'" + hint(n, valueNames()));
     }
 
     // A function used as a value: var f = add
@@ -4811,8 +4931,12 @@ struct Checker
         }
         if (st->methods.count(e->text))
             fail(e->pos, "'" + e->text + "' is a method; call it with ()");
+        if (e->text == "length" || e->text == "size" || e->text == "count" || e->text == "Length")
+            if (bt->kind == K_LIST || bt == TY_STR || isMap(bt) || bt->kind == K_ARRAY)
+                fail(e->pos, typeName(bt) + " has no field '" + e->text + "'; the length is '.len'");
         if (st->kind != K_STRUCT) fail(e->pos, typeName(bt) + " has no fields");
-        fail(e->pos, st->name + " has no field '" + e->text + "'");
+        std::vector<std::string> all = fieldNames(st);
+        fail(e->pos, st->name + " has no field '" + e->text + "'" + hint(e->text, all));
     }
 
     Type index(Expr* e)
@@ -4960,8 +5084,12 @@ struct Checker
         }
         else
         {
+            static const std::map<std::string, std::string> other = {
+                {"push", "add"}, {"append", "add"}, {"push_back", "add"}, {"delete", "remove"}, {"splice", "remove"},
+                {"length", "len"}, {"size", "len"}, {"count", "len"}, {"empty", "clear"}};
+            std::string h = other.count(n) ? "; use '" + other.at(n) + "'" : "";
             fail(e->lhs->pos, lt->name + " has no method '" + n +
-                              "' (lists have add, insert, remove, pop, clear, sort and len)");
+                              "' (lists have add, insert, remove, pop, clear, sort and len)" + h);
         }
         e->self = e->lhs->lhs;
         return ret;
@@ -4974,7 +5102,7 @@ struct Checker
         for (size_t k = 0; k < e->args.size(); k++)
         {
             Field* g = findField(st, e->names[k]);
-            if (!g) fail(e->namePos[k], st->name + " has no field '" + e->names[k] + "'");
+            if (!g) fail(e->namePos[k], st->name + " has no field '" + e->names[k] + "'" + hint(e->names[k], fieldNames(st)));
             Expr* x = e->args[k];
             if (x->kind == E_STRUCTLIT)
             {
@@ -5071,7 +5199,7 @@ struct Checker
         for (size_t k = 0; k < e->args.size(); k++)
         {
             Field* f = findField(st, e->names[k]);
-            if (!f) fail(e->namePos[k], st->name + " has no field '" + e->names[k] + "'");
+            if (!f) fail(e->namePos[k], st->name + " has no field '" + e->names[k] + "'" + hint(e->names[k], fieldNames(st)));
             for (Field* g : e->fields)
                 if (g == f) fail(e->namePos[k], "field '" + f->name + "' is given twice");
             Type vt = expr(e->args[k], f->type);
@@ -5393,7 +5521,7 @@ struct Checker
             if (types.count(n))
                 fail(c->pos, "'" + n + "' is a type; make a value with " + n + "{...}");
             g = fns.get(n);
-            if (!g || hidden(n)) fail(c->pos, "unknown function '" + n + "'");
+            if (!g || hidden(n)) fail(c->pos, "unknown function '" + n + "'" + hint(n, valueNames()));
         }
         else if (c->kind == E_FIELD)
         {
@@ -5450,7 +5578,7 @@ struct Checker
                 if (it == ot->methods.end())
                 {
                     if (findField(ot, c->text)) fail(c->pos, "'" + c->text + "' is a field, not a method");
-                    fail(c->pos, typeName(ot) + " has no method '" + c->text + "'");
+                    fail(c->pos, typeName(ot) + " has no method '" + c->text + "'" + hint(c->text, methodNames(ot)));
                 }
                 g = it->second;
                 Type pt = g->params.empty() ? TY_NONE : g->params[0]->type;

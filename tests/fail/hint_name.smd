@@ -1,0 +1,5 @@
+// A mistyped name gets the close one.
+main :: fn() {
+    var score = 3
+    print(scroe)
+}

@@ -1,0 +1,1 @@
+tests\fail\hint_field.smd:7:13: error: Player has no field 'heath'; did you mean 'health'?

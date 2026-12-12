@@ -1,0 +1,4 @@
+// A type from another language.
+main :: fn() {
+    var name: string = "Robin"
+}
