@@ -6,16 +6,25 @@ so the two can be compared fairly.
 
 ## Play
 
+From the `Programming Language` folder, with the compiler that is there
+(`.\smolder.exe`, not an older one on the PATH):
+
 ```bash
-smolder --speed Demo\chess.smd -o chess.exe
-chess                 # you play white
-chess black           # you play black
-chess time 5000       # let it think 5 seconds a move (2 by default)
+.\smolder.exe --speed --window Demo\chess.smd -o chess.exe
+.\chess.exe              # you play white, in a window
+.\chess.exe black        # you play black
+.\chess.exe time 5000    # let it think 5 seconds a move (2 by default)
 ```
 
-Type moves as from-square and to-square: `e2e4`, `g1f3`, `e1g1` to
-castle short. A pawn reaching the last row becomes a queen; add a letter
-for something else (`e7e8n`). Type `quit` to stop.
+Click one of your pieces: the squares it can go to get a dot. Then
+click one of them. The last move is tinted, and a king in check turns
+red. The line under the board says whose move it is, check, and the
+result. N starts a new game and F swaps sides. A pawn reaching the last
+row becomes a queen.
+
+Built without `--window`, the program has a console too. You can play
+there by typing moves (`chess text`, then moves like `e2e4`, or `e7e8n`
+for a knight), and run the checks below (`chess perft`, `chess bench`).
 
 All the rules are there: castling (not out of, through or into check),
 en passant, promotion, check, checkmate, stalemate, the fifty-move rule,
@@ -79,12 +88,12 @@ runs:
 | `gcc -O2` | 1278 ms | 4.45 million | 565 ms |
 
 ```bash
-smolder Demo\chess.smd -o chess_lite.exe
-smolder --speed Demo\chess.smd -o chess.exe
-smolder --native Demo\chess.smd -o chess_native.exe
+.\smolder.exe Demo\chess.smd -o chess_lite.exe
+.\smolder.exe --speed Demo\chess.smd -o chess_speed.exe
+.\smolder.exe --native Demo\chess.smd -o chess_native.exe
 gcc -O2 Demo\chess.c -o chess_c.exe
-chess bench
-chess perft
+.\chess_speed.exe bench
+.\chess_speed.exe perft
 ```
 
 The speed build is within about 10% of gcc. The plain build needs no

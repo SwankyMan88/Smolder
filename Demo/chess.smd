@@ -2,10 +2,13 @@
 // move sequences as it can in the time it has, assumes you always answer
 // with your best move, and plays the move that leads to its best result.
 //
-//     smolder --speed Demo\chess.smd -o chess.exe
-//     chess                 play white against the computer
+//     smolder --speed --window Demo\chess.smd -o chess.exe
+//     chess                 play white against the computer, in a window
 //     chess black           play black
 //     chess time 5000       let it think 5 seconds a move (2 by default)
+//
+// Built without --window, it has a console too, for these:
+//     chess text            play in the console, typing moves
 //     chess perft           check the move maker against known counts
 //     chess bench           search fixed positions to a fixed depth
 //
@@ -17,6 +20,8 @@
 // for running off the board. Row 0 is rank 8 (black's side), so square
 // 21 is a8, 28 is h8, 91 is a1 and 98 is h1. One step up the board
 // (toward rank 8) is -10.
+
+rl :: import "raylib"
 
 EMPTY :: 0
 OFF :: 7
@@ -1087,6 +1092,203 @@ play :: fn(you: int, ms: int) {
     }
 }
 
+// ---- playing in a window ----
+//
+// Click one of your pieces, then a square. The squares it can go to
+// get a dot; the last move is tinted. N starts a new game, F swaps
+// sides. A pawn reaching the last row becomes a queen.
+
+CELL :: 80                       // a square's size in pixels
+BAR :: 48                        // the line of text under the board
+
+var light = rl.rgb(240, 217, 181)
+var dark = rl.rgb(181, 136, 99)
+var tint = rl.rgba(255, 230, 70, 110)
+var pick_tint = rl.rgba(80, 160, 255, 120)
+var check_tint = rl.rgba(230, 40, 40, 150)
+var dot = rl.rgba(30, 30, 30, 90)
+
+// Where a square is drawn: white at the bottom, unless you play black.
+cell_x :: fn(sq: int, you: int) -> int {
+    let file = (sq - 21) % 10
+    if you == WHITE_SIDE { file * CELL } else { (7 - file) * CELL }
+}
+cell_y :: fn(sq: int, you: int) -> int {
+    let row = (sq - 21) / 10
+    if you == WHITE_SIDE { row * CELL } else { (7 - row) * CELL }
+}
+
+// The square under the mouse, or 0 if it is off the board.
+square_at :: fn(x: int, y: int, you: int) -> int {
+    if x < 0 || y < 0 || x >= 8 * CELL || y >= 8 * CELL {
+        return 0
+    }
+    var file = x / CELL
+    var row = y / CELL
+    if you == BLACK_SIDE {
+        file = 7 - file
+        row = 7 - row
+    }
+    square(row, file)
+}
+
+// A piece: a round token, its letter in the middle.
+draw_piece :: fn(p: int, x: int, y: int) {
+    let names = " PNBRQK"
+    let kind = p & 7
+    let white = p < BLACK
+    let cx = x + CELL / 2
+    let cy = y + CELL / 2
+    let fill = if white { rl.rgb(250, 250, 245) } else { rl.rgb(40, 40, 45) }
+    let ink = if white { rl.rgb(40, 40, 45) } else { rl.rgb(250, 250, 245) }
+    let r = if kind == PAWN { 22.0 } else { 30.0 }
+    rl.draw_circle(cx + 2, cy + 3, r, rl.rgba(0, 0, 0, 70))
+    rl.draw_circle(cx, cy, r, fill)
+    rl.draw_circle_lines(cx, cy, r, ink)
+    let letter = names.slice(kind, kind + 1)
+    let size = if kind == PAWN { 26 } else { 36 }
+    let w = rl.measure_text(letter, size)
+    rl.draw_text(letter, cx - w / 2, cy - size / 2 + 2, size, ink)
+}
+
+// Every legal move from one square.
+moves_from :: fn(from: int) -> []int {
+    var out: []int
+    let n = gen_moves(0, false)
+    var list: []int
+    for i in 0..n {
+        list.add(moves[i])
+    }
+    for m in list {
+        if move_from(m) == from && (move_promo(m) == 0 || move_promo(m) == QUEEN) && make(m) {
+            unmake()
+            out.add(m)
+        }
+    }
+    out
+}
+
+draw_all :: fn(you: int, picked: int, targets: []int, last: int, status: str) {
+    rl.begin_drawing()
+    rl.clear_background(rl.rgb(30, 30, 34))
+    for row in 0..8 {
+        for file in 0..8 {
+            let sq = square(row, file)
+            let x = cell_x(sq, you)
+            let y = cell_y(sq, you)
+            let is_light = (row + file) % 2 == 0
+            rl.draw_rectangle(x, y, CELL, CELL, if is_light { light } else { dark })
+            if last != 0 && (sq == move_from(last) || sq == move_to(last)) {
+                rl.draw_rectangle(x, y, CELL, CELL, tint)
+            }
+            if sq == picked {
+                rl.draw_rectangle(x, y, CELL, CELL, pick_tint)
+            }
+            let p = board[sq]
+            if (p & 7) == KING && side_of(p) == side && in_check() {
+                rl.draw_rectangle(x, y, CELL, CELL, check_tint)
+            }
+            // The file letters along the bottom, the rank numbers down the left.
+            let label = if is_light { dark } else { light }
+            if y == 7 * CELL {
+                rl.draw_text(char('a' + file), x + CELL - 14, y + CELL - 20, 16, label)
+            }
+            if x == 0 {
+                rl.draw_text("{8 - row}", x + 4, y + 4, 16, label)
+            }
+            if p != EMPTY {
+                draw_piece(p, x, y)
+            }
+        }
+    }
+    for m in targets {
+        let to = move_to(m)
+        let cx = cell_x(to, you) + CELL / 2
+        let cy = cell_y(to, you) + CELL / 2
+        if board[to] == EMPTY {
+            rl.draw_circle(cx, cy, 12.0, dot)
+        } else {
+            rl.draw_circle_lines(cx, cy, 36.0, dot)
+            rl.draw_circle_lines(cx, cy, 37.0, dot)
+        }
+    }
+    rl.draw_text(status, 14, 8 * CELL + 14, 22, rl.RAYWHITE)
+    let keys = "N new game   F swap sides"
+    rl.draw_text(keys, 8 * CELL - rl.measure_text(keys, 16) - 14, 8 * CELL + 18, 16, rl.GRAY)
+    rl.end_drawing()
+}
+
+play_window :: fn(you_in: int, ms: int) {
+    var you = you_in
+    rl.init_window(8 * CELL, 8 * CELL + BAR, "Smolder chess")
+    rl.set_target_fps(60)
+    load_fen(START)
+    var picked = 0
+    var targets: []int
+    var last = 0
+    var result = ""
+    var thinking = false
+    while !rl.window_should_close() {
+        if rl.is_key_pressed('N') {
+            load_fen(START)
+            picked = 0
+            targets.clear()
+            last = 0
+            result = ""
+        }
+        if rl.is_key_pressed('F') {
+            you = 1 - you
+            picked = 0
+            targets.clear()
+        }
+        if result == "" {
+            result = game_over()
+        }
+
+        // The computer's turn: show "thinking" for one frame, then think.
+        if result == "" && side != you {
+            if thinking {
+                clear_search()
+                let m = think(MAX_PLY - 4, ms, false)
+                make(m)
+                last = m
+                thinking = false
+                continue
+            }
+            thinking = true
+        } else if result == "" && rl.is_mouse_button_pressed(rl.MOUSE_LEFT) {
+            let sq = square_at(rl.get_mouse_x(), rl.get_mouse_y(), you)
+            var moved = false
+            for m in targets {
+                if move_to(m) == sq {
+                    make(m)
+                    last = m
+                    moved = true
+                }
+            }
+            picked = 0
+            targets.clear()
+            if !moved && sq != 0 && board[sq] != EMPTY && side_of(board[sq]) == you {
+                picked = sq
+                targets = moves_from(sq)
+            }
+        }
+
+        var status = ""
+        if result != "" {
+            status = result + "   (N for a new game)"
+        } else if side != you {
+            status = "Thinking..."
+        } else if in_check() {
+            status = "Check! Your move"
+        } else {
+            status = "Your move ({if you == WHITE_SIDE { "white" } else { "black" }})"
+        }
+        draw_all(you, picked, targets, last, status)
+    }
+    rl.close_window()
+}
+
 // ---- checking and timing ----
 
 var perft_fens = [
@@ -1144,9 +1346,13 @@ main :: fn() {
     let words = args()
     var you = WHITE_SIDE
     var ms = 2000
+    var text = false
     var i = 0
     while i < words.len {
         let w = words[i]
+        if w == "text" {
+            text = true
+        }
         if w == "perft" {
             perft_all()
             return
@@ -1164,5 +1370,9 @@ main :: fn() {
         }
         i += 1
     }
-    play(you, ms)
+    if text {
+        play(you, ms)
+    } else {
+        play_window(you, ms)
+    }
 }
