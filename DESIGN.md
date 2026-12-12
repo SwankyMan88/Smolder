@@ -97,8 +97,9 @@ Ordered by value for effort. Each step is measured before and after.
       frame), not one per piece.
 - [ ] Inline small functions.
 - [ ] Turn `x / 8`, `x * 8` into shifts where safe.
-- [ ] Release mode `smolder -O`: extra optimizations that cost
-      compile time. The default build stays fast.
+- [x] A release build that spends compile time on speed: `smolder
+      --speed` (Smolder Speed) hands the program to LLVM's clang -O2.
+      The default build stays fast.
 
-The default build will always favour compile speed. `-O` is where
+The default build will always favour compile speed. `--speed` is where
 slower optimizations go, so day-to-day builds stay instant.

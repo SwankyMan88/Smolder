@@ -26,7 +26,11 @@ merged.
    All tests must pass.
 3. Add a test for your change: `tests\name.smd` and the output it
    should give in `tests\name.out` (stdout, then `exit N`). If it reads
-   input, put that in `tests\name.in`.
+   input, put that in `tests\name.in`; if it should stop with an error,
+   put the error text in `tests\name.err`. A program that must *not*
+   compile goes in `tests\fail\`, with the compiler's error in its
+   `.err` file. Run `powershell -File tests\run_speed.ps1` too, for the
+   speed build.
 4. Update [SYNTAX.md](SYNTAX.md) if the language changes.
 5. Open a pull request and fill in the template.
 
