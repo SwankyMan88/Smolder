@@ -1,0 +1,35 @@
+// A for loop over a list that grows (or shrinks) inside the loop: the
+// loop's item stays right, even after the list's items move.
+
+P :: struct {
+    n = 0
+}
+main :: fn() {
+    var a = [1, 2, 3]
+    var seen = 0
+    for x in a {
+        if a.len < 100000 {
+            a.add(x)
+        }
+        seen += 1
+        if seen > 200000 {
+            break
+        }
+    }
+    print("{seen} {a.len}")
+    var ps = [P{ n = 1 }, P{ n = 2 }]
+    for p in ps {
+        for k in 0..(if ps.len < 5000 { 1000 } else { 0 }) {
+            ps.add(P{ n = k })
+        }
+        p.n = 77
+    }
+    print("{ps[0].n} {ps.len}")
+    var b = [1, 2, 3, 4, 5]
+    for x, i in b {
+        if i < b.len {
+            b.remove(0)
+        }
+    }
+    print(b)
+}

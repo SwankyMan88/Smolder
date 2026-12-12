@@ -713,6 +713,10 @@ struct Var
     bool packed = false;    // a for loop's item of a 1-byte list (see packed())
     bool addrTaken = false;  // &x is used, so x must stay in memory
     bool ref = false;  // holds the address of the value (for x in list)
+    // for x in a list: where the list and the index are kept, and the
+    // item size. x's address is worked out from them at each use, since
+    // the list's items move when it grows.
+    int listAt = 0, listIdx = 0, itemBytes = 0;
     bool sure = false; // a pointer that is never nil (a method's self)
     int reg = -1;      // the CPU register it lives in, or -1 for memory
     int ck = CK_NONE;  // extern function parameters: the C type
@@ -8665,6 +8669,22 @@ struct Gen
         else storeAt(base, off, t);
     }
 
+    // rax = the address of the item a for loop is on. For a list it is
+    // worked out again from the list and the index, as the list may have
+    // grown (and moved its items) since the last time.
+    void refAddr(Var* v)
+    {
+        if (!v->listAt)
+        {
+            a.load(RAX, RBP, v->addr);
+            return;
+        }
+        a.load(RAX, RBP, v->listIdx);
+        if (v->itemBytes != 1) a.imulImm(RAX, RAX, v->itemBytes);
+        a.load(R11, RBP, v->listAt);
+        a.opMem(OM_ADD, RAX, R11, 0);
+    }
+
     // Is this place a packed list item (or the item a for loop is on)?
     static bool packedPlace(Expr* e)
     {
@@ -8847,7 +8867,7 @@ struct Gen
         switch (e->kind)
         {
         case E_NAME:  // for x in list: x holds the element's address
-            a.load(RAX, RBP, e->var->addr);
+            refAddr(e->var);
             break;
         case E_FIELD:
             if (e->lhs->type->kind == K_PTR) ptrValue(e->lhs);
@@ -9749,6 +9769,12 @@ struct Gen
         else expr(s->e);
         a.store(RBP, coll, RAX);
         a.storeImm(RBP, idx, 0);
+        if (list)
+        {
+            v->listAt = coll;
+            v->listIdx = idx;
+            v->itemBytes = esz;
+        }
 
         int top = a.label(), next = a.label(), test = a.label(), done = a.label();
         a.jmp(test);
@@ -9876,7 +9902,7 @@ struct Gen
             }
             else if (e->var->ref)
             {
-                a.load(RAX, RBP, e->var->addr);
+                refAddr(e->var);
                 if (e->var->packed) loadItem(RAX, 0, e->type);
                 else loadAt(RAX, 0, e->type);
             }
@@ -12369,11 +12395,27 @@ struct LLGen
         defers.pop_back();
     }
 
+    // for x in a list: the list's header, the index's slot, the item size.
+    struct ListItem
+    {
+        std::string coll, idx;
+        int size;
+    };
+    std::map<Var*, ListItem> listItems;
+
     std::string varAddr(Var* v)
     {
         if (v->global) return globals.at(v);
         auto it = slots.find(v);
         if (it == slots.end()) no(v->pos, "this variable");
+        auto li = listItems.find(v);
+        if (li != listItems.end())
+        {
+            // Worked out at each use: the list may have grown and moved.
+            std::string data = hload(ptrTy(), li->second.coll);
+            std::string i = load(TY_INT, li->second.idx);
+            return itemAt(data, i, li->second.size);
+        }
         if (v->ref) return load(ptrTy(), it->second);
         return it->second;
     }
@@ -12592,6 +12634,7 @@ struct LLGen
         ins("store i64 0, ptr " + idx);
         std::string at = slots[s->var] = slot("ptr");
         if (list && packed(el)) packedRefs.insert(s->var);
+        if (list) listItems[s->var] = {coll, idx, esz};
         std::string test = label(), top = label(), next = label(), end = label();
         bind(test);
         std::string i = load(TY_INT, idx);
