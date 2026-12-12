@@ -8208,7 +8208,7 @@ struct Gen
         // read_file(rcx, rdx = name) -> rax, rdx: the whole file, or "".
         int failRead = a.label();
         a.bind(rtReadFile);
-        frameStart(32);
+        frameStart(48);
         a.imm(IM_SUB, RSP, 16);                 // room for 7 arguments
         a.call(rtWide);
         a.mov(RCX, RAX);
@@ -8228,13 +8228,34 @@ struct Gen
         a.load(RCX, RBP, -16);
         a.call(rtArena);
         a.store(RBP, -24, RAX);                 // where the text goes
-        a.storeImm(RBP, -32, 0);
+        a.storeImm(RBP, -32, 0);                // bytes read so far
+        // ReadFile takes at most 4 GB at a time: read a GB at a time.
+        int more = a.label(), readAll = a.label(), small = a.label();
+        a.bind(more);
+        a.load(R8, RBP, -16);
+        a.opMem(OM_SUB, R8, RBP, -32);
+        a.test(R8);
+        a.jcc(CC_E, readAll);
+        a.movImm(RAX, 1 << 30);
+        a.op(OP_CMP, R8, RAX);
+        a.jcc(CC_BE, small);
+        a.mov(R8, RAX);
+        a.bind(small);
         a.load(RCX, RBP, -8);
         a.load(RDX, RBP, -24);
-        a.load(R8, RBP, -16);
-        a.lea(R9, RBP, -32);                    // bytes read
+        a.opMem(OM_ADD, RDX, RBP, -32);
+        a.storeImm(RBP, -40, 0);
+        a.lea(R9, RBP, -40);                    // bytes this time
         a.storeRspImm(32, 0);
         a.callImport("KERNEL32.dll", "ReadFile");
+        a.test(RAX);
+        a.jcc(CC_E, readAll);
+        a.load(RAX, RBP, -40);
+        a.test(RAX);
+        a.jcc(CC_E, readAll);                   // the file got shorter
+        a.addMem(RBP, -32, RAX);
+        a.jmp(more);
+        a.bind(readAll);
         a.load(RCX, RBP, -8);
         a.callImport("KERNEL32.dll", "CloseHandle");
         a.load(RAX, RBP, -24);
@@ -8257,7 +8278,7 @@ struct Gen
         a.bind(rtWriteFile);
         a.zero(R10);
         a.bind(body);
-        frameStart(48);
+        frameStart(64);
         a.imm(IM_SUB, RSP, 16);
         a.store(RBP, -8, R8);
         a.store(RBP, -16, R9);
@@ -8283,29 +8304,40 @@ struct Gen
         a.imm(IM_CMP, RAX, -1);
         a.jcc(CC_E, failWrite);
         a.store(RBP, -32, RAX);                 // handle
-        a.mov(RCX, RAX);
-        a.load(RDX, RBP, -8);
+        a.storeImm(RBP, -56, 0);                // bytes written so far
+        a.storeImm(RBP, -48, 1);                // it worked, so far
+        // WriteFile takes at most 4 GB at a time: write a GB at a time.
+        int more2 = a.label(), allDone = a.label(), part = a.label(), stuck = a.label();
+        a.bind(more2);
         a.load(R8, RBP, -16);
+        a.opMem(OM_SUB, R8, RBP, -56);
+        a.test(R8);
+        a.jcc(CC_E, allDone);
+        a.movImm(RAX, 1 << 30);
+        a.op(OP_CMP, R8, RAX);
+        a.jcc(CC_BE, part);
+        a.mov(R8, RAX);
+        a.bind(part);
+        a.load(RCX, RBP, -32);
+        a.load(RDX, RBP, -8);
+        a.opMem(OM_ADD, RDX, RBP, -56);
         a.storeImm(RBP, -40, 0);
         a.lea(R9, RBP, -40);
         a.storeRspImm(32, 0);
         a.callImport("KERNEL32.dll", "WriteFile");
-        a.store(RBP, -48, RAX);
+        a.test(RAX);
+        a.jcc(CC_E, stuck);
+        a.load(RAX, RBP, -40);
+        a.test(RAX);
+        a.jcc(CC_E, stuck);
+        a.addMem(RBP, -56, RAX);
+        a.jmp(more2);
+        a.bind(stuck);
+        a.storeImm(RBP, -48, 0);
+        a.bind(allDone);
         a.load(RCX, RBP, -32);
         a.callImport("KERNEL32.dll", "CloseHandle");
-        // It worked if WriteFile said so and wrote every byte.
-        int failed = a.label(), wrote = a.label();
-        a.load(RAX, RBP, -48);
-        a.test(RAX);
-        a.jcc(CC_E, failed);
-        a.load(RAX, RBP, -40);
-        a.load(RDX, RBP, -16);
-        a.op(OP_CMP, RAX, RDX);
-        a.setcc(CC_E);
-        a.jmp(wrote);
-        a.bind(failed);
-        a.zero(RAX);
-        a.bind(wrote);
+        a.load(RAX, RBP, -48);                  // it worked if every byte went
         a.leave();
         a.ret();
         a.bind(failWrite);
@@ -12016,10 +12048,16 @@ i64 smd_write_file(const char* name, i64 nn, const char* p, i64 n, i64 append) {
     smd_free(c);
     if (h == (void*)-1) return 0;
     if (append) SetFilePointer(h, 0, 0, 2);
-    unsigned done;
-    int ok = WriteFile(h, p, (unsigned)n, &done, 0);
+    // WriteFile takes at most 4 GB at a time: write a GB at a time.
+    int ok = 1;
+    while (ok && n > 0) {
+        unsigned done = 0, part = n > (1 << 30) ? 1 << 30 : (unsigned)n;
+        ok = WriteFile(h, p, part, &done, 0) && done;
+        p += done;
+        n -= done;
+    }
     CloseHandle(h);
-    return ok && done == (unsigned)n;
+    return ok;
 }
 i64 smd_file_exists(const char* name, i64 nn) {
     u16* c = smd_wide(name, nn);
