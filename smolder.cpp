@@ -7076,6 +7076,16 @@ sort_by :: fn<T>(list: []T, less: fn(T, T) -> bool) {
 _smolder_heap_walk :: extern "KERNEL32.dll" "HeapWalk" fn(heap: i64, entry: i64) -> i32
 _smolder_heap_of :: extern "KERNEL32.dll" "GetProcessHeap" fn() -> i64
 _smolder_heap_free :: extern "KERNEL32.dll" "HeapFree" fn(heap: i64, flags: u32, p: i64) -> i32
+_smolder_heap_lock :: extern "KERNEL32.dll" "HeapLock" fn(heap: i64) -> i32
+_smolder_heap_unlock :: extern "KERNEL32.dll" "HeapUnlock" fn(heap: i64) -> i32
+_smolder_next_thread :: extern "ntdll.dll" "NtGetNextThread" fn(process: i64, thread: i64, access: u32, attrs: u32, flags: u32, next: i64) -> i32
+_smolder_id_of_thread :: extern "KERNEL32.dll" "GetThreadId" fn(h: i64) -> u32
+_smolder_suspend :: extern "KERNEL32.dll" "SuspendThread" fn(h: i64) -> u32
+_smolder_resume :: extern "KERNEL32.dll" "ResumeThread" fn(h: i64) -> u32
+_smolder_get_context :: extern "KERNEL32.dll" "GetThreadContext" fn(h: i64, ctx: i64) -> i32
+_smolder_close_handle :: extern "KERNEL32.dll" "CloseHandle" fn(h: i64) -> i32
+_smolder_thread_id :: extern "KERNEL32.dll" "GetCurrentThreadId" fn() -> u32
+_smolder_thread_info :: extern "ntdll.dll" "NtQueryInformationThread" fn(h: i64, kind: i32, info: i64, size: u32, got: i64) -> i32
 
 // A new string block: maybe free the old ones first, then note it.
 _smolder_gc_note :: fn(st: int, low: int, start: int, size: int) {
@@ -7209,6 +7219,87 @@ _smolder_gc_sort :: fn(t: int, n: int) {
     _smolder_free(tmp)
 }
 
+// The program's other threads: each is paused, and its registers (from
+// its saved context) and its stack are looked through like this
+// thread's. Gives a block listing the paused threads' handles (count
+// first), for _smolder_gc_go to start again.
+_smolder_gc_stop :: fn(t: int, n: int, lo: int, hi: int) -> int {
+    let u32s = 0xFFFFFFFF
+    let ctx = _smolder_alloc(1232 + 16)          // CONTEXT, 16-aligned
+    let info = _smolder_alloc(48)                // THREAD_BASIC_INFORMATION
+    let next = _smolder_alloc(8)
+    var room = 64
+    var held = _smolder_alloc(8 + room * 8)
+    let me = _smolder_thread_id() & u32s
+    // Each thread of this program in turn: -1 is this process.
+    var h = 0
+    while _smolder_next_thread(-1, h, 0x0002 | 0x0008 | 0x0040, 0, 0, next) == 0 {
+        if h != 0 && !_smolder_gc_holds(held, h) {
+            _smolder_close_handle(h)
+        }
+        h = _smolder_peek(next)
+        if (_smolder_id_of_thread(h) & u32s) == me || _smolder_suspend(h) == u32s {
+            continue
+        }
+        let count = _smolder_peek(held)
+        if count == room {
+            let bigger = _smolder_alloc(8 + room * 16)
+            var k = 0
+            while k <= room {
+                _smolder_poke(bigger + k * 8, _smolder_peek(held + k * 8))
+                k += 1
+            }
+            _smolder_free(held)
+            held = bigger
+            room = room * 2
+        }
+        _smolder_poke(held + 8 + count * 8, h)
+        _smolder_poke(held, count + 1)
+        let c = (ctx + 15) & -16
+        _smolder_poke(c + 0x30, 0x10000B)        // CONTEXT_FULL and the xmm registers
+        if _smolder_get_context(h, c) != 0 {
+            _smolder_gc_scan(t, n, lo, hi, c, c + 1232)
+            let sp = _smolder_peek(c + 0x98)
+            if _smolder_thread_info(h, 0, info, 48, 0) == 0 {
+                let teb = _smolder_peek(info + 8)
+                _smolder_gc_scan(t, n, lo, hi, sp, _smolder_peek(teb + 8))
+            }
+        }
+    }
+    if h != 0 && !_smolder_gc_holds(held, h) {
+        _smolder_close_handle(h)
+    }
+    _smolder_free(next)
+    _smolder_free(info)
+    _smolder_free(ctx)
+    held
+}
+
+// Is h one of the paused threads?
+_smolder_gc_holds :: fn(held: int, h: int) -> bool {
+    let count = _smolder_peek(held)
+    var k = 0
+    while k < count {
+        if _smolder_peek(held + 8 + k * 8) == h {
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
+_smolder_gc_go :: fn(held: int) {
+    let count = _smolder_peek(held)
+    var k = 0
+    while k < count {
+        let h = _smolder_peek(held + 8 + k * 8)
+        _smolder_resume(h)
+        _smolder_close_handle(h)
+        k += 1
+    }
+    _smolder_free(held)
+}
+
 // Free every block nothing points into. low is the stack pointer of the
 // code that made the string, after it put its registers on the stack.
 _smolder_gc_run :: fn(st: int, low: int) {
@@ -7244,13 +7335,19 @@ _smolder_gc_run :: fn(st: int, low: int) {
         }
         k += 1
     }
+    // Other threads are paused while the heap is looked through. The
+    // heaps are locked first, so none is paused half way through taking
+    // memory.
+    let heap = _smolder_heap_of()
+    _smolder_heap_lock(heap)
+    _smolder_heap_lock(_smolder_peek(st + 48))
+    let held = _smolder_gc_stop(t, n, lo, hi)
     // Every block in use in the main heap, but the table.
     let ent = _smolder_alloc(48)
-    let heap = _smolder_heap_of()
     while _smolder_heap_walk(heap, ent) != 0 {
         let word = _smolder_peek(ent + 8)
         let data = _smolder_peek(ent)
-        if ((word >> 48) & 4) != 0 && data != t && data != ent {
+        if ((word >> 48) & 4) != 0 && data != t && data != ent && data != held {
             seen += _smolder_gc_scan(t, n, lo, hi, data, data + (word & u32s))
         }
     }
@@ -7282,6 +7379,9 @@ _smolder_gc_run :: fn(st: int, low: int) {
         limit = seen / 2
     }
     _smolder_poke(st + 32, limit)
+    _smolder_gc_go(held)
+    _smolder_heap_unlock(_smolder_peek(st + 48))
+    _smolder_heap_unlock(heap)
 }
 
 // ---- threads ----
@@ -9000,6 +9100,9 @@ struct Gen
         a.imm(IM_AND, RDX, -8);
         a.opMem(OM_CMP, RDX, GLOBAL, (int)arenaEnd);
         a.jcc(CC_BE, fits);
+        // A new block: with threads, one at a time, since the blocks and
+        // their table are shared (making strings holds this lock already).
+        lockOut();
         frameStart(16);
         a.store(RBP, -8, RCX);
         a.mov(RAX, RCX);
@@ -9063,6 +9166,7 @@ struct Gen
         a.imm(IM_AND, RDX, -8);
         a.store(GLOBAL, (int)arenaPtr, RDX);
         a.leave();
+        unlockOut();
         a.ret();
         a.bind(fits);
         a.store(GLOBAL, (int)arenaPtr, RDX);
@@ -9419,7 +9523,6 @@ struct Gen
 
         // CreateThread(0, 0, rtThreadStart, record, 0, 0)
         a.bind(rtSpawn);
-        if (gcState) a.storeImm(GLOBAL, (int)gcState + 40, 1);  // threads: free nothing
         frameStart(0);
         a.mov(R9, RCX);
         a.leaLabel(R8, rtThreadStart);
@@ -13111,13 +13214,14 @@ void smd_b_keep(Buf* b) {
 }
 // Strings are freed by the library's _smolder_gc_note (see there).
 static i64 gc_state[7];
+static int threaded;     // set once a thread has started
+static void* str_lock;
 void smd_panic(i64 kind, i64 a, i64 b, const char* where, i64 wn);
 __declspec(dllimport) void* __stdcall HeapCreate(unsigned, u64, u64);
 void gc_note(i64 st, i64 low, i64 start, i64 size) __asm__("smd._smolder_gc_note");
 // Every register goes in roots first, with the text being copied, so
 // what they point to is seen; the stack is looked at from roots up.
 __attribute__((noinline)) static void gc_add_slow(void* q, i64 size, const void* keep) {
-    if (gc_state[5]) return;
     u64 roots[32] __attribute__((aligned(16)));
     __asm__ volatile(
         "movq %%rbx, 0(%0)\n movq %%rsi, 8(%0)\n movq %%rdi, 16(%0)\n movq %%rbp, 24(%0)\n"
@@ -13150,8 +13254,17 @@ static inline void gc_add(void* q, i64 size, const void* keep) {
 #define CHUNK 65536
 static char* chunk_p;
 static char* chunk_end;
+static char* str_take(i64 n, const void* keep);
+// With threads, one at a time: the blocks are shared, and freeing pauses
+// the other threads (see _smolder_gc_stop).
 static char* str_alloc(i64 n, const void* keep) {
-    if (gc_state[5]) return (char*)smd_alloc(n);  // threads: the shared heap, never freed
+    if (!threaded) return str_take(n, keep);
+    AcquireSRWLockExclusive(&str_lock);
+    char* r = str_take(n, keep);
+    ReleaseSRWLockExclusive(&str_lock);
+    return r;
+}
+static char* str_take(i64 n, const void* keep) {
     n = (n + 15) & ~(i64)15;
     if (n <= chunk_end - chunk_p) {
         char* r = chunk_p;
@@ -13330,7 +13443,7 @@ static unsigned __stdcall thread_start(void* rec) {
     code(rec);
     return 0;
 }
-i64 smd_spawn(void* rec) { gc_state[5] = 1; return (i64)CreateThread(0, 0, (void*)thread_start, rec, 0, 0); }
+i64 smd_spawn(void* rec) { threaded = 1; return (i64)CreateThread(0, 0, (void*)thread_start, rec, 0, 0); }
 
 i64 smd_str_eq(const char* a, i64 an, const char* b, i64 bn) {
     if (an != bn) return 0;

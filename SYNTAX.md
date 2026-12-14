@@ -1156,8 +1156,10 @@ are freed for you.
   every 8 MB of new ones (or twice what is in use, if more), a block
   that no variable, list, map, struct or fn copy points into is given
   back. A program that never makes strings has none of this.
-- Once a thread has started, strings are no longer freed (the threads
-  could be using them).
+- With threads, strings are still freed: the thread that frees pauses
+  the others for a moment and looks through their registers and stacks
+  too. Making strings from many threads at once is a little slower,
+  since they take turns getting new memory.
 - Printing, `write` and `draw` with `"{...}"` use no memory at all.
   Joining onto the string made just before (`s = s + "x"` in a loop)
   goes on in place, so it is quick and uses little memory.
