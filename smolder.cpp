@@ -13252,33 +13252,52 @@ static inline void gc_add(void* q, i64 size, const void* keep) {
 // turn; a long string gets a block of its own. A block is freed once no
 // string in it is used.
 #define CHUNK 65536
-static char* chunk_p;
-static char* chunk_end;
-static char* str_take(i64 n, const void* keep);
-// With threads, one at a time: the blocks are shared, and freeing pauses
-// the other threads (see _smolder_gc_stop).
+// Each thread has its own block to take from, so only a new block
+// needs the lock. Before any thread starts, there is just `first`.
+typedef struct { char* p; char* end; } Cur;
+static Cur first;
+static unsigned tls_slot;
+__declspec(dllimport) unsigned __stdcall TlsAlloc(void);
+__declspec(dllimport) void* __stdcall TlsGetValue(unsigned);
+__declspec(dllimport) int __stdcall TlsSetValue(unsigned, void*);
+static Cur* cur_of_thread(void) {
+    Cur* c;
+    if (tls_slot < 64)
+        __asm__("movq %%gs:(%1), %0" : "=r"(c) : "r"((u64)0x1480 + 8 * (u64)tls_slot));
+    else
+        c = (Cur*)TlsGetValue(tls_slot);
+    if (!c) {
+        c = (Cur*)HeapAlloc(GetProcessHeap(), 8, sizeof(Cur));
+        TlsSetValue(tls_slot, c);
+    }
+    return c;
+}
+static char* str_take(Cur* c, i64 n, const void* keep);
+// A new block: with threads, one at a time, since the table is shared
+// and freeing pauses the other threads (see _smolder_gc_stop).
 static char* str_alloc(i64 n, const void* keep) {
-    if (!threaded) return str_take(n, keep);
+    n = (n + 15) & ~(i64)15;
+    Cur* c = threaded ? cur_of_thread() : &first;
+    if (n <= c->end - c->p) {
+        char* r = c->p;
+        c->p += n;
+        return r;
+    }
+    if (!threaded) return str_take(c, n, keep);
     AcquireSRWLockExclusive(&str_lock);
-    char* r = str_take(n, keep);
+    char* r = str_take(c, n, keep);
     ReleaseSRWLockExclusive(&str_lock);
     return r;
 }
-static char* str_take(i64 n, const void* keep) {
-    n = (n + 15) & ~(i64)15;
-    if (n <= chunk_end - chunk_p) {
-        char* r = chunk_p;
-        chunk_p += n;
-        return r;
-    }
+static char* str_take(Cur* c, i64 n, const void* keep) {
     if (!gc_state[6]) gc_state[6] = (i64)HeapCreate(0, 0, 0);
     i64 size = n >= CHUNK / 4 ? n : CHUNK;
     char* q = (char*)HeapAlloc((void*)gc_state[6], 0, (u64)size);
     if (!q) smd_panic(3, 0, 0, "", 0);
     gc_add(q, size, keep);
     if (size == CHUNK) {
-        chunk_p = q + n;
-        chunk_end = q + size;
+        c->p = q + n;
+        c->end = q + size;
     }
     return q;
 }
@@ -13443,7 +13462,13 @@ static unsigned __stdcall thread_start(void* rec) {
     code(rec);
     return 0;
 }
-i64 smd_spawn(void* rec) { threaded = 1; return (i64)CreateThread(0, 0, (void*)thread_start, rec, 0, 0); }
+i64 smd_spawn(void* rec) {
+    if (!threaded) {
+        tls_slot = TlsAlloc();
+        TlsSetValue(tls_slot, &first);
+        threaded = 1;
+    }
+    return (i64)CreateThread(0, 0, (void*)thread_start, rec, 0, 0); }
 
 i64 smd_str_eq(const char* a, i64 an, const char* b, i64 bn) {
     if (an != bn) return 0;
@@ -13571,7 +13596,7 @@ static std::string runtimeText()
 static const char* speedKernel32[] = {
     "GetStdHandle", "WriteFile", "ExitProcess", "GetProcessHeap", "HeapCreate", "HeapAlloc", "HeapReAlloc",
     "SetThreadStackGuarantee", "SetUnhandledExceptionFilter", "AddVectoredExceptionHandler",
-    "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "ReadFile",
+    "HeapFree", "TlsAlloc", "TlsGetValue", "TlsSetValue", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "ReadFile",
     "CloseHandle", "GetFileAttributesW", "DeleteFileW", "MultiByteToWideChar", "QueryPerformanceCounter",
     "QueryPerformanceFrequency", "Sleep", "GetCommandLineA", "CreateThread", "SetFilePointer",
 };
