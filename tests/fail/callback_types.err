@@ -1,0 +1,1 @@
+tests\fail\callback_types.smd:7:17: error: C calls this as extern fn(f64, f32, i64) -> f64, so the function must be fn(f64, f64, int) -> f64 (C's numbers are Smolder ints, f32 and f64 are f64), but 'mix' is fn(f64, int, int) -> f64

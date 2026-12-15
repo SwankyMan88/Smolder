@@ -1,0 +1,27 @@
+apply_int: 42
+lambda: 42
+mix: 162.5
+f32: 3.5
+small: 250 -3 65000 -300 true
+small sum: 64947
+report: 1 2 3 4 5 [hello] 2.5
+report: 1 2 3 4 5 [hello] 2.5
+totals: Totals{calls = 2, last = "hello!"}
+before: -1
+handler: 2000 calls, sum 492000
+twice: 18
+mul: 42, address set: true
+mix: 162.5
+eight: 36, field call 9
+name: zero other 4
+len: 7
+store: 1234
+grow: Rect{x = 0, y = 0, w = 4, h = 4}
+color: Color{r = 10, g = 11, b = 12, a = 255}
+byte: 44
+call: 13 -1
+direct: 5, same: true
+none: nil, true, mul: extern fn(i32, i32) -> i32
+set: true
+thread: 72
+exit 0

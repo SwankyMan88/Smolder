@@ -19,8 +19,8 @@
 // House rules for this file are in STYLE.md.
 
 // Bump these two for a release: smolder --version prints them.
-#define VERSION "1.1.0"
-#define UPDATED "2026-12-12"
+#define VERSION "1.2.0"
+#define UPDATED "2026-12-15"
 #define HOLDER "SwankyMan88"
 
 #include <algorithm>
@@ -491,7 +491,8 @@ struct Lexer
 // Types
 // ---------------------------------------------------------------
 
-enum Kind { K_VOID, K_INT, K_BOOL, K_STR, K_STRUCT, K_ENUM, K_PTR, K_LIST, K_ARRAY, K_FLOAT, K_FN };
+// K_CFN: a C function's address, called the Windows x64 way (extern fn).
+enum Kind { K_VOID, K_INT, K_BOOL, K_STR, K_STRUCT, K_ENUM, K_PTR, K_LIST, K_ARRAY, K_FLOAT, K_FN, K_CFN };
 
 struct Fn;
 struct StructDecl;
@@ -512,8 +513,10 @@ struct TypeInfo
     std::map<std::string, Fn*> methods; // functions declared as Type.name
     int bits = 64;                      // K_INT, K_FLOAT: i8 is 8, f32 is 32
     bool unsig = false;                 // K_INT: u8, u16, u32
-    std::vector<TypeInfo*> params;      // K_FN: parameter types
-    TypeInfo* ret = nullptr;            // K_FN: result type
+    std::vector<TypeInfo*> params;      // K_FN, K_CFN: parameter types (as Smolder sees them)
+    TypeInfo* ret = nullptr;            // K_FN, K_CFN: result type
+    std::vector<int> cks;               // K_CFN: each parameter's C type (CKind)
+    int retCk = 0;                      // K_CFN: the result's C type
     TypeInfo* key = nullptr;            // a map: the key type (elem is the value type)
 
     TypeInfo(Kind k, const std::string& n, int s, int b = 64, bool u = false)
@@ -620,7 +623,8 @@ static int slots(Type t) { return t->slots; }
 static bool isScalar(Type t)
 {
     return t && (t->kind == K_INT || t->kind == K_BOOL || t->kind == K_ENUM ||
-                 t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FLOAT || t->kind == K_FN);
+                 t->kind == K_PTR || t->kind == K_LIST || t->kind == K_FLOAT || t->kind == K_FN ||
+                 t->kind == K_CFN);
 }
 
 // Kept in memory and copied as a block of slots: structs and arrays.
@@ -707,6 +711,7 @@ struct TypeExpr
     TypeExpr* elem = nullptr;    // T in []T and [N]T
     std::vector<TypeExpr*> tuple;  // (A, B): several return values
     bool fn = false;               // fn(A, B) -> R: a function value
+    bool cfn = false;              // extern fn(A, B) -> R: a C function's address
     std::vector<TypeExpr*> params;
     TypeExpr* ret = nullptr;
     TypeExpr* key = nullptr;       // map[K]V: K (and elem is V)
@@ -851,7 +856,9 @@ enum ExprKind
     E_FNREF,      // a function used as a value: fn
     E_MAPAT,      // m[k]: lhs = m, rhs = k; fn finds (num 0) or makes (num 1) the entry
     E_MATCH,      // match x { p => a }: lhs = x, args = values, pats = patterns per arm
-    E_ADDR        // &x: the address of a variable, field or list item
+    E_ADDR,       // &x: the address of a variable, field or list item
+    E_CALLBACK,   // a Smolder fn handed to C: fn is the function, type the extern fn type
+    E_RETYPE      // T(x) for an extern fn type T: lhs's value, as a T
 };
 
 struct Expr
@@ -966,9 +973,20 @@ struct ImportDecl
     int target = -1;  // the file it names
 };
 
+// Name :: extern fn(...) -> T: a name for a C function type.
+struct CTypeDecl
+{
+    std::string name;
+    Pos pos;
+    TypeExpr* te = nullptr;
+    Type type = TY_NONE;
+    int state = 0;  // checker: 0 not done, 1 working on it, 2 done
+};
+
 struct Module
 {
     std::vector<ImportDecl> imports;
+    std::vector<CTypeDecl*> ctypes;
     std::vector<Fn*> fns;
     std::vector<Const*> consts;
     std::vector<StructDecl*> structs;
@@ -1182,6 +1200,15 @@ struct Parser
                 im.path = expect(T_STR, "a file name in quotes, like import \"math\"").text;
                 m.imports.push_back(im);
             }
+            else if (at(T_EXTERN) && t[i + 1].kind == T_FN)
+            {
+                // name :: extern fn(...) -> T: a C function type
+                CTypeDecl* d = new CTypeDecl;
+                d->name = name.text;
+                d->pos = name.pos;
+                d->te = parseType();
+                m.ctypes.push_back(d);
+            }
             else if (at(T_EXTERN))
             {
                 take();
@@ -1225,13 +1252,24 @@ struct Parser
     {
         TypeExpr* te = new TypeExpr;
         te->pos = cur().pos;
+        if (at(T_EXTERN) && t[i + 1].kind == T_FN)
+        {
+            take();
+            te->cfn = true;
+        }
         if (accept(T_FN))
         {
-            // fn(int, str) -> bool
+            // fn(int, str) -> bool, or extern fn(n: i32, p: ^u8) -> u32
             te->fn = true;
             expect(T_LPAREN, "'(' after fn");
             while (!at(T_RPAREN))
             {
+                // A C function type may name its parameters, as C does.
+                if (te->cfn && at(T_IDENT) && t[i + 1].kind == T_COLON)
+                {
+                    take();
+                    take();
+                }
                 te->params.push_back(parseType());
                 if (!accept(T_COMMA)) break;
             }
@@ -2111,7 +2149,7 @@ struct Parser
 
     // A string literal. "{x}" inside it inserts the value of x;
     // {{ and }} are plain braces.
-    static Expr* stringExpr(const Token& k)
+    Expr* stringExpr(const Token& k)
     {
         const std::string& s = k.text;
         std::vector<Expr*> parts;
@@ -2183,11 +2221,13 @@ struct Parser
     }
 
     // Parse the expression inside {} in a string.
-    static Expr* subExpr(const std::string& src, Pos p)
+    Expr* subExpr(const std::string& src, Pos p)
     {
         Lexer lex(src, p);
         lex.run();
         Parser ps(lex.out);
+        ps.mod = mod;  // a fn written inline in the string goes with the others
+        ps.inPrelude = inPrelude;
         if (ps.at(T_NEWLINE) || ps.at(T_EOF)) fail(p, "empty {} in string");
         Expr* e = ps.parseExpr();
         if (!ps.at(T_NEWLINE) && !ps.at(T_EOF))
@@ -2593,6 +2633,7 @@ struct Checker
     Table<Const*> consts{{}, &file};
     Table<Type> types{{}, &file};
     Table<Var*> globals{{}, &file};
+    Table<CTypeDecl*> ctypes{{}, &file};  // Name :: extern fn(...)
     std::map<std::pair<int, std::string>, int> imports;  // (file, alias) -> file
 
     // Switch to another file's names until the end of the block.
@@ -2755,6 +2796,11 @@ struct Checker
             }
             types.set(en->pos.file, en->name, en->type);
         }
+        for (CTypeDecl* d : m.ctypes)
+        {
+            topName(d->name, d->pos);
+            ctypes.set(d->pos.file, d->name, d);
+        }
         for (Const* c : m.consts)
         {
             topName(c->name, c->pos);
@@ -2828,6 +2874,26 @@ struct Checker
             Type t = types[n];
             taken(t->st ? t->st->pos : t->en->pos, false);
         }
+        if (ctypes.count(n)) taken(ctypes[n]->pos, false);
+    }
+
+    // Name :: extern fn(...): its type, worked out the first time it is used.
+    Type ctypeOf(CTypeDecl* d)
+    {
+        if (d->state == 2) return d->type;
+        if (d->state == 1) fail(d->pos, "the type '" + d->name + "' is made of itself");
+        InFile in(file, d->pos.file);
+        d->state = 1;
+        d->type = resolve(d->te);
+        d->state = 2;
+        return d->type;
+    }
+
+    // The C function type named n here, if there is one.
+    Type ctypeNamed(const std::string& n)
+    {
+        CTypeDecl* d = ctypes.get(n);
+        return d ? ctypeOf(d) : TY_NONE;
     }
 
     // Functions the compiler itself provides.
@@ -3220,6 +3286,7 @@ struct Checker
         }
         
         if (te->key) return mapOf(resolve(te->key), resolve(te->elem), te->pos);
+        if (te->fn && te->cfn) return cfnOf(te);
         if (te->fn)
         {
             std::vector<Type> ps;
@@ -3263,9 +3330,11 @@ struct Checker
             }
             InFile in(file, f);
             t = types.get(n);
+            if (!t) t = ctypeNamed(n);
             if (!t)
             {
                 std::vector<std::string> all = types.names();
+                for (const std::string& c : ctypes.names()) all.push_back(c);
                 for (const char* b : {"int", "f64", "f32", "str", "bool", "u8", "i8", "u16", "i16", "u32", "i32"}) all.push_back(b);
                 // Names from other languages get the Smolder one.
                 static const std::map<std::string, std::string> other = {
@@ -3318,7 +3387,13 @@ struct Checker
         else if (t == TY_BOOL) *ck = CK_BOOL;
         else if (t == TY_STR && withStr) *ck = CK_STR;
         else if (t->kind == K_PTR) *ck = CK_I64;  // ^T: C gets the address
+        else if (t->kind == K_CFN) *ck = CK_I64;  // a C function's address
         else if (t->kind == K_STRUCT && t->st->cLayout) layout(t->st);
+        else if (t->kind == K_FN)
+        {
+            fail(te->pos, "a function that C calls has a C type: write it 'extern fn(...)', like "
+                          "'extern fn(i32, f32) -> i32'");
+        }
         else
         {
             fail(te->pos, "'" + typeName(t) + "' cannot be passed to C; use i8 to i64, "
@@ -3326,6 +3401,101 @@ struct Checker
                           "or an extern struct");
         }
         return t;
+    }
+
+    // A C type's name in an extern fn type's name.
+    static std::string cName(Type t, int ck)
+    {
+        if (t->kind == K_PTR || t->kind == K_STRUCT || t->kind == K_CFN) return t->name;
+        switch (ck)
+        {
+        case CK_U8: return "u8";
+        case CK_I8: return "i8";
+        case CK_U16: return "u16";
+        case CK_I16: return "i16";
+        case CK_U32: return "u32";
+        case CK_I32: return "i32";
+        case CK_U64: return "u64";
+        case CK_F32: return "f32";
+        case CK_F64: return "f64";
+        case CK_BOOL: return "bool";
+        case CK_STR: return "str";
+        default: return "i64";
+        }
+    }
+
+    // extern fn(A, B) -> R: one type for each C signature.
+    std::map<std::pair<std::vector<std::pair<Type, int>>, std::pair<Type, int>>, Type> cfnTypes;
+
+    Type cfnOf(TypeExpr* te)
+    {
+        std::vector<std::pair<Type, int>> ps;
+        for (TypeExpr* x : te->params)
+        {
+            int ck;
+            Type t = resolveC(x, &ck, true);
+            ps.push_back({t, ck});
+        }
+        int retCk = CK_NONE;
+        Type ret = te->ret ? resolveC(te->ret, &retCk, true) : TY_VOID;
+        Type& t = cfnTypes[{ps, {ret, retCk}}];
+        if (t) return t;
+        std::string name = "extern fn(";
+        for (size_t k = 0; k < ps.size(); k++) name += (k ? ", " : "") + cName(ps[k].first, ps[k].second);
+        name += ")";
+        if (ret != TY_VOID) name += " -> " + cName(ret, retCk);
+        t = new TypeInfo(K_CFN, name, 1);
+        for (auto& [pt, ck] : ps)
+        {
+            t->params.push_back(pt);
+            t->cks.push_back(ck);
+        }
+        t->ret = ret;
+        t->retCk = retCk;
+        return t;
+    }
+
+    // A Smolder function f where C wants a function of type ct: C will
+    // call it through a small piece of code that turns C's values into
+    // Smolder ones and back (see the code generators' callbacks).
+    void callback(Expr* e, Type ft, Type ct)
+    {
+        if (e->kind != E_FNREF)
+        {
+            fail(e->pos, "C needs a function it can call directly: give its name here, or write it "
+                         "here with fn(...) { }, not a fn value kept in a variable or field");
+        }
+        Fn* g = e->fn;
+        if (!g->captures.empty())
+        {
+            fail(e->pos, "a fn that C calls cannot use the variables around it ('" + g->captures[0].first->name +
+                         "'); keep what it needs in globals");
+        }
+        // A result C does not want is dropped (but not a struct, which
+        // would need room made for it).
+        bool same = ft->params.size() == ct->params.size() &&
+                    (ct->ret == TY_VOID ? !isBlock(ft->ret) : ft->ret == ct->ret);
+        for (size_t k = 0; same && k < ct->params.size(); k++)
+            if (ft->params[k] != ct->params[k]) same = false;
+        if (!same)
+        {
+            // What the Smolder function must look like.
+            std::string want = "fn(";
+            for (size_t k = 0; k < ct->params.size(); k++) want += (k ? ", " : "") + ct->params[k]->name;
+            want += ")";
+            if (ct->ret != TY_VOID) want += " -> " + ct->ret->name;
+            fail(e->pos, "C calls this as " + ct->name + ", so the function must be " + want +
+                         " (C's numbers are Smolder ints, f32 and f64 are f64), but '" + g->name + "' is " + ft->name);
+        }
+        for (size_t k = 0; k < ct->params.size(); k++)
+            if (ct->params[k]->kind == K_STRUCT)
+                fail(e->pos, "a function that C calls cannot take a struct by value yet; take a pointer to it (^" +
+                             ct->params[k]->name + ")");
+        if (ct->ret->kind == K_STRUCT || ct->ret == TY_STR)
+            fail(e->pos, "a function that C calls cannot give back a " +
+                         std::string(ct->ret == TY_STR ? "str" : "struct") + " yet");
+        e->kind = E_CALLBACK;
+        e->type = ct;
     }
 
     // An extern struct: fields where C puts them.
@@ -4461,6 +4631,7 @@ struct Checker
         case E_STR: t = TY_STR; break;
         case E_ENUMVAL: t = e->type; break;
         case E_FNREF: t = e->type; break;  // already checked
+        case E_CALLBACK: case E_RETYPE: return e->type;
         case E_MAPAT: t = e->type; break;
         case E_MATCH: return matchValue(e, want);
         case E_ADDR:
@@ -4506,8 +4677,9 @@ struct Checker
             break;
         case E_STRUCTLIT: t = structLit(e); break;
         case E_NIL:
-            // nil takes the pointer type the place expects.
-            if (!want || want->kind != K_PTR)
+            // nil takes the pointer type the place expects (or the C
+            // function type: no function).
+            if (!want || (want->kind != K_PTR && want->kind != K_CFN))
                 fail(e->pos, "nil needs a pointer type here, like 'var p: ^Node = nil'");
             e->kind = E_INT;
             e->num = 0;
@@ -4624,6 +4796,11 @@ struct Checker
         if (want && adapts(e, t, want))
         {
             constTo(e, want);
+            t = want;
+        }
+        if (want && want->kind == K_CFN && t && t->kind == K_FN)
+        {
+            callback(e, t, want);  // a Smolder function handed to C
             t = want;
         }
         return t;
@@ -4909,6 +5086,24 @@ struct Checker
             needType(e->args[k], t, ft->params[k], "argument " + std::to_string(k + 1));
         }
         return ft->ret;
+    }
+
+    // T(x) for a C function type T: the address x (an int, say from
+    // GetProcAddress), as a function that can be called.
+    Type retype(Expr* e, Type ct, const std::string& name)
+    {
+        if (e->args.size() != 1) fail(e->pos, name + "(...) takes one value: the function's address");
+        Expr* x = e->args[0];
+        Type t = expr(x, ct);
+        needValue(x, t);
+        if (t != TY_INT && t->kind != K_CFN)
+            fail(x->pos, name + "(...) takes a C function's address (an int), got " + typeName(t));
+        e->kind = E_RETYPE;
+        e->lhs = x;
+        e->args.clear();
+        e->fn = nullptr;
+        e->type = ct;
+        return ct;
     }
 
     // a.b: a field, an enum member like State.Idle, or a name from an
@@ -5393,6 +5588,7 @@ struct Checker
             // are cut to size (u8(300) is 44), floats cut toward zero.
             argCount(e, 1);
             Type t = expr(e->args[0]);
+            if (t && t->kind == K_CFN && to == TY_INT) return to;  // int(f): a C function's address
             if (!isNum(t))
                 fail(e->args[0]->pos, n + "() takes a number, got " + typeName(t));
             if (adapts(e->args[0], t, to))
@@ -5538,7 +5734,7 @@ struct Checker
             if (builtin(n) && !hidden(n)) return builtinCall(e);
             if (Var* v = lookup(n, c->pos))
             {
-                if (v->type && v->type->kind == K_FN)
+                if (v->type && (v->type->kind == K_FN || v->type->kind == K_CFN))
                 {
                     expr(c);
                     return callValue(e, v->type);
@@ -5546,6 +5742,7 @@ struct Checker
                 fail(c->pos, "'" + n + "' is not a function");
             }
             if (consts.count(n)) fail(c->pos, "'" + n + "' is not a function");
+            if (Type ct = ctypeNamed(n)) return retype(e, ct, n);
             if (types.count(n))
                 fail(c->pos, "'" + n + "' is a type; make a value with " + n + "{...}");
             g = fns.get(n);
@@ -5558,6 +5755,12 @@ struct Checker
             {
                 // math.name(...): a function from an import.
                 notPrivate(c->text, c->pos);
+                Type ct;
+                {
+                    InFile in(file, f);
+                    ct = ctypeNamed(c->text);
+                }
+                if (ct) return retype(e, ct, c->lhs->text + "." + c->text);  // gl.GenBuffers(address)
                 InFile in(file, f);
                 g = fns.get(c->text);
                 if (!g || g->prelude)
@@ -5595,7 +5798,7 @@ struct Checker
                     return TY_STR;
                 }
                 Type ot = bt->kind == K_PTR ? bt->elem : bt;
-                if (Field* fd = findField(ot, c->text); fd && fd->type->kind == K_FN)
+                if (Field* fd = findField(ot, c->text); fd && (fd->type->kind == K_FN || fd->type->kind == K_CFN))
                 {
                     // player.on_hit(5): a function kept in a field
                     c->field = fd;
@@ -5628,7 +5831,7 @@ struct Checker
         {
             // handlers[i](x), make_adder()(x): any value of type fn(...)
             Type t = expr(c);
-            if (t->kind != K_FN) fail(c->pos, typeName(t) + " is not a function, so it cannot be called");
+            if (t->kind != K_FN && t->kind != K_CFN) fail(c->pos, typeName(t) + " is not a function, so it cannot be called");
             return callValue(e, t);
         }
 
@@ -8193,6 +8396,7 @@ struct Gen
         for (Fn* f : reach)
             if (!f->ext) fn(f);
         globalSetup();
+        for (auto& [k, label] : callbacks) callbackFn(k.first, k.second, label);
 
         // Helpers, each only if something uses it.
         if (usedRead)
@@ -11522,6 +11726,12 @@ struct Gen
         case E_FNREF:
             fnRecord(e->fn);
             break;
+        case E_CALLBACK:
+            a.leaLabel(RAX, callbackLabel(e->fn, e->type));
+            break;
+        case E_RETYPE:
+            expr(e->lhs);  // the same 8 bytes, now a C function
+            break;
         case E_ADDR:
             addrOf(e->lhs);
             break;
@@ -11770,17 +11980,71 @@ struct Gen
     // arguments in rcx, rdx, r8, r9 (or xmm0-3 for f32 and f64), the
     // rest on the stack above 32 bytes of shadow space, rsp aligned to
     // 16. Each argument is worked out first and kept in the frame.
+    // What a C call needs to know: each parameter's Smolder type and C
+    // type, and the result's.
+    struct CSig
+    {
+        std::vector<Type> types;
+        std::vector<int> cks;
+        Type ret = TY_VOID;
+        int retCk = CK_NONE;
+    };
+
+    static CSig sigOf(Fn* g)
+    {
+        CSig s;
+        for (Var* p : g->params)
+        {
+            s.types.push_back(p->type);
+            s.cks.push_back(p->ck);
+        }
+        s.ret = g->ret;
+        s.retCk = g->retCk;
+        return s;
+    }
+
+    static CSig sigOf(Type ct)
+    {
+        CSig s;
+        s.types = ct->params;
+        s.cks = ct->cks;
+        s.ret = ct->ret;
+        s.retCk = ct->retCk;
+        return s;
+    }
+
     void callExtern(Fn* g, const std::vector<Expr*>& args)
+    {
+        callC(sigOf(g), args, g, 0);
+    }
+
+    // f(x) for f an extern fn value: the address is worked out first and
+    // checked, then the call goes as a DLL call does.
+    void callCValue(Expr* e)
+    {
+        expr(e->lhs);
+        int ok = a.label();
+        a.test(RAX);
+        a.jcc(CC_NE, ok);
+        panic(PANIC_NOFN, e->pos);
+        a.bind(ok);
+        int at = alloc(8);
+        a.store(RBP, at, RAX);
+        callC(sigOf(e->lhs->type), e->args, nullptr, at);
+    }
+
+    // g: a DLL function, or nullptr to call the address in frame slot fp.
+    void callC(const CSig& sig, const std::vector<Expr*>& args, Fn* g, int fp)
     {
         static const int intRegs[] = {RCX, RDX, R8, R9};
         std::vector<int> words;     // frame slots; -1: the result's address
         std::vector<bool> floats;
-        bool blockRet = isBlock(g->ret);
+        bool blockRet = isBlock(sig.ret);
         Loc retAt;
         if (blockRet)
         {
-            retAt = local(8 * slots(g->ret));
-            if (!cInReg(g->ret))
+            retAt = local(8 * slots(sig.ret));
+            if (!cInReg(sig.ret))
             {
                 words.push_back(-1);
                 floats.push_back(false);
@@ -11788,40 +12052,41 @@ struct Gen
         }
         for (size_t k = 0; k < args.size(); k++)
         {
-            Var* p = g->params[k];
+            Type pt = sig.types[k];
+            int ck = sig.cks[k];
             Expr* x = args[k];
             expr(x);
-            if (p->ck == CK_STR)
+            if (ck == CK_STR)
             {
                 usedCstr = true;
                 a.mov(RCX, RAX);         // rdx already holds the length
                 a.call(rtCstr);
             }
-            else if (p->ck == CK_NONE)
+            else if (ck == CK_NONE)
             {
                 // An extern struct: rax is its address.
-                if (cInReg(p->type))
+                if (cInReg(pt))
                 {
                     a.load(RAX, RAX, 0);
                 }
                 else
                 {
-                    Loc copyAt = local(8 * slots(p->type));
-                    copy(RBP, copyAt.d, RAX, 0, slots(p->type));
+                    Loc copyAt = local(8 * slots(pt));
+                    copy(RBP, copyAt.d, RAX, 0, slots(pt));
                     a.lea(RAX, RBP, copyAt.d);
                 }
             }
-            else if (p->ck == CK_F32)
+            else if (ck == CK_F32)
             {
                 a.f64ToF32();
             }
             int w = alloc(8);
             a.store(RBP, w, RAX);
             words.push_back(w);
-            floats.push_back(cFloat(p->ck));
+            floats.push_back(cFloat(ck));
         }
 
-        bool timing = profiling && profIndex.count(g);
+        bool timing = g && profiling && profIndex.count(g);
         int profStart = timing ? alloc(8) : 0;
         if (timing)
         {
@@ -11855,7 +12120,15 @@ struct Gen
                 a.load(intRegs[i], RBP, words[i]);
             }
         }
-        a.callImport(g->dll, g->sym);
+        if (g)
+        {
+            a.callImport(g->dll, g->sym);
+        }
+        else
+        {
+            a.load(RAX, RBP, fp);
+            a.callReg(RAX);
+        }
         a.load(RSP, RBP, saved);
         if (timing)
         {
@@ -11867,10 +12140,10 @@ struct Gen
 
         if (blockRet)
         {
-            if (cInReg(g->ret)) a.store(RBP, retAt.d, RAX);
+            if (cInReg(sig.ret)) a.store(RBP, retAt.d, RAX);
             a.lea(RAX, RBP, retAt.d);
         }
-        else if (g->retCk == CK_STR)
+        else if (sig.retCk == CK_STR)
         {
             // const char*: count up to the 0 byte for the length.
             int loop = a.label(), done = a.label();
@@ -11889,8 +12162,94 @@ struct Gen
         }
         else
         {
-            a.cResult(g->retCk);
+            a.cResult(sig.retCk);
         }
+    }
+
+    // ---- callbacks: C calling a Smolder function ----
+    //
+    // A Smolder function handed to C (E_CALLBACK) is the address of a
+    // small entry made for it: it takes the arguments the Windows x64
+    // way, makes them Smolder values, pushes them as a Smolder call
+    // does, calls the function, and gives its result back as C expects.
+    // Windows expects rbx, rbp, rdi, rsi, r12-r15 and xmm6-xmm15 kept;
+    // Smolder functions keep all but rdi, rsi, xmm6 and xmm7 themselves.
+
+    std::map<std::pair<Fn*, Type>, int> callbacks;
+
+    int callbackLabel(Fn* g, Type ct)
+    {
+        auto it = callbacks.find({g, ct});
+        if (it != callbacks.end()) return it->second;
+        int l = a.label();
+        callbacks[{g, ct}] = l;
+        return l;
+    }
+
+    void callbackFn(Fn* g, Type ct, int label)
+    {
+        static const int intRegs[] = {RCX, RDX, R8, R9};
+        a.bind(label);
+        a.push(RBP);
+        a.mov(RBP, RSP);
+        a.push(RDI);
+        a.push(RSI);
+        a.imm(IM_SUB, RSP, 48);
+        a.saveXmm(6, RBP, -48);
+        a.saveXmm(7, RBP, -64);
+        // The first four arguments go to their home slots above the
+        // return address, so every argument is at [rbp + 16 + 8 * k].
+        size_t n = ct->params.size();
+        for (size_t k = 0; k < n && k < 4; k++)
+        {
+            if (cFloat(ct->cks[k])) a.sseMem(0x11, (int)k, RBP, 16 + 8 * (int)k);  // movsd
+            else a.store(RBP, 16 + 8 * (int)k, intRegs[k]);
+        }
+        a.imm(IM_AND, RSP, -16);
+        for (size_t k = 0; k < n; k++)
+        {
+            int ck = ct->cks[k];
+            a.load(RAX, RBP, 16 + 8 * (int)k);
+            if (ck == CK_STR)
+            {
+                // const char*: count up to the 0 byte for the length.
+                int loop = a.label(), done = a.label();
+                a.mov(RDX, RAX);
+                a.test(RAX);
+                a.jcc(CC_E, done);
+                a.bind(loop);
+                a.c.b(0x80);
+                a.mem(7, RDX, 0);
+                a.c.b(0);                    // cmp byte [rdx], 0
+                a.jcc(CC_E, done);
+                a.imm(IM_ADD, RDX, 1);
+                a.jmp(loop);
+                a.bind(done);
+                a.op(OP_SUB, RDX, RAX);
+                a.push(RDX);
+                a.push(RAX);
+                continue;
+            }
+            if (ck == CK_F32)
+            {
+                a.toXmm(0, RAX);
+                a.f32ToF64();
+            }
+            else if (ck != CK_F64)
+            {
+                a.cResult(ck);  // cut to the C type, as a C result is
+            }
+            a.push(RAX);
+        }
+        a.call(g->label);
+        if (ct->retCk == CK_F64) a.toXmm(0, RAX);
+        else if (ct->retCk == CK_F32) a.f64ToF32();  // also leaves it in xmm0
+        a.loadXmm(6, RBP, -48);
+        a.loadXmm(7, RBP, -64);
+        a.load(RDI, RBP, -8);
+        a.load(RSI, RBP, -16);
+        a.leave();
+        a.ret();
     }
 
     void callFn(Fn* g, Expr* selfCall, const std::vector<Expr*>& args)
@@ -12009,6 +12368,11 @@ struct Gen
         if (!e->fn && e->lhs->type && e->lhs->type->kind == K_FN)
         {
             callValue(e);
+            return;
+        }
+        if (!e->fn && e->lhs->type && e->lhs->type->kind == K_CFN)
+        {
+            callCValue(e);
             return;
         }
         if (e->lhs->kind == E_NAME && Checker::builtin(e->lhs->text))
@@ -12691,6 +13055,7 @@ struct Gen
             a.mov(RCX, RAX);
             a.call(rtWrite);
             break;
+        case K_CFN:
         case K_PTR:
         {
             // nil, or ^Node: what it points to is not printed, since
@@ -13997,6 +14362,9 @@ struct LLGen
             out += "@\"r." + f->name + "\" = internal global ptr @\"smd.v." + f->name + "\"\n\n";
         }
 
+        // The entries C calls Smolder functions through.
+        for (auto& [k, name] : callbacks) callbackFn(k.first, k.second, name);
+
         // The printers that were asked for (they may ask for more).
         while (!writerTodo.empty())
         {
@@ -14882,6 +15250,10 @@ struct LLGen
         }
         case E_FNREF:
             return fnRecord(e->fn);
+        case E_CALLBACK:
+            return val("ptrtoint ptr " + callbackName(e->fn, e->type) + " to i64");
+        case E_RETYPE:
+            return expr(e->lhs);  // the same address, now a C function
         case E_MAPAT:
         {
             std::string a = mapAt(e);
@@ -14991,7 +15363,7 @@ struct LLGen
     {
         if (e->listOp) return listCall(e);
         if (e->lhs->kind == E_NAME && Checker::builtin(e->lhs->text)) return builtin(e);
-        if (!e->fn) return callValue(e);
+        if (!e->fn) return e->lhs->type->kind == K_CFN ? callCValue(e) : callValue(e);
         Fn* g = e->fn;
         if (g->prelude && (g->name == "clear" || g->name == "cursor" || g->name == "hide_cursor" || g->name == "show_cursor"))
             console = true;
@@ -15093,6 +15465,15 @@ struct LLGen
     // A DLL function, called as C calls it on 64-bit Windows: structs of
     // 1, 2, 4 or 8 bytes go as numbers, bigger ones as the address of a
     // copy; a big struct comes back through a hidden first address.
+    // What a C call needs to know (see Gen::CSig).
+    struct CSig
+    {
+        std::vector<Type> types;
+        std::vector<int> cks;
+        Type ret = TY_VOID;
+        int retCk = CK_NONE;
+    };
+
     std::string callExtern(Fn* g, const std::vector<Expr*>& xs)
     {
         // One list per DLL, whatever case its name is written in: two
@@ -15100,11 +15481,43 @@ struct LLGen
         std::string dll = g->dll;
         for (char& c : dll) c = (char)tolower((unsigned char)c);
         imports[dll].insert(g->sym);
+        CSig s;
+        for (Var* p : g->params)
+        {
+            s.types.push_back(p->type);
+            s.cks.push_back(p->ck);
+        }
+        s.ret = g->ret;
+        s.retCk = g->retCk;
+        return callC(s, xs, "@\"" + g->sym + "\"", true);
+    }
+
+    // f(x) for f an extern fn value: check it is set, then call the address.
+    std::string callCValue(Expr* e)
+    {
+        Type ct = e->lhs->type;
+        std::string f = expr(e->lhs);
+        std::string ok = label(), bad = label();
+        cbr(val("icmp ne i64 " + f + ", 0"), ok, bad);
+        bind(bad);
+        panic(7, "0", "0", e->pos);
+        bind(ok);
+        CSig s;
+        s.types = ct->params;
+        s.cks = ct->cks;
+        s.ret = ct->ret;
+        s.retCk = ct->retCk;
+        return callC(s, e->args, val("inttoptr i64 " + f + " to ptr"), false);
+    }
+
+    // callee: a DLL function's name (dll set, declared once) or an address.
+    std::string callC(const CSig& sig, const std::vector<Expr*>& xs, const std::string& callee, bool dll)
+    {
         auto cStruct = [](Type t) { return t->kind == K_STRUCT && t->st->cLayout; };
         auto small = [](int n) { return n == 1 || n == 2 || n == 4 || n == 8; };
         std::string declParams, args, retC = "void", retAt;
         bool sret = false;
-        Type rt = g->ret;
+        Type rt = sig.ret;
         if (cStruct(rt))
         {
             int n = rt->st->cBytes;
@@ -15122,12 +15535,12 @@ struct LLGen
         }
         else if (rt != TY_VOID)
         {
-            retC = rt->kind == K_PTR ? "ptr" : cty(g->retCk);
+            retC = rt->kind == K_PTR ? "ptr" : cty(sig.retCk);
         }
         for (size_t k = 0; k < xs.size(); k++)
         {
-            Var* p = g->params[k];
-            Type t = p->type;
+            Type t = sig.types[k];
+            int ck = sig.cks[k];
             std::string v = expr(xs[k]), c, cv;
             if (cStruct(t))
             {
@@ -15149,21 +15562,21 @@ struct LLGen
                 c = "ptr";
                 cv = v;
             }
-            else if (p->ck == CK_STR)
+            else if (ck == CK_STR)
             {
                 c = "ptr";
                 cv = val("call ptr @smd_cstr(ptr " + sptr(v) + ", i64 " + slen(v) + ")");
             }
             else
             {
-                c = cty(p->ck);
-                cv = toC(p->ck, v);
+                c = cty(ck);
+                cv = toC(ck, v);
             }
             declParams += std::string(declParams.empty() ? "" : ", ") + c;
             args += std::string(args.empty() ? "" : ", ") + c + " " + cv;
         }
-        std::string sym = "@\"" + g->sym + "\"";
-        if (!declared.count(sym))
+        const std::string& sym = callee;
+        if (dll && !declared.count(sym))
         {
             declared.insert(sym);
             out += "declare dllimport " + retC + " " + sym + "(" + declParams + ")\n";
@@ -15181,13 +15594,76 @@ struct LLGen
             return a;
         }
         if (rt->kind == K_PTR) return r;
-        if (g->retCk == CK_STR)
+        if (sig.retCk == CK_STR)
         {
             std::string b = newBuf();
             ins("call void @smd_cstr_text(ptr " + b + ", ptr " + r + ")");
             return bufStr(b);
         }
-        return fromC(g->retCk, r);
+        return fromC(sig.retCk, r);
+    }
+
+    // ---- callbacks: C calling a Smolder function ----
+    //
+    // A Smolder function handed to C is the address of a small C function
+    // made for it, which changes the C values to Smolder ones, calls it,
+    // and gives its result back as a C value.
+    std::map<std::pair<Fn*, Type>, std::string> callbacks;
+
+    std::string callbackName(Fn* g, Type ct)
+    {
+        std::string& n = callbacks[{g, ct}];
+        if (n.empty()) n = "@\"cb." + itos((int64_t)callbacks.size()) + "." + g->name + "\"";
+        return n;
+    }
+
+    void callbackFn(Fn* g, Type ct, const std::string& name)
+    {
+        begin(&initDummy);
+        std::string params, args = g->lambda ? "ptr null" : "";
+        for (size_t k = 0; k < ct->params.size(); k++)
+        {
+            Type t = ct->params[k];
+            int ck = ct->cks[k];
+            std::string in = "%c" + itos((int64_t)k), c, v;
+            if (t->kind == K_PTR)
+            {
+                c = "ptr";
+                v = in;
+            }
+            else if (ck == CK_STR)
+            {
+                c = "ptr";
+                std::string b = newBuf();
+                ins("call void @smd_cstr_text(ptr " + b + ", ptr " + in + ")");
+                v = bufStr(b);
+            }
+            else
+            {
+                c = cty(ck);
+                v = fromC(ck, in);
+            }
+            params += std::string(params.empty() ? "" : ", ") + c + " " + in;
+            args += std::string(args.empty() ? "" : ", ") + ty(t) + " " + v;
+        }
+        std::string retC = "void";
+        if (ct->ret != TY_VOID) retC = ct->ret->kind == K_PTR ? "ptr" : cty(ct->retCk);
+        if (retOf(g) == "void")
+        {
+            ins("call void " + fname(g) + "(" + args + ")");
+        }
+        else
+        {
+            std::string r = val("call " + ty(g->ret) + " " + fname(g) + "(" + args + ")");
+            if (retC != "void")
+            {
+                ins("ret " + retC + " " + (ct->ret->kind == K_PTR ? r : toC(ct->retCk, r)));
+                term = true;
+            }
+        }
+        if (!term) ins("ret void");
+        term = true;
+        out += "define internal " + retC + " " + name + "(" + params + ") {\nentry:\n" + allocas + body + "}\n\n";
     }
 
     std::string listCall(Expr* e)
@@ -15548,6 +16024,17 @@ struct LLGen
         else if (t->kind == K_FN)
         {
             putText(b, t->name);
+        }
+        else if (t->kind == K_CFN)
+        {
+            std::string nil = label(), some = label(), end = label();
+            cbr(val("icmp eq i64 " + v + ", 0"), nil, some);
+            bind(nil);
+            putText(b, "nil");
+            br(end);
+            bind(some);
+            putText(b, t->name);
+            bind(end);
         }
         else
         {

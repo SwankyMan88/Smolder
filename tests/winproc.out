@@ -1,0 +1,11 @@
+registered: true
+window: true, created: true
+send: 42 440
+nested: 501
+through CallWindowProc: 9
+sums: [13, 42, 105, 6]
+destroyed: true
+qsort: [-50, -2, 0, 3, 5, 7, 41, 99]
+qsort down: [3, 2, 1]
+lstrlenA: 7, MulDiv: 15 -11
+exit 0

@@ -416,6 +416,19 @@ main :: fn() {
 }
 ```
 
+C functions as values: `extern fn(...)`, with C types.
+
+```smolder
+// A Smolder function that C calls (a callback).
+qsort :: extern "msvcrt.dll" fn(base: ^int, n: u64, size: u64, less: extern fn(^int, ^int) -> i32)
+qsort(&nums[0], nums.len, 8, fn(a: ^int, b: ^int) { a^ - b^ })
+
+// A C function from its address.
+GenBuffers :: extern fn(n: i32, ids: ^Ids)
+var gen = GenBuffers(wglGetProcAddress("glGenBuffers"))
+gen(1, &ids)
+```
+
 [Return to Summary](#summary)
 
 <hr/>

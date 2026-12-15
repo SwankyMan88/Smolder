@@ -1,0 +1,8 @@
+// The Smolder function must take what C gives it.
+apply :: extern "ffi_test.dll" "apply_mix" fn(f: extern fn(f64, f32, i64) -> f64) -> f64
+
+mix :: fn(a: f64, b: int, c: int) -> f64 { a }
+
+main :: fn() {
+    print(apply(mix))
+}

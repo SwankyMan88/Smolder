@@ -1,0 +1,9 @@
+// C needs a function it can call directly, not a fn value.
+apply :: extern "ffi_test.dll" "apply_int" fn(f: extern fn(i32, i32) -> i32, a: i32, b: i32) -> i32
+
+add :: fn(a: int, b: int) -> int { a + b }
+
+main :: fn() {
+    var f = add
+    print(apply(f, 1, 2))
+}

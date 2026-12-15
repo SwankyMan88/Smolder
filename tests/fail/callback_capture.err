@@ -1,0 +1,1 @@
+tests\fail\callback_capture.smd:6:17: error: a fn that C calls cannot use the variables around it ('n'); keep what it needs in globals

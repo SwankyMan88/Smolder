@@ -26,6 +26,7 @@ work on one, open an issue first so we can agree on the syntax.
 | `std::format` / `printf` | `"{x}"` interpolation | ✅ |
 | range `for` | `for x in list`, `for i in 0..10` | ✅ |
 | `extern "C"` + DLL calls | `extern "dll" "Sym" fn(...)`, `extern struct` | ✅ |
+| C function pointers, callbacks to C | `extern fn(i32) -> i32`, `Name(address)` | ✅ |
 | `std::fstream`, `std::getline` | `read_file`, `write_file`, `read_line` | ✅ |
 | bounds-checked access (`.at()`) | every index is checked | ✅ always on |
 | bitwise `& \| ^ ~ << >>`, `0b` literals | `& \| ~ << >>`, `0b1010` (`~` is xor too) | ✅ |

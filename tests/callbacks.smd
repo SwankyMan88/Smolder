@@ -1,0 +1,162 @@
+// C calling Smolder functions (callbacks), and Smolder calling C
+// functions through their addresses (extern fn values). The C side is
+// in tests/ffi/ffi_test.c, built into lib/ffi_test.dll by build.bat.
+
+Rect :: extern struct {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+Color :: extern struct {
+    r: u8
+    g: u8
+    b: u8
+    a: u8
+}
+
+Totals :: struct {
+    calls = 0
+    last = ""
+}
+
+IntOp :: extern fn(a: i32, b: i32) -> i32
+Report :: extern fn(src: u32, kind: u32, id: u32, severity: u32, len: i32, msg: str, user: ^Totals, f: f32)
+
+apply_int :: extern "ffi_test.dll" fn(f: IntOp, a: i32, b: i32) -> i32
+apply_mix :: extern "ffi_test.dll" fn(f: extern fn(f64, f32, i64) -> f64) -> f64
+apply_f32 :: extern "ffi_test.dll" fn(f: extern fn(f32) -> f32, x: f32) -> f32
+apply_small :: extern "ffi_test.dll" fn(f: extern fn(u8, i8, u16, i16, bool) -> i32) -> i32
+report :: extern "ffi_test.dll" fn(f: Report, user: ^Totals)
+set_handler :: extern "ffi_test.dll" fn(f: IntOp)
+fire :: extern "ffi_test.dll" fn(a: i32, b: i32) -> i32
+twice :: extern "ffi_test.dll" fn(f: extern fn(i64) -> i64, n: i64) -> i64
+get_proc :: extern "ffi_test.dll" fn(name: str) -> u64
+
+// The C functions get_proc hands out, as types.
+Mul :: extern fn(a: i32, b: i32) -> i32
+Mix :: extern fn(a: f64, b: f32, c: i64) -> f64
+Eight :: extern fn(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i64
+Name :: extern fn(i: i32) -> str
+Len :: extern fn(s: str) -> i32
+Store :: extern fn(p: ^int)
+Grow :: extern fn(r: Rect, by: f32) -> Rect
+MakeColor :: extern fn(r: i32) -> Color
+Byte :: extern fn(a: i32) -> u8
+CallBack :: extern fn(f: IntOp) -> i32
+
+// A table of C functions, as an OpenGL loader keeps them.
+Procs :: struct {
+    mul: Mul
+    eight: Eight
+}
+
+var made = 0
+
+add :: fn(a: int, b: int) -> int { a + b }
+
+mix :: fn(a: f64, b: f64, c: int) -> f64 {
+    return a * 100 + b * 10 + f64(c)
+}
+
+small :: fn(a: int, b: int, c: int, d: int, e: bool) -> int {
+    print("small: {a} {b} {c} {d} {e}")
+    return a + b + c + d
+}
+
+on_report :: fn(src: int, kind: int, id: int, severity: int, len: int, msg: str, user: ^Totals, f: f64) {
+    user.calls += 1
+    user.last = "{msg}!"
+    print("report: {src} {kind} {id} {severity} {len} [{msg}] {f}")
+}
+
+// Makes strings on every call, so string freeing runs inside callbacks.
+handler :: fn(a: int, b: int) -> int {
+    var s = ""
+    for i in 0..a {
+        s = "{s}{i % 10}"
+    }
+    made += 1
+    return s.len * 10 + b
+}
+
+deeper :: fn(n: int) -> int {
+    // C called this; call back into C from here.
+    return apply_int(add, n, 1) * 2
+}
+
+load :: fn(name: str) -> int {
+    let p = get_proc(name)
+    if p == 0 {
+        print("no {name}")
+    }
+    return p
+}
+
+main :: fn() {
+    print("apply_int: {apply_int(add, 40, 2)}")
+    print("lambda: {apply_int(fn(a: int, b: int) { a * b }, 6, 7)}")
+    print("mix: {apply_mix(mix)}")
+    print("f32: {apply_f32(fn(x: f64) { x * 2 }, 1.25)}")
+    print("small sum: {apply_small(small)}")
+
+    var t = Totals{}
+    report(on_report, &t)
+    report(on_report, &t)
+    print("totals: {t}")
+
+    print("before: {fire(1, 2)}")
+    set_handler(handler)
+    var sum = 0
+    for i in 0..2000 {
+        sum += fire(i % 50, 1)
+    }
+    print("handler: {made} calls, sum {sum}")
+
+    print("twice: {twice(deeper, 3)}")
+
+    // C functions through their addresses.
+    var mul = Mul(load("mul"))
+    print("mul: {mul(6, 7)}, address set: {int(mul) != 0}")
+    let mix_c = Mix(load("mix"))
+    print("mix: {mix_c(1.5, 0.25, 10)}")
+    var procs = Procs{ mul = mul, eight = Eight(load("eight")) }
+    print("eight: {procs.eight(1, 1, 1, 1, 1, 1, 1, 1)}, field call {procs.mul(3, 3)}")
+    let name = Name(load("name"))
+    print("name: {name(0)} {name(1)} {name(0).len}")
+    let length = Len(load("len"))
+    print("len: {length("smolder")}")
+    var n = 0
+    let store = Store(load("store"))
+    store(&n)
+    print("store: {n}")
+    let grow = Grow(load("grow"))
+    print("grow: {grow(Rect{ x = 1, y = 1, w = 2, h = 2 }, 1)}")
+    let paint = MakeColor(load("color"))
+    print("color: {paint(10)}")
+    let byte = Byte(load("byte"))
+    print("byte: {byte(300)}")
+
+    // Smolder to C to Smolder: a C function pointer that takes a callback.
+    let call = CallBack(load("call"))
+    print("call: {call(add)} {call(fn(a: int, b: int) { a - b })}")
+
+    // A Smolder function as an extern fn value, called from Smolder.
+    let direct: IntOp = add
+    print("direct: {direct(2, 3)}, same: {direct == IntOp(int(direct))}")
+
+    // Unset ones are nil.
+    var none: Mul
+    print("none: {none}, {none == nil}, mul: {mul}")
+    none = mul
+    print("set: {none == mul}")
+
+    // On another thread.
+    var results = [0]
+    var th = thread(fn() {
+        results[0] = apply_int(add, 20, 22) + fire(3, 0)
+    })
+    th.wait()
+    print("thread: {results[0]}")
+}

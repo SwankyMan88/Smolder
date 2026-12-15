@@ -1,0 +1,1 @@
+tests\fail\callback_value.smd:8:17: error: C needs a function it can call directly: give its name here, or write it here with fn(...) { }, not a fn value kept in a variable or field

@@ -52,6 +52,9 @@ Working today:
 
 - Calling DLLs (`extern`), `extern struct`, and raylib for a real
   window, images and sound. `--window` builds without a console.
+- C functions as values (`extern fn`): callbacks that C calls, like a
+  window procedure, and calling C through an address, like OpenGL 3.3
+  functions from `wglGetProcAddress`.
 - A profiler: `smolder run --profile`, and timings in VS Code.
 
 - Pointers: `^T`, `new(T)`, `p^`, `nil`, `free(p)`, for linked
@@ -391,7 +394,8 @@ Rules:
 - A function value that was never set (a field or a `var` with no
   value) stops the program with an error when called.
 - Methods and `extern` functions cannot be values yet; wrap them in a
-  small function.
+  small function. (For a function C calls, see `extern fn` under
+  "Calling Windows DLLs".)
 
 A function can also be written right where it is used (a lambda):
 
@@ -1101,10 +1105,80 @@ Rules:
 - Calls follow the Windows x64 rules: structs of 1, 2, 4 or 8 bytes in
   a register, bigger ones by the address of a copy, f32 and f64 in SSE
   registers, more than 4 arguments on the stack.
+- A pointer (`^T`, `&x`) goes to C as its address. Behind a `^u32` is a
+  whole 8-byte slot, so when C fills in a 4-byte value, give it an
+  `extern struct` that holds one (`ids: ^Ids`, with
+  `Ids :: extern struct { id: u32 }`).
 - A DLL that is in the `lib` folder next to `smolder.exe` is copied next
   to the .exe when you build, where Windows looks for it.
-- Not yet: passing Smolder pointers to C, callbacks, and C functions with a
-  variable number of arguments (like printf).
+- Not yet: C functions with a variable number of arguments (like printf).
+
+### C functions as values: `extern fn`
+
+`extern fn(...) -> T` is the type of a C function's address, with C
+types as in an `extern` function. It works both ways: handing a
+Smolder function to C (a callback, like a window procedure), and calling
+a C function whose address you have (like the OpenGL 3.3 functions that
+`wglGetProcAddress` gives). The parameters may be named, as in C.
+
+```
+WndProc :: extern fn(hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> i64
+
+WndClass :: extern struct {
+    style: u32
+    proc: WndProc                  // a C function in a C struct
+    ...
+}
+
+window_proc :: fn(hwnd: int, msg: int, wparam: int, lparam: int) -> int {
+    if msg == WM_DESTROY {
+        quit = true
+    }
+    return def_proc(hwnd, msg, wparam, lparam)
+}
+
+var wc = WndClass{ proc = window_proc, ... }   // Windows calls window_proc
+
+qsort :: extern "msvcrt.dll" fn(base: ^int, count: u64, size: u64, less: extern fn(^int, ^int) -> i32)
+qsort(&nums[0], nums.len, 8, fn(a: ^int, b: ^int) { a^ - b^ })
+```
+
+`Name :: extern fn(...)` gives the type a name. `Name(address)` makes a
+function from an address (an int), and calling it calls C:
+
+```
+GenBuffers :: extern fn(n: i32, ids: ^Ids)
+BufferData :: extern fn(target: u32, size: i64, data: u64, usage: u32)
+
+var gen_buffers: GenBuffers                     // nil until set
+gen_buffers = GenBuffers(wglGetProcAddress("glGenBuffers"))
+let buffer_data = BufferData(wglGetProcAddress("glBufferData"))
+gen_buffers(1, &ids)
+```
+
+Rules:
+- Where an `extern fn` type is expected (an argument, a field, a
+  variable of that type), a Smolder function's name, or a `fn(...) { }`
+  written there, becomes a C function. Its parameters must be the
+  Smolder types of the C ones (C's numbers are ints, `f32` and `f64`
+  are `f64`; `bool`, `str`, `^T` and `extern fn` stay as they are), and
+  so must its result. A result C does not want is dropped.
+- It must be a function named or written right there: not a fn value
+  kept in a variable, and not one that uses the variables around it (C
+  has no room for them). Keep what it needs in globals, or pass a
+  pointer through the "user data" argument most C libraries have.
+- A `str` from C (`const char*`) is counted up to its 0 byte. Structs
+  by value, and `str` results, cannot go through a callback yet; use a
+  pointer.
+- C must call it on a thread Smolder started: the main one (a window
+  procedure is called from inside `DispatchMessageA`, `SendMessageA` and
+  the like) or a `thread(...)`. Strings made in it are freed as usual.
+- An `extern fn` value is `nil` until it is set, can be compared with
+  `==` and `nil`, and `int(f)` gives its address. Calling one that is
+  nil stops the program with an error, as for a fn value.
+- `extern fn(...)` is not the same type as `fn(...)`: a `fn` value is a
+  Smolder function with its copies, which C cannot call.
+- See `examples/win32.smd`: a window with its own window procedure.
 
 ## raylib: a real window, images, sound
 

@@ -1,0 +1,1 @@
+tests\fail\cfn_address.smd:5:17: error: Mul(...) takes a C function's address (an int), got str

@@ -1,0 +1,101 @@
+// Callbacks and C function values with Windows itself: a window
+// procedure on a message-only window, qsort from the C library, and
+// functions looked up with GetProcAddress.
+
+WndProc :: extern fn(hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> i64
+
+WndClass :: extern struct {
+    style: u32
+    proc: WndProc
+    cls_extra: i32
+    wnd_extra: i32
+    instance: u64
+    icon: u64
+    cursor: u64
+    background: u64
+    menu_name: u64
+    class_name: u64
+}
+
+get_module :: extern "kernel32.dll" "GetModuleHandleA" fn(name: u64) -> u64
+load_library :: extern "kernel32.dll" "LoadLibraryA" fn(name: str) -> u64
+get_proc :: extern "kernel32.dll" "GetProcAddress" fn(module: u64, name: str) -> u64
+heap :: extern "kernel32.dll" "GetProcessHeap" fn() -> u64
+heap_alloc :: extern "kernel32.dll" "HeapAlloc" fn(heap: u64, flags: u32, size: u64) -> u64
+copy_text :: extern "kernel32.dll" "lstrcpyA" fn(dest: u64, src: str) -> u64
+
+register_class :: extern "user32.dll" "RegisterClassA" fn(wc: ^WndClass) -> u16
+create_window :: extern "user32.dll" "CreateWindowExA" fn(ex: u32, cls: str, title: str, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64
+send :: extern "user32.dll" "SendMessageA" fn(hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> i64
+call_proc :: extern "user32.dll" "CallWindowProcA" fn(proc: WndProc, hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> i64
+destroy_window :: extern "user32.dll" "DestroyWindow" fn(hwnd: u64) -> bool
+
+qsort :: extern "msvcrt.dll" fn(base: ^int, count: u64, size: u64, less: extern fn(a: ^int, b: ^int) -> i32)
+
+StrLen :: extern fn(s: str) -> i32
+MulDiv :: extern fn(a: i32, b: i32, c: i32) -> i32
+
+WM_CREATE :: 0x0001
+WM_DESTROY :: 0x0002
+WM_USER :: 0x0400
+HWND_MESSAGE :: -3
+
+var def_proc: WndProc
+var created = false
+var destroyed = false
+var sums: []int
+
+window_proc :: fn(hwnd: int, msg: int, wparam: int, lparam: int) -> int {
+    if msg == WM_CREATE {
+        created = true
+    } else if msg == WM_DESTROY {
+        destroyed = true
+    } else if msg == WM_USER {
+        sums.add(wparam + lparam)
+        return wparam * lparam
+    } else if msg == WM_USER + 1 {
+        // A message sent from inside a message.
+        return send(hwnd, WM_USER, wparam, 100) + 1
+    }
+    return def_proc(hwnd, msg, wparam, lparam)
+}
+
+compare :: fn(a: ^int, b: ^int) -> int {
+    if a^ < b^ {
+        return -1
+    }
+    if a^ > b^ {
+        return 1
+    }
+    return 0
+}
+
+main :: fn() {
+    let user32 = load_library("user32.dll")
+    def_proc = WndProc(get_proc(user32, "DefWindowProcA"))
+
+    var name = heap_alloc(heap(), 8, 32)  // the class keeps this pointer
+    copy_text(name, "SmolderTestWindow")
+    var wc = WndClass{ proc = window_proc, instance = get_module(0), class_name = name }
+    print("registered: {register_class(&wc) != 0}")
+    let hwnd = create_window(0, "SmolderTestWindow", "", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, get_module(0), 0)
+    print("window: {hwnd != 0}, created: {created}")
+    print("send: {send(hwnd, WM_USER, 6, 7)} {send(hwnd, WM_USER, 20, 22)}")
+    print("nested: {send(hwnd, WM_USER + 1, 5, 0)}")
+    print("through CallWindowProc: {call_proc(window_proc, hwnd, WM_USER, 3, 3)}")
+    print("sums: {sums}")
+    destroy_window(hwnd)
+    print("destroyed: {destroyed}")
+
+    var nums = [5, -2, 99, 0, 41, 7, -50, 3]
+    qsort(&nums[0], nums.len, 8, compare)
+    print("qsort: {nums}")
+    var words = [3, 1, 2]
+    qsort(&words[0], words.len, 8, fn(a: ^int, b: ^int) { b^ - a^ })
+    print("qsort down: {words}")
+
+    let kernel32 = load_library("kernel32.dll")
+    let strlen = StrLen(get_proc(kernel32, "lstrlenA"))
+    let mul_div = MulDiv(get_proc(kernel32, "MulDiv"))
+    print("lstrlenA: {strlen("Smolder")}, MulDiv: {mul_div(10, 6, 4)} {mul_div(-7, 3, 2)}")
+}

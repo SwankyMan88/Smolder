@@ -1,0 +1,1 @@
+tests\fail\callback_plain.smd:2:50: error: a function that C calls has a C type: write it 'extern fn(...)', like 'extern fn(i32, f32) -> i32'

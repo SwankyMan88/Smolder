@@ -54,7 +54,8 @@ Linus has 80 HP
   images and sound.
 - **Safe by default.** A bad list index, an empty `pop()` or a division
   by zero stops with `file:line:col: error:` instead of a mystery crash.
-- **Calls any Windows DLL** with `extern`, using C layouts.
+- **Calls any Windows DLL** with `extern`, using C layouts, and hands C
+  functions to call back (`extern fn`), like a window procedure.
 - **A built-in profiler** that shows, in VS Code, where the time goes.
 - **Every core at work.** `parallel_for` splits a loop over all the
   cores: the physics benchmark runs 4× faster on a 6-core Ryzen 5 5500.

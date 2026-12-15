@@ -1,0 +1,7 @@
+// A fn handed to C cannot use the variables around it: C has no room for them.
+apply :: extern "ffi_test.dll" "apply_int" fn(f: extern fn(i32, i32) -> i32, a: i32, b: i32) -> i32
+
+main :: fn() {
+    var n = 5
+    print(apply(fn(a: int, b: int) { a + b + n }, 1, 2))
+}

@@ -1,0 +1,6 @@
+// A function C calls is written with C types: extern fn(...).
+apply :: extern "ffi_test.dll" "apply_int" fn(f: fn(int, int) -> int, a: i32, b: i32) -> i32
+
+main :: fn() {
+    print(apply(fn(a: int, b: int) { a + b }, 1, 2))
+}

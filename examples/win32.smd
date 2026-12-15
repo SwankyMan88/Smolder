@@ -1,0 +1,164 @@
+// A plain Windows window, with no library: Smolder hands Windows its
+// own window procedure (an extern fn callback). Click to move the ball;
+// the window keeps drawing while it is dragged or resized, since
+// Windows calls window_proc for every message.
+//     smolder run --window examples/win32.smd
+
+WndProc :: extern fn(hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> i64
+
+WndClass :: extern struct {
+    style: u32
+    proc: WndProc
+    cls_extra: i32
+    wnd_extra: i32
+    instance: u64
+    icon: u64
+    cursor: u64
+    background: u64
+    menu_name: u64
+    class_name: u64
+}
+
+Msg :: extern struct {
+    hwnd: u64
+    message: u32
+    wparam: u64
+    lparam: u64
+    time: u32
+    x: i32
+    y: i32
+    extra: u32
+}
+
+Paint :: extern struct {
+    dc: u64
+    erase: i32
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+    restore: i32
+    inc_update: i32
+    reserved0: u64
+    reserved1: u64
+    reserved2: u64
+    reserved3: u64
+}
+
+WinRect :: extern struct {
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+}
+
+get_module :: extern "kernel32.dll" "GetModuleHandleA" fn(name: u64) -> u64
+heap :: extern "kernel32.dll" "GetProcessHeap" fn() -> u64
+heap_alloc :: extern "kernel32.dll" "HeapAlloc" fn(heap: u64, flags: u32, size: u64) -> u64
+copy_text :: extern "kernel32.dll" "lstrcpyA" fn(dest: u64, src: str) -> u64
+
+register_class :: extern "user32.dll" "RegisterClassA" fn(wc: ^WndClass) -> u16
+create_window :: extern "user32.dll" "CreateWindowExA" fn(ex: u32, cls: str, title: str, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64
+def_window_proc :: extern "user32.dll" "DefWindowProcA" fn(hwnd: u64, msg: u32, wparam: u64, lparam: u64) -> i64
+get_message :: extern "user32.dll" "GetMessageA" fn(m: ^Msg, hwnd: u64, first: u32, last: u32) -> i32
+translate :: extern "user32.dll" "TranslateMessage" fn(m: ^Msg) -> bool
+dispatch :: extern "user32.dll" "DispatchMessageA" fn(m: ^Msg) -> i64
+post_quit :: extern "user32.dll" "PostQuitMessage" fn(code: i32)
+invalidate :: extern "user32.dll" "InvalidateRect" fn(hwnd: u64, r: u64, erase: bool) -> bool
+begin_paint :: extern "user32.dll" "BeginPaint" fn(hwnd: u64, p: ^Paint) -> u64
+end_paint :: extern "user32.dll" "EndPaint" fn(hwnd: u64, p: ^Paint) -> bool
+client_rect :: extern "user32.dll" "GetClientRect" fn(hwnd: u64, r: ^WinRect) -> bool
+fill_rect :: extern "user32.dll" "FillRect" fn(dc: u64, r: ^WinRect, brush: u64) -> i32
+load_cursor :: extern "user32.dll" "LoadCursorA" fn(instance: u64, name: u64) -> u64
+solid_brush :: extern "gdi32.dll" "CreateSolidBrush" fn(color: u32) -> u64
+delete_object :: extern "gdi32.dll" "DeleteObject" fn(obj: u64) -> bool
+select_object :: extern "gdi32.dll" "SelectObject" fn(dc: u64, obj: u64) -> u64
+ellipse :: extern "gdi32.dll" "Ellipse" fn(dc: u64, left: i32, top: i32, right: i32, bottom: i32) -> bool
+text_out :: extern "gdi32.dll" "TextOutA" fn(dc: u64, x: i32, y: i32, text: str, n: i32) -> bool
+set_bk_mode :: extern "gdi32.dll" "SetBkMode" fn(dc: u64, mode: i32) -> i32
+set_text_color :: extern "gdi32.dll" "SetTextColor" fn(dc: u64, color: u32) -> u32
+
+WM_DESTROY :: 0x0002
+WM_SIZE :: 0x0005
+WM_PAINT :: 0x000F
+WM_LBUTTONDOWN :: 0x0201
+WS_OVERLAPPEDWINDOW :: 0x00CF_0000
+WS_VISIBLE :: 0x1000_0000
+CS_HREDRAW :: 0x0002
+CS_VREDRAW :: 0x0001
+IDC_ARROW :: 32512
+
+var ball_x = 200
+var ball_y = 150
+var paints = 0
+
+rgb :: fn(r: int, g: int, b: int) -> int { r | (g << 8) | (b << 16) }
+
+paint :: fn(hwnd: int) {
+    var ps = Paint{}
+    let dc = begin_paint(hwnd, &ps)
+    var area = WinRect{}
+    client_rect(hwnd, &area)
+    let back = solid_brush(rgb(24, 26, 33))
+    fill_rect(dc, &area, back)
+    delete_object(back)
+
+    let gold = solid_brush(rgb(255, 180, 40))
+    let old = select_object(dc, gold)
+    ellipse(dc, ball_x - 30, ball_y - 30, ball_x + 30, ball_y + 30)
+    select_object(dc, old)
+    delete_object(gold)
+
+    paints += 1
+    let text = "Click to move the ball. Size {area.right} x {area.bottom}, painted {paints} times."
+    set_bk_mode(dc, 1)  // see-through text
+    set_text_color(dc, rgb(230, 230, 230))
+    text_out(dc, 10, 10, text, text.len)
+    end_paint(hwnd, &ps)
+}
+
+window_proc :: fn(hwnd: int, msg: int, wparam: int, lparam: int) -> int {
+    if msg == WM_PAINT {
+        paint(hwnd)
+        return 0
+    }
+    if msg == WM_LBUTTONDOWN {
+        ball_x = lparam & 0xFFFF
+        ball_y = (lparam >> 16) & 0xFFFF
+        invalidate(hwnd, 0, false)
+        return 0
+    }
+    if msg == WM_SIZE {
+        invalidate(hwnd, 0, false)
+    }
+    if msg == WM_DESTROY {
+        post_quit(0)
+        return 0
+    }
+    return def_window_proc(hwnd, msg, wparam, lparam)
+}
+
+main :: fn() {
+    // The class keeps a pointer to its name, so it lives in memory that
+    // is never freed.
+    var name = heap_alloc(heap(), 8, 32)
+    copy_text(name, "SmolderWin32")
+    var wc = WndClass{
+        style = CS_HREDRAW | CS_VREDRAW
+        proc = window_proc
+        instance = get_module(0)
+        cursor = load_cursor(0, IDC_ARROW)
+        class_name = name
+    }
+    if register_class(&wc) == 0 {
+        print("could not register the window class")
+        exit(1)
+    }
+    create_window(0, "SmolderWin32", "Smolder: a window procedure", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                  200, 200, 640, 400, 0, 0, get_module(0), 0)
+    var m = Msg{}
+    while get_message(&m, 0, 0, 0) > 0 {
+        translate(&m)
+        dispatch(&m)
+    }
+}
